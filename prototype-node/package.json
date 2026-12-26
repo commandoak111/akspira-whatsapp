@@ -1,0 +1,1 @@
+{"name":"akspira-whatsapp-app","private":true,"scripts":{"start":"node server/index.js","test":"node --check server/index.js && node --check server/webhook.js && node --check public/app.js && echo OK"},"type":"module","version":"0.1.0"}

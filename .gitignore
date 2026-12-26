@@ -1,0 +1,19 @@
+# .NET
+**/bin/
+**/obj/
+*.user
+# Angular / Node
+node_modules/
+dist/
+.angular/
+# Secrets / local config
+.env
+.env.*
+!.env.example
+appsettings.Development.json
+*.pfx
+*.key
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
