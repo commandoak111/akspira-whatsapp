@@ -36,7 +36,7 @@ export class ContactsService {
     return digits;
   }
 
-  createContact(tenantId: string, input: { projectId: string; waId: string; name?: string; tags?: string[] }): Contact {
+  createContact(tenantId: string, input: { projectId: string; waId: string; name?: string; tags?: string[]; optInSource?: string }): Contact {
     const project = this.getProject(tenantId, input.projectId);
     const waId = this.normalizeWaId(input.waId);
     const existing = [...this.store.contacts.values()]
@@ -45,7 +45,7 @@ export class ContactsService {
     const contact: Contact = {
       id: this.store.id(), tenantId, projectId: project.id, waId,
       name: input.name?.trim() || null, tags: [...new Set(input.tags || [])],
-      attributes: {}, optedIn: true, optedOutAt: null, lastInboundAt: null,
+      attributes: {}, optedIn: true, optedOutAt: null, lastInboundAt: null, optInSource: input.optInSource || null,
       flowState: { step: 'idle', data: {} }, createdAt: this.store.now(),
     };
     this.store.contacts.set(contact.id, contact);

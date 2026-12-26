@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type {
   AuditEntry, Booking, Campaign, Contact, Conversation, Flow, Message,
-  Project, Template, Tenant, User, WalletLedgerEntry,
+  CampaignRecipient, PasswordResetRecord, Project, RefreshTokenRecord,
+  Template, Tenant, User, WalletLedgerEntry,
 } from './types.ts';
 
 /**
  * Repository boundary. Stage 1 ships the in-memory adapter (local run + tests).
- * Stage 2 implements the same surface against PostgreSQL (see db/migrations)
+ * Stage 2 adds src/store/pg-store.ts (parameterised, tenant-scoped) + migration runner;
+ * services still run on this in-memory surface until the async repository swap (Stage 3),
  * using a driver such as `pg`; services must not depend on this class directly
  * beyond the collections below, so the swap stays mechanical.
  * Every collection row carries tenantId; services MUST scope by it.
@@ -26,6 +28,9 @@ export class Store {
   walletBalances = new Map<string, number>(); // key: projectId -> paise
   audit: AuditEntry[] = [];
   processedMetaMessageIds = new Set<string>();
+  campaignRecipients = new Map<string, CampaignRecipient>();
+  refreshTokens = new Map<string, RefreshTokenRecord>(); // key: tokenHash
+  passwordResets = new Map<string, PasswordResetRecord>(); // key: tokenHash
 
   id(): string { return randomUUID(); }
   now(): string { return new Date().toISOString(); }

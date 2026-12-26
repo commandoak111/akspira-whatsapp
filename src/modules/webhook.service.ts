@@ -3,6 +3,7 @@ import type { Store } from '../store/store.ts';
 import { forbidden } from '../core/errors.ts';
 import type { ContactsService } from './contacts.service.ts';
 import type { FlowEngine } from './flow.engine.ts';
+import { applyMessageStatus } from './meta-client.ts';
 
 export function verifySignature(rawBody: string, signatureHeader: string | undefined, appSecret: string): boolean {
   if (!signatureHeader?.startsWith('sha256=')) return false;
@@ -15,7 +16,7 @@ interface MetaWebhookPayload {
   entry?: Array<{ changes?: Array<{ value?: {
     metadata?: { phone_number_id?: string };
     messages?: Array<{ from: string; id: string; type: string; text?: { body?: string }; button?: { text?: string }; interactive?: { button_reply?: { title?: string } } }>;
-    statuses?: Array<{ id: string; status: string; recipient_id?: string }>;
+    statuses?: Array<{ id: string; status: string; recipient_id?: string; errors?: Array<{ code?: number; title?: string; message?: string }> }> ;
   } }> }>;
 }
 
@@ -53,7 +54,16 @@ export class WebhookService {
           || (this.store.projects.size === 1 ? [...this.store.projects.values()][0] : undefined);
         for (const status of value.statuses || []) {
           const msg = [...this.store.messages.values()].find((m) => m.metaMessageId === status.id);
-          if (msg) msg.status = status.status;
+          if (msg) {
+            applyMessageStatus(msg, status.status, status.errors);
+            // Keep campaign recipient status in sync with Meta delivery callbacks.
+            const recip = [...this.store.campaignRecipients.values()].find((r) => r.messageId === msg.id);
+            if (recip && ['sent', 'delivered', 'read', 'failed'].includes(msg.status)) {
+              recip.status = msg.status as typeof recip.status;
+              recip.error = msg.errorMessage || recip.error;
+              recip.updatedAt = this.store.now();
+            }
+          }
           results.push({ type: 'status', id: status.id, status: status.status, matched: Boolean(msg) });
         }
         for (const m of value.messages || []) {

@@ -42,6 +42,18 @@ export class WalletService {
     return cost;
   }
 
+  /** Credit back a debit when Meta dispatch fails, so clients never pay for unsent messages. */
+  refundMessage(tenantId: string, projectId: string, category: MessageCategory, costPaise: number, reason: string): number {
+    if (costPaise <= 0) return this.balancePaise(projectId);
+    const after = this.balancePaise(projectId) + costPaise;
+    this.store.walletBalances.set(projectId, after);
+    this.store.walletLedger.push({
+      id: this.store.id(), tenantId, projectId, amountPaise: costPaise, category: 'adjustment',
+      reason: `Refund (${category}): ${reason}`, balanceAfterPaise: after, createdAt: this.store.now(),
+    });
+    return after;
+  }
+
   assertCanAfford(projectId: string, totalPaise: number): void {
     if (totalPaise > this.balancePaise(projectId)) {
       throw new AppError(402, 'insufficient_wallet_balance',

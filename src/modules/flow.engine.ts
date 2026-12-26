@@ -37,7 +37,7 @@ export class FlowEngine {
       this.contacts.setOptIn(contact.tenantId, contact.id, false);
       // One final confirmation is allowed as a direct reply to STOP.
       contact.optedIn = true;
-      try { this.sender.sendText(contact, 'You are unsubscribed. Reply START to opt in again.'); }
+      try { await this.sender.sendText(contact, 'You are unsubscribed. Reply START to opt in again.'); }
       finally { contact.optedIn = false; contact.optedOutAt = this.store.now(); }
       return { replies: [{ body: 'You are unsubscribed. Reply START to opt in again.' }], optedOut: true };
     }
@@ -107,8 +107,8 @@ export class FlowEngine {
     return this.reply(contact, [{ body: "Puriyala nga. 'hi' type pannunga, menu varum." }]);
   }
 
-  private reply(contact: Contact, replies: FlowReply[], booking?: Booking): FlowResult {
-    for (const r of replies) this.sender.sendText(contact, r.body);
+  private async reply(contact: Contact, replies: FlowReply[], booking?: Booking): Promise<FlowResult> {
+    for (const r of replies) await this.sender.sendText(contact, r.body);
     return { replies, booking };
   }
 }
