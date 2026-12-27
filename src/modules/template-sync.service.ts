@@ -75,6 +75,8 @@ export class TemplateSyncService {
       language: template.language, body: template.body,
     });
     template.status = mapTemplateStatus(result.status);
+    if (result.id) template.metaTemplateId = result.id;
+    template.updatedAt = this.store.now();
     this.store.auditLog(tenantId, 'system', 'template.submitted', `${template.name} -> ${template.status}`);
     return { template, metaId: result.id, metaStatus: result.status };
   }

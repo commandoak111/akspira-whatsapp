@@ -1,8 +1,10 @@
 import { createServer } from 'node:http';
 import { createContextAsync, createHandler } from './app.ts';
 import { seedDemo } from './seed.ts';
+import { assertProductionConfig } from './config.ts';
 import { logger } from './core/logger.ts';
 
+assertProductionConfig();
 const ctx = await createContextAsync();
 if (process.env.SEED_DEMO !== 'false') {
   const seeded = seedDemo(ctx);

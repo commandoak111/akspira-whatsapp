@@ -100,7 +100,7 @@ test('createContextAsync with DATABASE_URL pool: migrations + hydrate + persist 
   const { pool, tables } = fakePool();
   const ctx = await createContextAsync(testConfig(), { pgPool: pool });
   assert.ok(ctx.persister, 'persister attached');
-  assert.equal(tables.get('schema_migrations')!.size, 4, '001+002+003+004 applied');
+  assert.equal(tables.get('schema_migrations')!.size, 7, '001+002+003+004+005+006+007 applied');
   const seeded = seedDemo(ctx)!;
   await ctx.persister!.persist();
   assert.equal(tables.get('projects')!.size, 1);

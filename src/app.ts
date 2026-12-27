@@ -26,7 +26,13 @@ import { CatalogSyncService } from './modules/catalog-sync.service.ts';
 import { MediaService } from './modules/media.service.ts';
 import { AuditService } from './modules/audit.service.ts';
 import { createEmailProvider } from './modules/email.service.ts';
+import { BillingService } from './modules/billing.service.ts';
+import { createMediaStorage } from './modules/storage.service.ts';
+import { hashPassword } from './core/password.ts';
 import { createHash } from 'node:crypto';
+import { BusinessSettingsService } from './modules/business-settings.service.ts';
+import { BookingsService } from './modules/bookings.service.ts';
+import { TemplatePackService, bookingTemplateParams } from './modules/template-pack.service.ts';
 import type { Project } from './store/types.ts';
 
 /** Never expose encrypted Meta token (or any secret) via API. */
@@ -54,9 +60,13 @@ export interface AppContext {
   catalogSync: CatalogSyncService;
   media: MediaService;
   audit: AuditService;
+  settings: BusinessSettingsService;
+  bookings: BookingsService;
+  templatePack: TemplatePackService;
+  billing: BillingService;
   /** Stage 3: set when DATABASE_URL configured; write-through to Postgres. */
   persister: StorePersister | null;
-  ready: () => Promise<{ ok: boolean; store: string; queue: string }>;
+  ready: () => Promise<{ ok: boolean; store: string; queue: string; checks: Record<string, string> }>;
 }
 
 export interface ContextOptions {
@@ -71,21 +81,37 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
   const store = new Store();
   const queue = opts.queue || createQueue(config.redisUrl);
   const auth = new AuthService(store, config.jwtSecret, {
-    devMode: config.devMode, emailProvider: createEmailProvider(config.emailProvider),
-    publicBaseUrl: config.publicBaseUrl,
+    devMode: config.devMode,
+    emailProvider: createEmailProvider(config.emailProvider, {
+      from: config.emailFrom, apiKey: config.emailApiKey, apiBaseUrl: config.emailApiBaseUrl,
+      sesRegion: config.sesRegion, sesAccessKeyId: config.sesAccessKeyId,
+      sesSecretAccessKey: config.sesSecretAccessKey,
+    }),
+    publicBaseUrl: config.publicBaseUrl, trialDays: config.trialDays,
   });
-  const contacts = new ContactsService(store);
   const wallet = new WalletService(store, config.messageRatesPaise);
+  const billing = new BillingService(store, wallet, {
+    trialDays: config.trialDays,
+    lowBalanceThresholdPaise: config.lowBalanceThresholdPaise,
+    platformAdminEmails: config.platformAdminEmails,
+    paymentWebhookSecret: config.paymentWebhookSecret,
+    metaRatesVerified: config.metaRatesVerified,
+    rates: config.messageRatesPaise,
+  });
+  const contacts = new ContactsService(store, billing);
   const sender = new MetaSendService(store, contacts, wallet, {
     accessToken: config.metaAccessToken, graphVersion: config.metaGraphVersion,
     baseUrl: config.metaApiBaseUrl, tokenEncryptionKey: config.tokenEncryptionKey,
-    fetchFn: opts.metaFetchFn,
+    fetchFn: opts.metaFetchFn, billing,
   });
-  const flow = new FlowEngine(store, contacts, sender, queue);
+  const settings = new BusinessSettingsService(store, contacts);
+  const bookings = new BookingsService(store, contacts, settings, queue);
+  const templatePack = new TemplatePackService(store);
+  const flow = new FlowEngine(store, contacts, sender, queue, settings, bookings, templatePack);
   const webhook = new WebhookService(store, contacts, flow, config.webhookVerifyToken, config.metaAppSecret,
     { maxEventAgeSeconds: config.webhookMaxEventAgeSeconds });
   const campaigns = new CampaignsService(store, contacts, sender, wallet, queue, config.messageRatesPaise,
-    { ratePerMinute: config.broadcastRatePerMinute });
+    { ratePerMinute: config.broadcastRatePerMinute, settings, billing });
   const templateSync = new TemplateSyncService(store, contacts, sender);
   const contactsCsv = new ContactsCsvService(store, contacts);
   const reports = new ReportsService(store, config.messageRatesPaise);
@@ -98,14 +124,27 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
   });
   const catalogue = new CatalogueService(store, contacts);
   const catalogSync = new CatalogSyncService(store, contacts, sender);
-  const media = new MediaService(store, contacts, sender, { appId: config.metaAppId });
+  const media = new MediaService(store, contacts, sender, { appId: config.metaAppId, storage: createMediaStorage(config) });
   const audit = new AuditService(store);
-  // Reminder/review workers: send approved utility template if one exists.
-  const sendUtilityTemplate = (templateName: string) => async (data: Record<string, unknown>) => {
+  // Reminder/review workers (Slice 2 parameterised): resolve the booking,
+  // skip stale jobs (cancelled/rescheduled/completed), build template
+  // params from booking + business settings, send approved pack template.
+  const sendBookingTemplate = (purpose: 'reminder' | 'review') => async (data: Record<string, unknown>) => {
     const contact = store.contacts.get(String(data.contactId));
-    const template = [...store.templates.values()]
-      .find((t) => t.tenantId === data.tenantId && t.name === templateName && t.status === 'approved');
-    if (contact && template && contact.optedIn) await sender.sendTemplate(contact, template);
+    const booking = data.bookingId ? store.bookings.get(String(data.bookingId)) : undefined;
+    if (!contact || !contact.optedIn) return;
+    if (booking) {
+      if (booking.status !== 'confirmed') return; // cancelled/completed: no reminder/review
+      if (data.appointmentAt && booking.appointmentAt !== String(data.appointmentAt)) return; // rescheduled: stale job
+      if (purpose === 'reminder' && new Date(booking.appointmentAt).getTime() <= Date.now()) return;
+    }
+    const template = templatePack.approvedFor(contact.projectId, purpose);
+    if (!template) return; // pack template not Meta-approved yet: stay silent, never fake-send
+    const project = store.projects.get(contact.projectId);
+    const params = booking && project
+      ? bookingTemplateParams(purpose, booking, settings.forProject(project))
+      : [contact.name || 'Customer'];
+    await sender.sendTemplate(contact, template, undefined, params);
   };
   const ctxRef: { persister: StorePersister | null } = { persister: null };
   const withSync = (fn: (data: Record<string, unknown>) => Promise<unknown>) => async (data: Record<string, unknown>): Promise<void> => {
@@ -113,18 +152,35 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
     await fn(data);
     if (ctxRef.persister) await ctxRef.persister.persist();
   };
-  queue.process('appointment.reminder', withSync(sendUtilityTemplate('appointment_reminder')));
-  queue.process('appointment.review-request', withSync(sendUtilityTemplate('review_request')));
+  queue.process('appointment.reminder', withSync(sendBookingTemplate('reminder')));
+  queue.process('appointment.review-request', withSync(sendBookingTemplate('review')));
   queue.process('campaign.send', withSync((data) => campaigns.processRecipient(data)));
   const ctx: AppContext = {
     config, store, queue, auth, contacts, wallet, sender, flow, webhook,
     campaigns, templateSync, contactsCsv, reports, onboarding, catalogue, catalogSync, media, audit,
+    settings, bookings, templatePack, billing,
     persister: null,
-    ready: async () => ({
-      ok: true,
-      store: ctxRef.persister ? 'postgres' : 'in-memory',
-      queue: config.redisUrl ? 'redis/bullmq' : 'in-memory',
-    }),
+    ready: async () => {
+      const checks: Record<string, string> = {};
+      let ok = true;
+      if (ctxRef.persister) {
+        try { await ctxRef.persister.check(); checks.store = 'ok'; }
+        catch (e) { ok = false; checks.store = `down: ${e instanceof Error ? e.message : 'unknown'}`; }
+      } else checks.store = 'in-memory';
+      if (config.redisUrl) {
+        try {
+          const pong = queue.ping ? await queue.ping() : false;
+          checks.queue = pong ? 'ok' : 'down: no PONG';
+          if (!pong) ok = false;
+        } catch (e) { ok = false; checks.queue = `down: ${e instanceof Error ? e.message : 'unknown'}`; }
+      } else checks.queue = 'in-memory';
+      return {
+        ok,
+        store: ctxRef.persister ? 'postgres' : 'in-memory',
+        queue: config.redisUrl ? 'redis/bullmq' : 'in-memory',
+        checks,
+      };
+    },
   };
   Object.defineProperty(ctx, 'persister', {
     get: () => ctxRef.persister,
@@ -191,23 +247,53 @@ async function readBody(req: IncomingMessage, maxBytes = 1_000_000): Promise<str
   return Buffer.concat(chunks).toString('utf8');
 }
 
+const segPaymentWebhook = (path: string) => /^\/payments\/webhook\/[^/]+$/.test(path);
+
 export function createHandler(ctx: AppContext) {
   return async (req: IncomingMessage, res: ServerResponse) => {
-    // Write-through: persist to Postgres before the response is flushed on
-    // mutating requests, so a following worker job/read sees the state.
+    // Slice 3 write-through with failure surfacing: capture status/headers/body,
+    // persist to Postgres BEFORE flushing on mutating requests. If persist
+    // fails, a would-be success becomes 503 persistence_failed so clients
+    // (and Meta/payment webhooks) retry instead of believing a lost write.
+    const origWriteHead = res.writeHead.bind(res);
     const origEnd = res.end.bind(res);
-    let persisted = false;
+    let capturedHead: unknown[] | null = null;
+    (res as unknown as { writeHead: unknown }).writeHead = (...args: unknown[]) => {
+      capturedHead = args;
+      res.statusCode = Number(args[0]) || 200;
+      return res;
+    };
     (res as unknown as { end: unknown }).end = (chunk?: unknown, ...rest: unknown[]) => {
-      const finish = () => (origEnd as (...a: unknown[]) => unknown)(chunk, ...rest);
-      if (!persisted && ctx.persister && (req.method || 'GET') !== 'GET' && res.statusCode < 400) {
-        persisted = true;
+      const flush = (statusOverride?: number, bodyOverride?: string) => {
+        if (statusOverride !== undefined) {
+          (origWriteHead as (...a: unknown[]) => unknown)(statusOverride, {
+            'content-type': 'application/json', ...SECURITY_HEADERS,
+          });
+          return (origEnd as (...a: unknown[]) => unknown)(bodyOverride);
+        }
+        if (capturedHead) (origWriteHead as (...a: unknown[]) => unknown)(...capturedHead);
+        return (origEnd as (...a: unknown[]) => unknown)(chunk, ...rest);
+      };
+      const mutating = (req.method || 'GET') !== 'GET' && (req.method || 'GET') !== 'OPTIONS';
+      if (ctx.persister && mutating) {
         ctx.persister.persist()
-          .then(() => { logger.info('http.request', { method: req.method, path: req.url, status: res.statusCode }); finish(); })
-          .catch((e) => { logger.error('store.persist_failed', { error: e instanceof Error ? e.message : 'unknown' }); finish(); });
+          .then(() => {
+            logger.info('http.request', { method: req.method, path: req.url, status: res.statusCode });
+            flush();
+          })
+          .catch((e) => {
+            logger.error('store.persist_failed', { error: e instanceof Error ? e.message : 'unknown' });
+            if (res.statusCode < 400) {
+              flush(503, JSON.stringify({
+                error: 'persistence_failed',
+                message: 'Write could not be persisted; please retry. No success was recorded.',
+              }));
+            } else flush();
+          });
         return res;
       }
       logger.info('http.request', { method: req.method, path: req.url, status: res.statusCode });
-      return finish();
+      return flush();
     };
     const url = new URL(req.url || '/', 'http://localhost');
     const path = url.pathname;
@@ -234,6 +320,11 @@ export function createHandler(ctx: AppContext) {
       if (path === '/webhook' && method === 'POST') {
         const result = await ctx.webhook.handleEvent(raw, req.headers['x-hub-signature-256'] as string | undefined);
         return json(200, result);
+      }
+      if (segPaymentWebhook(path) && method === 'POST') {
+        const provider = decodeURIComponent(path.split('/')[3] || 'provider');
+        return json(200, ctx.billing.handleProviderWebhook(
+          provider, raw, req.headers['x-payment-signature'] as string | undefined));
       }
       const body = raw ? JSON.parse(raw) : {};
 
@@ -286,13 +377,37 @@ export function createHandler(ctx: AppContext) {
           conversations: ctx.contacts.listConversations(tenantId).length,
           bookings: [...ctx.store.bookings.values()].filter((b) => b.tenantId === tenantId).length,
           walletBalancePaise: projects.reduce((sum, p) => sum + ctx.wallet.balancePaise(p.id), 0),
-          queuedJobs: ctx.queue.list().filter((j) => j.status === 'scheduled').length,
+          queuedJobs: ctx.queue.list().filter((j) => j.status === 'scheduled' && j.data?.tenantId === tenantId).length,
+          unreadConversations: ctx.contacts.listConversations(tenantId).reduce((n, c) => n + c.unreadCount, 0),
+          billingAlerts: ctx.billing.alerts(tenantId),
         });
       }
       if (path === '/projects' && method === 'GET') return json(200, ctx.contacts.listProjects(tenantId).map(publicProject));
       if (path === '/projects' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
-        return json(201, publicProject(ctx.contacts.createProject(tenantId, body)));
+        const project = ctx.contacts.createProject(tenantId, body);
+        // Slice 2: generic business settings + pending template pack from day one.
+        ctx.settings.ensure(project);
+        ctx.templatePack.provision(project);
+        return json(201, publicProject(project));
+      }
+      if (seg[0] === 'projects' && seg[2] === 'settings' && seg.length === 3 && method === 'GET') {
+        return json(200, ctx.settings.view(tenantId, seg[1]));
+      }
+      if (seg[0] === 'projects' && seg[2] === 'settings' && seg.length === 3 && method === 'PATCH') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        ctx.settings.update(tenantId, seg[1], body, auth.email);
+        return json(200, ctx.settings.view(tenantId, seg[1]));
+      }
+      if (seg[0] === 'projects' && seg[2] === 'template-pack' && seg[3] === 'provision' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        const project = ctx.contacts.getProject(tenantId, seg[1]);
+        const r = ctx.templatePack.provision(project, body.language || 'en');
+        return json(200, {
+          created: r.created.map((t) => t.name),
+          existing: r.existing.map((t) => ({ name: t.name, status: t.status })),
+          note: 'Pack templates start pending; submit to Meta and wait for approval before sending.',
+        });
       }
       if (seg[0] === 'projects' && seg[2] === 'meta' && method === 'POST') {
         // Connect Meta: store waba/phone ids + ENCRYPTED token. Token never echoed back.
@@ -314,8 +429,12 @@ export function createHandler(ctx: AppContext) {
         return json(200, ctx.contactsCsv.importCsv(tenantId, body.projectId, body.csv, { optInSource: body.optInSource }));
       }
       if (path === '/contacts/export' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']); // bulk PII export: not for agents
         const csv = ctx.contactsCsv.exportCsv(tenantId, url.searchParams.get('projectId') || undefined);
-        res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="contacts.csv"', 'access-control-allow-origin': '*' });
+        const allow = corsOrigin(cors.origin, cors.allowlist || []);
+        res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="contacts.csv"',
+          ...SECURITY_HEADERS, ...(allow ? { 'access-control-allow-origin': allow, vary: 'Origin' } : {}) });
+        ctx.store.auditLog(tenantId, auth.email, 'contacts.exported', url.searchParams.get('projectId') || 'all-projects');
         return res.end(csv);
       }
       if (path === '/contacts' && method === 'GET') {
@@ -329,11 +448,75 @@ export function createHandler(ctx: AppContext) {
       if (seg[0] === 'contacts' && seg[1] && method === 'GET') return json(200, ctx.contacts.getContact(tenantId, seg[1]));
       if (seg[0] === 'contacts' && seg[1] && method === 'PATCH') return json(200, ctx.contacts.updateContact(tenantId, seg[1], body));
       if (seg[0] === 'contacts' && seg[2] === 'opt-out' && method === 'POST') return json(200, ctx.contacts.setOptIn(tenantId, seg[1], false));
-      if (seg[0] === 'contacts' && seg[2] === 'opt-in' && method === 'POST') return json(200, ctx.contacts.setOptIn(tenantId, seg[1], true));
+      if (seg[0] === 'contacts' && seg[2] === 'opt-in' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']); // re-opt-in needs consent evidence; agents cannot flip it
+        return json(200, ctx.contacts.setOptIn(tenantId, seg[1], true));
+      }
 
-      if (path === '/conversations' && method === 'GET') return json(200, ctx.contacts.listConversations(tenantId));
+      if (path === '/users' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        const email = String(body.email || '').trim().toLowerCase();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
+        if (!body.password || String(body.password).length < 8) throw badRequest('Password must be at least 8 characters');
+        if (!['admin', 'agent'].includes(body.role)) throw badRequest('role must be admin or agent');
+        if ([...ctx.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
+        ctx.billing.assertQuota(tenantId, 'users');
+        const user = {
+          id: ctx.store.id(), tenantId, email,
+          passwordHash: hashPassword(String(body.password)),
+          role: body.role as 'admin' | 'agent', createdAt: ctx.store.now(),
+        };
+        ctx.store.users.set(user.id, user);
+        ctx.store.auditLog(tenantId, auth.email, 'user.invited', `${email}/${body.role}`);
+        return json(201, publicUser(user));
+      }
+      if (path === '/users' && method === 'GET') {
+        return json(200, [...ctx.store.users.values()]
+          .filter((u) => u.tenantId === tenantId).map((u) => publicUser(u)));
+      }
+      if (path === '/conversations' && method === 'GET') {
+        return json(200, ctx.contacts.listConversations(tenantId, {
+          projectId: url.searchParams.get('projectId') || undefined,
+          status: url.searchParams.get('status') || undefined,
+        }));
+      }
+      if (seg[0] === 'conversations' && seg[1] && !seg[2] && method === 'GET') {
+        const conv = ctx.contacts.getConversation(tenantId, seg[1]);
+        return json(200, {
+          conversation: ctx.contacts.enrichConversation(conv),
+          contact: ctx.contacts.getContact(tenantId, conv.contactId),
+          messages: ctx.contacts.listMessages(tenantId, seg[1]),
+        });
+      }
       if (seg[0] === 'conversations' && seg[2] === 'messages' && method === 'GET') {
         return json(200, ctx.contacts.listMessages(tenantId, seg[1]));
+      }
+      if (seg[0] === 'conversations' && seg[2] === 'read' && method === 'POST') {
+        return json(200, ctx.contacts.markConversationRead(tenantId, seg[1]));
+      }
+      if (seg[0] === 'conversations' && seg[1] && !seg[2] && method === 'PATCH') {
+        return json(200, ctx.contacts.updateConversation(tenantId, seg[1], {
+          assignedTo: body.assignedTo === 'me' ? auth.email : body.assignedTo,
+          status: body.status, botPaused: body.botPaused,
+        }, auth.email));
+      }
+      if (seg[0] === 'conversations' && seg[2] === 'handoff' && method === 'POST') {
+        // Human handoff: pause/resume the bot on this thread.
+        return json(200, ctx.contacts.updateConversation(tenantId, seg[1],
+          { botPaused: body.paused !== false, assignedTo: body.paused === false ? undefined : (body.assignedTo === 'me' || body.assignedTo === undefined ? auth.email : body.assignedTo) },
+          auth.email));
+      }
+      if (seg[0] === 'conversations' && seg[2] === 'reply' && method === 'POST') {
+        const conv = ctx.contacts.getConversation(tenantId, seg[1]);
+        if (!body.body?.trim()) throw badRequest('body is required');
+        const contact = ctx.contacts.getContact(tenantId, conv.contactId);
+        const result = await ctx.sender.sendText(contact, String(body.body));
+        // A human reply takes over: pause bot + claim thread if unassigned.
+        if (!conv.assignedTo) conv.assignedTo = auth.email;
+        if (!conv.botPaused) { conv.botPaused = true; conv.botPausedBy = auth.email; }
+        conv.unreadCount = 0;
+        ctx.store.auditLog(tenantId, auth.email, 'conversation.human_reply', conv.id);
+        return json(201, { ...result, conversation: ctx.contacts.enrichConversation(conv) });
       }
       if (path === '/messages/send' && method === 'POST') {
         return await idempotent('messages.send', 201, async () => {
@@ -353,7 +536,10 @@ export function createHandler(ctx: AppContext) {
         return json(200, [...ctx.store.flows.values()].filter((f) => f.tenantId === tenantId));
       }
       if (path === '/flows/simulate' && method === 'POST') {
-        // Demo/test endpoint: simulates an inbound WhatsApp message for a contact.
+        // Demo/test endpoint: fakes an inbound message. Never in production,
+        // and owner/admin only (agents must not fabricate customer messages).
+        if (!ctx.config.allowFlowSimulate) throw notFound('No route POST /flows/simulate');
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
         const contact = ctx.contacts.getContact(tenantId, body.contactId);
         contact.lastInboundAt = ctx.store.now();
         const conv = ctx.contacts.conversationFor(contact);
@@ -365,7 +551,10 @@ export function createHandler(ctx: AppContext) {
         return json(200, await ctx.flow.handleInbound(contact, String(body.text || '')));
       }
       if (path === '/templates' && method === 'GET') return json(200, ctx.campaigns.listTemplates(tenantId));
-      if (path === '/templates' && method === 'POST') return json(201, ctx.campaigns.createTemplate(tenantId, body));
+      if (path === '/templates' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(201, ctx.campaigns.createTemplate(tenantId, body));
+      }
       if (path === '/templates/sync' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         return json(200, await ctx.templateSync.syncFromMeta(tenantId, body.projectId));
@@ -392,6 +581,14 @@ export function createHandler(ctx: AppContext) {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         return json(200, ctx.campaigns.cancelCampaign(tenantId, seg[1]));
       }
+      if (seg[0] === 'campaigns' && seg[2] === 'preview' && method === 'GET') {
+        return json(200, ctx.campaigns.previewCampaign(tenantId, seg[1],
+          Number(url.searchParams.get('sample') || 5)));
+      }
+      if (seg[0] === 'campaigns' && seg[2] === 'test-send' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(200, await ctx.campaigns.testSendToSelf(tenantId, seg[1], body));
+      }
       if (seg[0] === 'campaigns' && seg[2] === 'recipients' && method === 'GET') {
         return json(200, {
           counts: ctx.campaigns.recipientCounts(tenantId, seg[1]),
@@ -406,18 +603,89 @@ export function createHandler(ctx: AppContext) {
         }));
       }
       if (path === '/bookings' && method === 'GET') {
-        return json(200, [...ctx.store.bookings.values()].filter((b) => b.tenantId === tenantId));
+        return json(200, ctx.bookings.list(tenantId, {
+          projectId: url.searchParams.get('projectId') || undefined,
+          status: url.searchParams.get('status') || undefined,
+          from: url.searchParams.get('from') || undefined,
+          to: url.searchParams.get('to') || undefined,
+        }));
+      }
+      if (path === '/bookings' && method === 'POST') {
+        return json(201, await ctx.bookings.create(tenantId, body, auth.email));
+      }
+      if (seg[0] === 'bookings' && seg[1] && !seg[2] && method === 'GET') {
+        return json(200, ctx.bookings.get(tenantId, seg[1]));
+      }
+      if (seg[0] === 'bookings' && seg[2] === 'cancel' && method === 'POST') {
+        return json(200, ctx.bookings.cancel(tenantId, seg[1], auth.email));
+      }
+      if (seg[0] === 'bookings' && seg[2] === 'reschedule' && method === 'POST') {
+        if (!body.appointmentAt) throw badRequest('appointmentAt is required');
+        return json(200, await ctx.bookings.reschedule(tenantId, seg[1], body.appointmentAt, auth.email));
+      }
+      if (seg[0] === 'bookings' && seg[2] === 'complete' && method === 'POST') {
+        return json(200, ctx.bookings.complete(tenantId, seg[1], auth.email));
       }
       if (path === '/wallet' && method === 'GET') {
         const projectId = url.searchParams.get('projectId') || ctx.contacts.listProjects(tenantId)[0]?.id;
         if (!projectId) throw notFound('No project');
         ctx.contacts.getProject(tenantId, projectId);
-        return json(200, { projectId, balancePaise: ctx.wallet.balancePaise(projectId), ledger: ctx.wallet.ledger(tenantId, projectId) });
+        return json(200, {
+          projectId, balancePaise: ctx.wallet.balancePaise(projectId),
+          ledger: ctx.wallet.ledger(tenantId, projectId),
+          alerts: ctx.billing.alerts(tenantId).filter((a) => !a.projectId || a.projectId === projectId),
+          metaRatesPaise: ctx.config.messageRatesPaise,
+          metaRatesVerified: ctx.config.metaRatesVerified,
+        });
       }
       if (path === '/wallet/topup' && method === 'POST') {
+        // Slice 3: creates a PENDING top-up order/invoice. No credit until
+        // manual payment is platform-approved or provider webhook verifies.
         ctx.auth.requireRole(auth, ['owner', 'admin']);
-        ctx.contacts.getProject(tenantId, body.projectId);
-        return json(200, { balancePaise: ctx.wallet.topUp(tenantId, body.projectId, body.amountPaise, auth.email) });
+        const order = ctx.billing.createOrder(tenantId, {
+          kind: 'wallet_topup', projectId: body.projectId,
+          amountPaise: body.amountPaise, reference: body.reference,
+        }, auth.email);
+        return json(201, {
+          order, balancePaise: ctx.wallet.balancePaise(body.projectId),
+          note: 'Pending: pay by UPI/bank and submit the reference; wallet credits only after Akspira approves.',
+        });
+      }
+      if (path === '/billing' && method === 'GET') return json(200, ctx.billing.view(tenantId));
+      if (path === '/billing/alerts' && method === 'GET') return json(200, ctx.billing.alerts(tenantId));
+      if (path === '/billing/orders' && method === 'GET') return json(200, ctx.billing.listOrders(tenantId));
+      if (path === '/billing/orders' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(201, ctx.billing.createOrder(tenantId, body, auth.email));
+      }
+      if (seg[0] === 'billing' && seg[1] === 'orders' && seg[3] === 'reference' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(200, ctx.billing.submitReference(tenantId, seg[2], body.reference, auth.email));
+      }
+      if (seg[0] === 'billing' && seg[1] === 'orders' && seg[3] === 'approve' && method === 'POST') {
+        return json(200, ctx.billing.approveOrder(seg[2], auth.email)); // platform owner only
+      }
+      if (seg[0] === 'billing' && seg[1] === 'orders' && seg[3] === 'reject' && method === 'POST') {
+        return json(200, ctx.billing.rejectOrder(seg[2], auth.email, body.reason));
+      }
+      if (path === '/billing/admin/assign' && method === 'POST') {
+        ctx.billing.requirePlatformAdmin(auth.email);
+        if (!body.tenantId) throw badRequest('tenantId is required');
+        const t = ctx.billing.assignPlan(body.tenantId, body.plan, auth.email,
+          { status: body.status, periodDays: body.periodDays });
+        return json(200, { tenantId: t.id, plan: t.plan, subscriptionStatus: t.subscriptionStatus, currentPeriodEndsAt: t.currentPeriodEndsAt });
+      }
+      if (path === '/billing/admin/suspend' && method === 'POST') {
+        ctx.billing.requirePlatformAdmin(auth.email);
+        if (!body.tenantId) throw badRequest('tenantId is required');
+        const t = ctx.billing.suspend(body.tenantId, auth.email, body.reason);
+        return json(200, { tenantId: t.id, subscriptionStatus: t.subscriptionStatus, suspendedReason: t.suspendedReason });
+      }
+      if (path === '/billing/admin/reactivate' && method === 'POST') {
+        ctx.billing.requirePlatformAdmin(auth.email);
+        if (!body.tenantId) throw badRequest('tenantId is required');
+        const t = ctx.billing.reactivate(body.tenantId, auth.email, body.periodDays);
+        return json(200, { tenantId: t.id, plan: t.plan, subscriptionStatus: t.subscriptionStatus, currentPeriodEndsAt: t.currentPeriodEndsAt });
       }
       if (path === '/messages/media' && method === 'POST') {
         return await idempotent('messages.media', 201, async () => {
@@ -513,7 +781,18 @@ export function createHandler(ctx: AppContext) {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         return json(200, ctx.audit.facets(tenantId));
       }
-      if (path === '/jobs' && method === 'GET') return json(200, ctx.queue.list());
+      if (path === '/jobs' && method === 'GET') {
+        // Tenant-scoped + sanitized: never leak other tenants' jobs or raw payloads.
+        return json(200, ctx.queue.list()
+          .filter((j) => j.data?.tenantId === tenantId)
+          .map((j) => ({
+            id: j.id, name: j.name, status: j.status, runAt: j.runAt,
+            attempts: j.attempts ?? 0, error: j.error ?? null,
+            projectId: (j.data?.projectId as string) ?? null,
+            campaignId: (j.data?.campaignId as string) ?? null,
+            contactId: (j.data?.contactId as string) ?? null,
+          })));
+      }
       throw notFound(`No route ${method} ${path}`);
     } catch (err) {
       if (err instanceof AppError) return json(err.status, { error: err.code, message: err.message });

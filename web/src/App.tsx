@@ -1,11 +1,11 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { api, type Campaign, type Contact, type Conversation, type Dashboard, type OnboardingStatus, type Product, type Project, type ReportSummary, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry } from './api';
+import { api, downloadContactsCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView } from './api';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
   pollDelayMs, readyToExchange, signupReducer,
 } from './embedded-signup';
 
-const ROUTES = ['dashboard', 'inbox', 'contacts', 'flows', 'templates', 'campaigns', 'products', 'reports', 'audit', 'settings'] as const;
+const ROUTES = ['dashboard', 'inbox', 'contacts', 'flows', 'bookings', 'templates', 'campaigns', 'products', 'reports', 'billing', 'audit', 'settings'] as const;
 type Route = (typeof ROUTES)[number];
 
 function useHashRoute(): [Route, (r: Route) => void] {
@@ -24,55 +24,156 @@ function useHashRoute(): [Route, (r: Route) => void] {
 
 export default function App() {
   const [route, go] = useHashRoute();
-  const [token, setToken] = useState(localStorage.getItem('akspira_token'));
-  const [error, setError] = useState('');
+  const [token, setToken] = useState(getAccessToken());
+  const [me, setMe] = useState<{ user: User; tenant: { name: string; plan: string } } | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectId, setProject] = useState<string | null>(getProjectId());
+  const [unread, setUnread] = useState(0);
 
-  async function login() {
+  async function loadShell() {
     try {
-      const r = await api<{ token: string }>('/auth/login', {
-        method: 'POST', body: { email: 'demo@akspira.local', password: 'demo-password' },
-      });
-      localStorage.setItem('akspira_token', r.token);
-      setToken(r.token);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Login failed'); }
+      const [meRes, projRes, dash] = await Promise.all([
+        api<{ user: User; tenant: { name: string; plan: string } }>('/me'),
+        api<Project[]>('/projects'),
+        api<Dashboard>('/dashboard').catch(() => null),
+      ]);
+      setMe(meRes); setProjects(projRes);
+      setUnread(dash?.unreadConversations ?? 0);
+      const stored = getProjectId();
+      const chosen = projRes.find((x) => x.id === stored)?.id || projRes[0]?.id || null;
+      setProject(chosen); setProjectId(chosen);
+    } catch { setToken(null); }
   }
+  useEffect(() => { if (token) void loadShell(); }, [token]); // eslint-disable-line
 
-  if (!token) {
-    return (
-      <main className="login">
-        <h1>Akspira WhatsApp</h1>
-        <p>Reply, booking, reminder and review system for Chennai local businesses.</p>
-        <button onClick={login}>Open demo (dental clinic)</button>
-        {error && <p className="error">{error}</p>}
-        <p className="muted">Stage 4. Demo login is local-only.</p>
-      </main>
-    );
+  if (!token) return <AuthScreen onAuthed={() => setToken(getAccessToken())} />;
+
+  const project = projects.find((x) => x.id === projectId) || projects[0] || null;
+  const isAdmin = me?.user.role === 'owner' || me?.user.role === 'admin';
+
+  async function createProject() {
+    const name = window.prompt('New project / business name');
+    if (!name?.trim()) return;
+    try {
+      const created = await api<Project>('/projects', { method: 'POST', body: { name: name.trim() } });
+      setProjects((xs) => [...xs, created]);
+      setProject(created.id); setProjectId(created.id);
+    } catch (e) { window.alert(e instanceof Error ? e.message : 'Create project failed'); }
   }
 
   return (
     <div className="shell">
       <aside>
         <h1>Akspira<span>WhatsApp</span></h1>
+        <div className="project-switcher">
+          <label>Project</label>
+          <select value={project?.id || ''} onChange={(e) => { setProject(e.target.value); setProjectId(e.target.value); }}>
+            {projects.length === 0 && <option value="">No project yet</option>}
+            {projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+          {isAdmin && <button className="mini" onClick={createProject}>+ New project</button>}
+          {project && <p className="side-muted">{project.displayPhone || 'Number not connected'} · {project.metaConnected ? 'Meta connected' : 'Mock mode'}</p>}
+        </div>
         {ROUTES.map((r) => (
           <button key={r} className={route === r ? 'active' : ''} onClick={() => go(r)}>
-            {r[0].toUpperCase() + r.slice(1)}
+            {r[0].toUpperCase() + r.slice(1)}{r === 'inbox' && unread > 0 ? ` (${unread})` : ''}
           </button>
         ))}
-        <button className="logout" onClick={() => { localStorage.removeItem('akspira_token'); setToken(null); }}>Logout</button>
+        <p className="side-muted">{me?.user.email} ({me?.user.role})</p>
+        <button className="logout" onClick={async () => { await logout(); setToken(null); setMe(null); }}>Logout</button>
       </aside>
-      <section className="page">
+      <section className="page" key={project?.id || 'none'}>
         {route === 'dashboard' && <DashboardPage />}
-        {route === 'inbox' && <InboxPage />}
-        {route === 'contacts' && <ContactsPage />}
-        {route === 'flows' && <FlowsPage />}
-        {route === 'templates' && <TemplatesPage />}
-        {route === 'campaigns' && <CampaignsPage />}
-        {route === 'products' && <ProductsPage />}
+        {route === 'inbox' && <InboxPage projectId={project?.id || null} onUnread={setUnread} />}
+        {route === 'contacts' && <ContactsPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {route === 'flows' && <FlowsPage projectId={project?.id || null} />}
+        {route === 'bookings' && <BookingsPage projectId={project?.id || null} />}
+        {route === 'templates' && <TemplatesPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {route === 'campaigns' && <CampaignsPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {route === 'products' && <ProductsPage projectId={project?.id || null} />}
         {route === 'reports' && <ReportsPage />}
+        {route === 'billing' && <BillingPage projectId={project?.id || null} isAdmin={isAdmin} />}
         {route === 'audit' && <AuditPage />}
-        {route === 'settings' && <SettingsPage />}
+        {route === 'settings' && <SettingsPage project={project} isAdmin={isAdmin} />}
       </section>
     </div>
+  );
+}
+
+function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('login');
+  const [form, setForm] = useState({ tenantName: '', email: '', password: '', token: '', newPassword: '' });
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k: keyof typeof form) => (e: { target: { value: string } }) =>
+    setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  async function submit() {
+    setBusy(true); setError(''); setNotice('');
+    try {
+      if (mode === 'login') {
+        saveSession(await api<Session>('/auth/login', { method: 'POST', body: { email: form.email, password: form.password } }));
+        onAuthed();
+      } else if (mode === 'register') {
+        saveSession(await api<Session>('/auth/register', {
+          method: 'POST',
+          body: { tenantName: form.tenantName, email: form.email, password: form.password },
+        }));
+        onAuthed();
+      } else if (mode === 'forgot') {
+        const r = await api<{ message?: string; resetToken?: string }>('/auth/password-reset/request',
+          { method: 'POST', body: { email: form.email } });
+        setNotice(r.resetToken
+          ? `Dev mode reset token: ${r.resetToken} — paste it in Reset password.`
+          : 'If that email is registered, a reset link/token has been sent.');
+        if (r.resetToken) { setForm((f) => ({ ...f, token: r.resetToken! })); setMode('reset'); }
+      } else {
+        await api('/auth/password-reset/confirm',
+          { method: 'POST', body: { token: form.token, newPassword: form.newPassword } });
+        setNotice('Password reset done. Login with the new password.');
+        setMode('login');
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : 'Something failed'); }
+    finally { setBusy(false); }
+  }
+
+  const demo = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  return (
+    <main className="login">
+      <h1>Akspira WhatsApp</h1>
+      <p>Reply, booking, reminder and review system for Chennai local businesses.</p>
+      <div className="auth-tabs">
+        {(['login', 'register', 'forgot'] as const).map((m) => (
+          <button key={m} className={mode === m || (m === 'forgot' && mode === 'reset') ? 'active' : ''}
+            onClick={() => setMode(m)}>
+            {m === 'login' ? 'Login' : m === 'register' ? 'Create account' : 'Forgot password'}
+          </button>
+        ))}
+      </div>
+      <div className="auth-form">
+        {mode === 'register' && <input placeholder="Business name" value={form.tenantName} onChange={set('tenantName')} />}
+        {mode !== 'reset' && <input placeholder="Email" type="email" value={form.email} onChange={set('email')} />}
+        {(mode === 'login' || mode === 'register') &&
+          <input placeholder="Password (min 8 characters)" type="password" value={form.password}
+            onChange={set('password')} onKeyDown={(e) => e.key === 'Enter' && submit()} />}
+        {mode === 'reset' && <>
+          <input placeholder="Reset token from email" value={form.token} onChange={set('token')} />
+          <input placeholder="New password (min 8 characters)" type="password" value={form.newPassword} onChange={set('newPassword')} />
+        </>}
+        <button onClick={submit} disabled={busy}>
+          {busy ? 'Please wait…' : mode === 'login' ? 'Login' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset token' : 'Reset password'}
+        </button>
+        {mode === 'forgot' && <button className="link" onClick={() => setMode('reset')}>I already have a reset token</button>}
+        {demo && mode === 'login' && (
+          <button className="link" onClick={() => setForm((f) => ({ ...f, email: 'demo@akspira.local', password: 'demo-password' }))}>
+            Fill local demo login
+          </button>
+        )}
+      </div>
+      {notice && <p className="muted">{notice}</p>}
+      {error && <p className="error">{error}</p>}
+    </main>
   );
 }
 
@@ -90,10 +191,14 @@ function DashboardPage() {
     <div className="cards">
       <Card label="Contacts" value={data?.contacts} />
       <Card label="Conversations" value={data?.conversations} />
+      <Card label="Unread" value={data?.unreadConversations} />
       <Card label="Bookings" value={data?.bookings} />
       <Card label="Wallet" value={data ? `Rs.${(data.walletBalancePaise / 100).toFixed(2)}` : undefined} />
       <Card label="Queued jobs" value={data?.queuedJobs} />
     </div>
+    {(data?.billingAlerts || []).map((a, i) => (
+      <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</p>
+    ))}
     <p className="muted">Packages: Starter Rs.2,500 reply only · Growth Rs.4,999 booking/reminder/review · Premium Rs.7,999 repeat sales. Meta message charges separate.</p>
   </>);
 }
@@ -101,23 +206,131 @@ function Card({ label, value }: { label: string; value?: number | string }) {
   return <div className="card"><span>{label}</span><strong>{value ?? '…'}</strong></div>;
 }
 
-function InboxPage() {
-  const { data } = useData<Conversation[]>('/conversations');
+function InboxPage({ projectId, onUnread }: { projectId: string | null; onUnread: (n: number) => void }) {
+  const [convs, setConvs] = useState<Conversation[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [thread, setThread] = useState<{ conversation: Conversation; messages: Message[] } | null>(null);
+  const [users, setUsers] = useState<User[]>([]);
+  const [reply, setReply] = useState('');
+  const [filter, setFilter] = useState<'open' | 'closed' | 'all'>('open');
+  const [msg, setMsg] = useState('');
+
+  async function loadList() {
+    const q = new URLSearchParams();
+    if (projectId) q.set('projectId', projectId);
+    if (filter !== 'all') q.set('status', filter);
+    const rows = await api<Conversation[]>(`/conversations?${q.toString()}`);
+    setConvs(rows);
+    onUnread(rows.reduce((n, c) => n + c.unreadCount, 0));
+    return rows;
+  }
+  useEffect(() => { loadList().catch((e) => setMsg(e.message)); }, [projectId, filter]); // eslint-disable-line
+  useEffect(() => { api<User[]>('/users').then(setUsers).catch(() => {}); }, []);
+
+  async function open(id: string) {
+    setSelected(id);
+    const t = await api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${id}`);
+    setThread(t);
+    if (t.conversation.unreadCount > 0) {
+      await api(`/conversations/${id}/read`, { method: 'POST', body: {} });
+      await loadList();
+    }
+  }
+  async function refreshThread() {
+    if (selected) setThread(await api(`/conversations/${selected}`));
+    await loadList();
+  }
+  async function act(fn: () => Promise<unknown>, ok: string) {
+    try { await fn(); setMsg(ok); await refreshThread(); }
+    catch (e) { setMsg(e instanceof Error ? e.message : 'Action failed'); }
+  }
+  const conv = thread?.conversation;
+
   return (<><h2>Inbox</h2>
-    {(data || []).map((c) => <div className="row" key={c.id}><span>{c.contactId.slice(0, 8)}…</span><span>{c.status}</span><span>{c.lastMessageAt || ''}</span></div>)}
-    {data?.length === 0 && <p className="muted">No conversations yet. Try Flows → simulate “hi”.</p>}
+    <div className="actions">
+      {(['open', 'closed', 'all'] as const).map((f) => (
+        <button key={f} className={filter === f ? '' : 'ghost'} onClick={() => setFilter(f)}>{f}</button>
+      ))}
+      <button className="ghost" onClick={() => loadList()}>Refresh</button>
+      {msg && <span className="muted">{msg}</span>}
+    </div>
+    <div className="inbox">
+      <div className="thread-list">
+        {convs.map((c) => (
+          <button key={c.id} className={`thread-row ${selected === c.id ? 'active' : ''}`} onClick={() => open(c.id)}>
+            <strong>{c.contactName || `+${c.contactWaId || ''}`}</strong>
+            {c.unreadCount > 0 && <span className="badge">{c.unreadCount}</span>}
+            <span className="muted">{c.lastMessageDirection === 'out' ? 'You: ' : ''}{c.lastMessagePreview || ''}</span>
+            <span className="muted">{c.status}{c.botPaused ? ' · bot paused (human)' : ''}{c.assignedTo ? ` · ${c.assignedTo}` : ' · unassigned'}</span>
+          </button>
+        ))}
+        {convs.length === 0 && <p className="muted">No {filter} conversations for this project yet.</p>}
+      </div>
+      <div className="thread-pane">
+        {!conv && <p className="muted">Select a conversation.</p>}
+        {conv && <>
+          <div className="actions">
+            <strong>{conv.contactName || `+${conv.contactWaId}`}</strong>
+            <span className="muted">+{conv.contactWaId} · {conv.contactOptedIn ? 'opted in' : 'STOP (opted out)'}</span>
+          </div>
+          <div className="actions">
+            <label>Assign
+              <select value={conv.assignedTo || ''} onChange={(e) => act(
+                () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { assignedTo: e.target.value || null } }),
+                'Assignment updated.')}>
+                <option value="">Unassigned</option>
+                {users.map((u) => <option key={u.id} value={u.email}>{u.email} ({u.role})</option>)}
+              </select>
+            </label>
+            <button className="ghost" onClick={() => act(
+              () => api(`/conversations/${conv.id}/handoff`, { method: 'POST', body: { paused: !conv.botPaused } }),
+              conv.botPaused ? 'Bot resumed.' : 'Bot paused — human handoff.')}>
+              {conv.botPaused ? 'Resume bot' : 'Pause bot (handoff)'}
+            </button>
+            <button className="ghost" onClick={() => act(
+              () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { status: conv.status === 'open' ? 'closed' : 'open' } }),
+              conv.status === 'open' ? 'Conversation closed.' : 'Conversation reopened.')}>
+              {conv.status === 'open' ? 'Close' : 'Reopen'}
+            </button>
+          </div>
+          <div className="chat">
+            {(thread?.messages || []).map((m) => (
+              <p key={m.id} className={m.direction === 'out' ? 'msg-out' : 'msg-in'}>
+                <span>{m.body || `(${m.type})`}</span>
+                <small>{m.direction === 'out' ? `sent · ${m.status}` : 'customer'} · {new Date(m.createdAt).toLocaleString()}
+                  {m.errorMessage ? ` · ${m.errorMessage}` : ''}</small>
+              </p>
+            ))}
+            {thread?.messages.length === 0 && <p className="muted">No messages yet.</p>}
+          </div>
+          <div className="composer">
+            <input placeholder={conv.contactOptedIn ? 'Reply as staff (pauses bot)…' : 'Contact opted out — replies blocked'}
+              value={reply} disabled={!conv.contactOptedIn}
+              onChange={(e) => setReply(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && reply.trim() && act(async () => {
+                await api(`/conversations/${conv.id}/reply`, { method: 'POST', body: { body: reply } });
+                setReply('');
+              }, 'Reply sent. Bot paused for this thread.')} />
+            <button disabled={!reply.trim() || !conv.contactOptedIn} onClick={() => act(async () => {
+              await api(`/conversations/${conv.id}/reply`, { method: 'POST', body: { body: reply } });
+              setReply('');
+            }, 'Reply sent. Bot paused for this thread.')}>Reply</button>
+          </div>
+          <p className="muted">Free-form reply needs the 24-hour window (customer messaged recently); otherwise send an approved template.</p>
+        </>}
+      </div>
+    </div>
   </>);
 }
 
-function ContactsPage() {
-  const { data } = useData<Contact[]>('/contacts');
-  const { data: projects } = useData<Project[]>('/projects');
+function ContactsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+  const { data } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
   const [csv, setCsv] = useState('name,phone,tags\nPriya,9876543211,vip');
   const [msg, setMsg] = useState('');
   async function importCsv() {
     try {
       const r = await api<{ created: number; skipped: number; errors: unknown[] }>('/contacts/import', {
-        method: 'POST', body: { projectId: projects?.[0]?.id, csv, optInSource: 'manual-import' },
+        method: 'POST', body: { projectId, csv, optInSource: 'manual-import' },
       });
       setMsg(`Imported ${r.created}, skipped ${r.skipped}, errors ${r.errors.length}. Refresh to see contacts.`);
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Import failed'); }
@@ -127,7 +340,9 @@ function ContactsPage() {
       <strong>CSV import</strong> <span className="muted">(name,phone,tags — opt-in source required)</span>
       <textarea value={csv} onChange={(e) => setCsv(e.target.value)} rows={4} />
       <div className="actions"><button onClick={importCsv}>Import</button>
-      <a href="http://localhost:4174/contacts/export" target="_blank" rel="noreferrer">Export CSV</a></div>
+      {isAdmin
+        ? <button className="ghost" onClick={() => downloadContactsCsv(projectId).catch((e) => setMsg(e.message))}>Export CSV</button>
+        : <span className="muted">Export is owner/admin only.</span>}</div>
       {msg && <p className="muted">{msg}</p>}
     </div>
     {(data || []).map((c) => (
@@ -138,8 +353,8 @@ function ContactsPage() {
   </>);
 }
 
-function FlowsPage() {
-  const { data: contacts } = useData<Contact[]>('/contacts');
+function FlowsPage({ projectId }: { projectId: string | null }) {
+  const { data: contacts } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
   const [text, setText] = useState('hi');
   const [log, setLog] = useState<string[]>([]);
   async function simulate() {
@@ -150,8 +365,8 @@ function FlowsPage() {
     });
     setLog((l) => [...l, `You: ${text}`, ...r.replies.map((x) => `Akspira: ${x.body}`)]);
   }
-  return (<><h2>Flows — dental booking simulator</h2>
-    <p className="muted">Try: hi → Price List → Book Appointment → your name → 1 → a future date/time. STOP opts out.</p>
+  return (<><h2>Flows — booking simulator</h2>
+    <p className="muted">Demo only — this endpoint is disabled in production. Uses this project's business settings (Settings page). Try: hi → Price List → Book Appointment → your name → 1 → a future date/time inside opening hours. Human-help keyword hands off to staff. STOP opts out.</p>
     <div className="chat">{log.map((line, i) => <p key={i}>{line}</p>)}</div>
     <div className="composer">
       <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && simulate()} />
@@ -160,13 +375,14 @@ function FlowsPage() {
   </>);
 }
 
-function TemplatesPage() {
+function TemplatesPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
   const { data } = useData<Template[]>('/templates');
-  const { data: projects } = useData<Project[]>('/projects');
+  const rows = (data || []).filter((t) => !projectId || t.projectId === projectId);
+  const [form, setForm] = useState({ name: '', category: 'utility', body: '' });
   const [msg, setMsg] = useState('');
   async function sync() {
     try {
-      const r = await api<{ synced: number }>('/templates/sync', { method: 'POST', body: { projectId: projects?.[0]?.id } });
+      const r = await api<{ synced: number }>('/templates/sync', { method: 'POST', body: { projectId } });
       setMsg(`Synced ${r.synced} templates from Meta. Refresh to see updates.`);
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Sync failed (Meta not connected?)'); }
   }
@@ -174,41 +390,119 @@ function TemplatesPage() {
     try { await api(`/templates/${id}/submit`, { method: 'POST', body: {} }); setMsg('Submitted to Meta for approval.'); }
     catch (e) { setMsg(e instanceof Error ? e.message : 'Submit failed'); }
   }
+  async function create() {
+    try {
+      await api('/templates', { method: 'POST', body: { projectId, ...form } });
+      setMsg('Template created as pending — submit to Meta for approval. Refresh to see it.');
+      setForm({ name: '', category: 'utility', body: '' });
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Create failed'); }
+  }
   return (<><h2>Templates</h2>
-    <div className="actions"><button onClick={sync}>Sync from Meta</button>{msg && <span className="muted">{msg}</span>}</div>
-    {(data || []).map((t) => <div className="row" key={t.id}><span>{t.name}</span><span>{t.category}</span><span>{t.status}</span><span>{t.body}</span>
-      {t.status === 'draft' && <button onClick={() => submit(t.id)}>Submit</button>}</div>)}
+    {isAdmin && <div className="panel"><strong>New template</strong>
+      <span className="muted"> Status is set by Meta approval — it starts pending, never self-approved.</span>
+      <div className="composer">
+        <input placeholder="name_snake_case" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+          <option value="utility">utility</option><option value="marketing">marketing</option>
+          <option value="authentication">authentication</option>
+        </select>
+        <input placeholder="Body, e.g. Vanakkam {{1}}, reminder…" value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} />
+        <button onClick={create}>Create</button>
+      </div></div>}
+    <div className="actions"><button onClick={sync}>Sync from Meta</button>
+      {isAdmin && <button className="ghost" onClick={async () => {
+        try {
+          const r = await api<{ created: string[]; note: string }>(`/projects/${projectId}/template-pack/provision`, { method: 'POST', body: {} });
+          setMsg(r.created.length ? `Pack created pending: ${r.created.join(', ')}. Refresh.` : `Pack already exists. ${r.note}`);
+        } catch (e) { setMsg(e instanceof Error ? e.message : 'Provision failed'); }
+      }}>Provision default pack</button>}
+      {msg && <span className="muted">{msg}</span>}</div>
+    <p className="muted">Default pack: appointment_confirmation, appointment_reminder, review_request, festive_offer — provisioned pending, send only after Meta approval.</p>
+    {rows.map((t) => <div className="row" key={t.id}><span>{t.name}</span><span>{t.category}</span><span>{t.status}</span><span>{t.body}</span>
+      {(t.status === 'draft' || t.status === 'pending') && isAdmin && <button onClick={() => submit(t.id)}>Submit to Meta</button>}</div>)}
   </>);
 }
 
-function CampaignsPage() {
+function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
   const { data } = useData<Campaign[]>('/campaigns');
+  const { data: templates } = useData<Template[]>('/templates');
+  const rows = (data || []).filter((c) => !projectId || c.projectId === projectId);
+  const projectTemplates = (templates || []).filter((t) => !projectId || t.projectId === projectId);
+  const [form, setForm] = useState({ name: '', templateId: '', audienceTag: '', params: '' });
+  const [preview, setPreview] = useState<CampaignPreview | null>(null);
+  const [testWaId, setTestWaId] = useState('');
   const [msg, setMsg] = useState('');
   async function act(id: string, action: string) {
     try { await api(`/campaigns/${id}/${action}`, { method: 'POST', body: {} }); setMsg(`${action} done — refresh for status.`); }
     catch (e) { setMsg(e instanceof Error ? e.message : `${action} failed`); }
   }
+  async function create() {
+    try {
+      await api('/campaigns', { method: 'POST', body: {
+        projectId, name: form.name, templateId: form.templateId || projectTemplates[0]?.id,
+        audienceTag: form.audienceTag || undefined,
+        params: form.params.split('|').map((x) => x.trim()),
+      } });
+      setMsg('Campaign created as draft — use Preview before sending. Refresh to see it.');
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Create failed'); }
+  }
+  async function showPreview(id: string) {
+    try { setPreview(await api<CampaignPreview>(`/campaigns/${id}/preview?sample=5`)); }
+    catch (e) { setMsg(e instanceof Error ? e.message : 'Preview failed'); }
+  }
+  async function testSend(id: string) {
+    try {
+      const r = await api<{ mock: boolean; renderedBody: string; note: string }>(
+        `/campaigns/${id}/test-send`, { method: 'POST', body: { waId: testWaId } });
+      setMsg(`Test ${r.mock ? '(mock) ' : ''}sent: "${r.renderedBody}" — ${r.note}`);
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Test send failed'); }
+  }
   return (<><h2>Campaigns</h2>{msg && <p className="muted">{msg}</p>}
-    {(data || []).map((c) => <div className="row" key={c.id}><span>{c.name}</span><span>{c.status}</span><span>{c.recipientCount} recipients</span><span>Rs.{(c.costPaise / 100).toFixed(2)}</span>
+    {isAdmin && <div className="panel"><strong>New campaign</strong>
+      <span className="muted"> Params separated by | — tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
+      <div className="composer">
+        <input placeholder="Campaign name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <select value={form.templateId} onChange={(e) => setForm({ ...form, templateId: e.target.value })}>
+          {projectTemplates.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.status})</option>)}
+        </select>
+        <input placeholder="Audience tag (blank = all opted-in)" value={form.audienceTag} onChange={(e) => setForm({ ...form, audienceTag: e.target.value })} />
+        <input placeholder="Params e.g. {{name}}|{{business}}|20% off today" value={form.params} onChange={(e) => setForm({ ...form, params: e.target.value })} />
+        <button onClick={create}>Create draft</button>
+      </div>
+      <div className="composer">
+        <input placeholder="Your own WhatsApp number for test-send (91…)" value={testWaId} onChange={(e) => setTestWaId(e.target.value)} />
+      </div></div>}
+    {preview && <div className="panel"><strong>Preview — {preview.template.name} ({preview.template.status})</strong>
+      <p className="muted">{preview.recipientCount} recipients · {preview.excludedOptedOut} opted-out excluded ·
+        Rs.{(preview.unitCostPaise / 100).toFixed(2)}/message · total Rs.{(preview.totalCostPaise / 100).toFixed(2)} ·
+        wallet Rs.{(preview.walletBalancePaise / 100).toFixed(2)}
+        {preview.walletSufficient ? ' (sufficient)' : ` (short by Rs.${(preview.shortfallPaise / 100).toFixed(2)})`}
+        {preview.templateApproved ? '' : ' · template not approved yet'}
+        {preview.canSend ? ' · ready to send' : ' · cannot send yet'}</p>
+      {preview.sample.map((x) => <div className="row" key={x.contactId}><span>{x.name || `+${x.waId}`}</span><span>{x.renderedBody}</span></div>)}
+      {preview.sample.length === 0 && <p className="muted">No opted-in recipients in this audience.</p>}
+    </div>}
+    {rows.map((c) => <div className="row" key={c.id}><span>{c.name}</span><span>{c.status}</span><span>{c.recipientCount} recipients</span><span>Rs.{(c.costPaise / 100).toFixed(2)}</span>
       <span className="actions">
+        <button className="ghost" onClick={() => showPreview(c.id)}>Preview</button>
+        {isAdmin && <button className="ghost" onClick={() => testSend(c.id)}>Test to my number</button>}
         {(c.status === 'draft' || c.status === 'scheduled') && <button onClick={() => act(c.id, 'send')}>Send</button>}
         {c.status === 'sending' && <button onClick={() => act(c.id, 'pause')}>Pause</button>}
         {c.status === 'paused' && <button onClick={() => act(c.id, 'resume')}>Resume</button>}
         {!['sent', 'cancelled'].includes(c.status) && <button onClick={() => act(c.id, 'cancel')}>Cancel</button>}
       </span></div>)}
-    {data?.length === 0 && <p className="muted">No campaigns yet. Campaigns send approved templates to opted-in contacts only, wallet-checked first.</p>}
+    {rows.length === 0 && <p className="muted">No campaigns yet for this project. Campaigns send approved templates to opted-in contacts only, wallet-checked first.</p>}
   </>);
 }
 
-function ProductsPage() {
-  const { data } = useData<Product[]>('/products');
-  const { data: projects } = useData<Project[]>('/projects');
+function ProductsPage({ projectId }: { projectId: string | null }) {
+  const { data } = useData<Product[]>(projectId ? `/products?projectId=${projectId}` : '/products', [projectId]);
   const [form, setForm] = useState({ retailerId: '', name: '', price: '' });
   const [msg, setMsg] = useState('');
   const [report, setReport] = useState<CatalogSyncReport | null>(null);
   async function catalogAct(action: 'sync' | 'pull') {
     try {
-      const r = await api<{ report: CatalogSyncReport }>(`/projects/${projects?.[0]?.id}/catalog/${action}`, { method: 'POST', body: {} });
+      const r = await api<{ report: CatalogSyncReport }>(`/projects/${projectId}/catalog/${action}`, { method: 'POST', body: {} });
       setReport(r.report);
       setMsg(action === 'sync' ? 'Catalogue pushed to Meta.' : 'Catalogue status pulled from Meta.');
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Catalogue sync failed'); }
@@ -216,7 +510,7 @@ function ProductsPage() {
   async function create() {
     try {
       await api('/products', { method: 'POST', body: {
-        projectId: projects?.[0]?.id, retailerId: form.retailerId, name: form.name,
+        projectId, retailerId: form.retailerId, name: form.name,
         pricePaise: Math.round(Number(form.price || 0) * 100),
       } });
       setMsg('Product created — refresh to see it.');
@@ -258,6 +552,62 @@ function ReportsPage() {
   </>);
 }
 
+function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+  const [data, setData] = useState<BillingView | null>(null);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const [topupRs, setTopupRs] = useState('500');
+  const load = () => { api<BillingView>('/billing').then(setData).catch((e) => setError(e.message)); };
+  useEffect(load, []);
+  async function order(body: Record<string, unknown>, label: string) {
+    try {
+      const o = await api<{ invoiceNumber: string }>('/billing/orders', { method: 'POST', body });
+      const reference = window.prompt(`${label} invoice ${o.invoiceNumber} created. Pay by UPI/bank, then enter the transaction reference:`);
+      if (reference?.trim()) {
+        await api(`/billing/orders/${(o as unknown as { id: string }).id}/reference`,
+          { method: 'POST', body: { reference: reference.trim() } });
+        setMsg(`Reference submitted for ${o.invoiceNumber}. Activation after Akspira verifies receipt.`);
+      } else setMsg(`Invoice ${o.invoiceNumber} pending — submit the payment reference to activate.`);
+      load();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Order failed'); }
+  }
+  return (<><h2>Billing</h2>{error && <p className="error">{error}</p>}{msg && <p className="muted">{msg}</p>}
+    {(data?.alerts || []).map((a, i) => (
+      <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.message}</p>
+    ))}
+    <div className="cards">
+      <Card label="Plan" value={data?.plan} />
+      <Card label="Status" value={data?.subscriptionStatus} />
+      <Card label="Trial ends" value={data?.trialEndsAt?.slice(0, 10) || '—'} />
+      <Card label="Period ends" value={data?.currentPeriodEndsAt?.slice(0, 10) || '—'} />
+      <Card label="Contacts used" value={data ? `${data.usage.contacts} / ${data.quotas.contacts ?? '∞'}` : undefined} />
+      <Card label="Messages this month" value={data ? `${data.usage.messagesThisMonth} / ${data.quotas.messagesPerMonth ?? '∞'}` : undefined} />
+    </div>
+    {data?.metaRatesWarning && <p className="error">{data.metaRatesWarning}</p>}
+    <p className="muted">{data?.manualPaymentNote}</p>
+    {isAdmin && <div className="actions">
+      {(data?.catalog || []).map((c) => (
+        <button key={c.plan} onClick={() => order({ kind: 'subscription', plan: c.plan }, c.label)}>
+          {c.label} — Rs.{(c.pricePaise / 100).toLocaleString('en-IN')}/month
+        </button>
+      ))}
+    </div>}
+    {isAdmin && projectId && <div className="actions">
+      <input placeholder="Top-up Rs." value={topupRs} onChange={(e) => setTopupRs(e.target.value)} />
+      <button onClick={() => order(
+        { kind: 'wallet_topup', projectId, amountPaise: Math.round(Number(topupRs) * 100) }, 'Wallet top-up')}>
+        Create wallet top-up invoice
+      </button>
+    </div>}
+    <h3>Invoices / orders</h3>
+    {(data?.orders || []).map((o) => (
+      <div className="row" key={o.id}><span>{o.invoiceNumber}</span><span>{o.kind}{o.plan ? ` ${o.plan}` : ''}</span>
+        <span>Rs.{(o.amountPaise / 100).toFixed(2)}</span><span>{o.status}</span><span>{o.reference || 'no reference'}</span></div>
+    ))}
+    {data && data.orders.length === 0 && <p className="muted">No billing orders yet.</p>}
+  </>);
+}
+
 function AuditPage() {
   const [actor, setActor] = useState('');
   const [action, setAction] = useState('');
@@ -284,10 +634,150 @@ function AuditPage() {
   </>);
 }
 
-function SettingsPage() {
+function BookingsPage({ projectId }: { projectId: string | null }) {
+  const [rows, setRows] = useState<Booking[]>([]);
+  const [filter, setFilter] = useState<'confirmed' | 'cancelled' | 'completed' | 'all'>('confirmed');
+  const [msg, setMsg] = useState('');
+  async function load() {
+    const q = new URLSearchParams();
+    if (projectId) q.set('projectId', projectId);
+    if (filter !== 'all') q.set('status', filter);
+    setRows(await api<Booking[]>(`/bookings?${q.toString()}`));
+  }
+  useEffect(() => { load().catch((e) => setMsg(e.message)); }, [projectId, filter]); // eslint-disable-line
+  async function act(id: string, action: 'cancel' | 'complete' | 'reschedule') {
+    try {
+      if (action === 'reschedule') {
+        const when = window.prompt('New date/time (e.g. 2026-12-30 11:00)');
+        if (!when) return;
+        await api(`/bookings/${id}/reschedule`, { method: 'POST', body: { appointmentAt: when } });
+      } else {
+        await api(`/bookings/${id}/${action}`, { method: 'POST', body: {} });
+      }
+      setMsg(`${action} done.`); await load();
+    } catch (e) { setMsg(e instanceof Error ? e.message : `${action} failed`); }
+  }
+  return (<><h2>Bookings</h2>
+    <div className="actions">
+      {(['confirmed', 'cancelled', 'completed', 'all'] as const).map((f) => (
+        <button key={f} className={filter === f ? '' : 'ghost'} onClick={() => setFilter(f)}>{f}</button>
+      ))}
+      <button className="ghost" onClick={() => load()}>Refresh</button>
+      {msg && <span className="muted">{msg}</span>}
+    </div>
+    {rows.map((b) => <div className="row" key={b.id}>
+      <span>{new Date(b.appointmentAt).toLocaleString()}</span>
+      <span>{b.customerName}</span><span>{b.serviceName || b.treatment}</span><span>{b.status}</span>
+      {b.status === 'confirmed' && <span className="actions">
+        <button className="ghost" onClick={() => act(b.id, 'reschedule')}>Reschedule</button>
+        <button className="ghost" onClick={() => act(b.id, 'complete')}>Complete</button>
+        <button className="ghost" onClick={() => act(b.id, 'cancel')}>Cancel</button>
+      </span>}
+    </div>)}
+    {rows.length === 0 && <p className="muted">No {filter} bookings for this project. Double-booking and outside-hours times are rejected automatically.</p>}
+  </>);
+}
+
+function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdmin: boolean }) {
+  const [form, setForm] = useState<ProjectSettings | null>(null);
+  const [servicesText, setServicesText] = useState('');
+  const [msg, setMsg] = useState('');
+  useEffect(() => {
+    api<ProjectSettings>(`/projects/${projectId}/settings`).then((st) => {
+      setForm(st);
+      setServicesText(st.services.map((x) => `${x.name} | ${x.pricePaise / 100}`).join('\n'));
+    }).catch((e) => setMsg(e.message));
+  }, [projectId]);
+  if (!form) return <p className="muted">{msg || 'Loading business settings…'}</p>;
+  const set = (patch: Partial<ProjectSettings>) => setForm({ ...form, ...patch });
+  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  async function save() {
+    try {
+      const services = servicesText.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+        const [name, price] = line.split('|').map((x) => x.trim());
+        return { name, pricePaise: Math.round(Number(price || 0) * 100) };
+      });
+      const saved = await api<ProjectSettings>(`/projects/${projectId}/settings`, {
+        method: 'PATCH',
+        body: { ...form, services },
+      });
+      setForm(saved);
+      setMsg('Business settings saved. The WhatsApp flow uses these immediately.');
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Save failed'); }
+  }
+  async function provisionPack() {
+    try {
+      const r = await api<{ created: string[]; note: string }>(
+        `/projects/${projectId}/template-pack/provision`, { method: 'POST', body: {} });
+      setMsg(r.created.length
+        ? `Template pack created (pending): ${r.created.join(', ')}. ${r.note}`
+        : `Template pack already exists. ${r.note}`);
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Provision failed'); }
+  }
+  return (<div className="panel">
+    <strong>Business settings — WhatsApp flow</strong>
+    <span className="muted"> Package: {form.package}
+      {form.planAllowsBooking ? ' (booking/reminders included)' : ' (reply only — booking/reminders need Growth)'}</span>
+    <div className="composer">
+      <input placeholder="Business name" value={form.businessName} disabled={!isAdmin}
+        onChange={(e) => set({ businessName: e.target.value })} />
+      <select value={form.language} disabled={!isAdmin} onChange={(e) => set({ language: e.target.value as ProjectSettings['language'] })}>
+        <option value="tanglish">Tanglish</option><option value="en">English</option><option value="ta">Tamil</option>
+      </select>
+      <input placeholder="Timezone" value={form.timezone} disabled={!isAdmin}
+        onChange={(e) => set({ timezone: e.target.value })} />
+      <input placeholder="Human-help keyword" value={form.humanHelpKeyword} disabled={!isAdmin}
+        onChange={(e) => set({ humanHelpKeyword: e.target.value })} />
+    </div>
+    <textarea placeholder="Greeting (blank = auto welcome with business name)" rows={2}
+      value={form.greeting} disabled={!isAdmin} onChange={(e) => set({ greeting: e.target.value })} />
+    <textarea placeholder={'Services, one per line: Name | Price Rs.\nHaircut | 300\nBeard Trim | 150'} rows={5}
+      value={servicesText} disabled={!isAdmin} onChange={(e) => setServicesText(e.target.value)} />
+    <div className="composer">
+      <input placeholder="Location / address" value={form.location} disabled={!isAdmin}
+        onChange={(e) => set({ location: e.target.value })} />
+      <input placeholder="Timings text (blank = auto from hours)" value={form.timingsText} disabled={!isAdmin}
+        onChange={(e) => set({ timingsText: e.target.value })} />
+      <input placeholder="Google review link (https://…)" value={form.reviewLink || ''} disabled={!isAdmin}
+        onChange={(e) => set({ reviewLink: e.target.value || null })} />
+    </div>
+    <div>
+      {form.hours.map((h) => (
+        <div className="row" key={h.day}><span>{dayNames[h.day]}</span>
+          <label><input type="checkbox" checked={!h.closed} disabled={!isAdmin}
+            onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, closed: !e.target.checked } : x) })} /> open</label>
+          <input type="time" value={h.open} disabled={!isAdmin || h.closed}
+            onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, open: e.target.value } : x) })} />
+          <input type="time" value={h.close} disabled={!isAdmin || h.closed}
+            onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, close: e.target.value } : x) })} />
+        </div>
+      ))}
+    </div>
+    <div className="composer">
+      <label><input type="checkbox" checked={form.bookingEnabled}
+        disabled={!isAdmin || !form.planAllowsBooking}
+        onChange={(e) => set({ bookingEnabled: e.target.checked })} /> Booking</label>
+      <label><input type="checkbox" checked={form.remindersEnabled}
+        disabled={!isAdmin || !form.planAllowsBooking}
+        onChange={(e) => set({ remindersEnabled: e.target.checked })} /> Reminders</label>
+      <label><input type="checkbox" checked={form.reviewEnabled}
+        disabled={!isAdmin || !form.planAllowsBooking}
+        onChange={(e) => set({ reviewEnabled: e.target.checked })} /> Review request</label>
+      <label>Slot mins <input type="number" min={5} max={480} value={form.slotDurationMinutes} disabled={!isAdmin}
+        onChange={(e) => set({ slotDurationMinutes: Number(e.target.value) })} /></label>
+      <label>Capacity <input type="number" min={1} max={100} value={form.slotCapacity} disabled={!isAdmin}
+        onChange={(e) => set({ slotCapacity: Number(e.target.value) })} /></label>
+    </div>
+    {isAdmin && <div className="actions">
+      <button onClick={save}>Save business settings</button>
+      <button className="ghost" onClick={provisionPack}>Provision template pack</button>
+    </div>}
+    {msg && <p className="muted">{msg}</p>}
+  </div>);
+}
+
+function SettingsPage({ project, isAdmin }: { project: Project | null; isAdmin: boolean }) {
   const { data } = useData<{ user: { email: string; role: string }; tenant: { name: string; plan: string } }>('/me');
-  const { data: projects } = useData<Project[]>('/projects');
-  const project = projects?.[0];
   const { data: onboarding } = useData<OnboardingStatus>(
     project ? `/projects/${project.id}/onboarding/status` : '/onboarding/config', [project?.id]);
   const { data: signup } = useData<SignupConfig>('/onboarding/config');
@@ -360,7 +850,8 @@ function SettingsPage() {
     <div className="row"><span>Business</span><span>{data?.tenant.name}</span></div>
     <div className="row"><span>Plan</span><span>{data?.tenant.plan}</span></div>
     <div className="row"><span>User</span><span>{data?.user.email} ({data?.user.role})</span></div>
-    <h3>WhatsApp connection (embedded signup)</h3>
+    {project && <BusinessSettingsForm projectId={project.id} isAdmin={isAdmin} />}
+    <h3>WhatsApp connection — {project?.name || 'no project selected'} (embedded signup)</h3>
     <div className="row"><span>Status</span><span>{state.phase === 'complete' ? 'complete' : onboarding?.onboardingStatus || project?.onboardingStatus || 'not_started'}</span></div>
     <div className="row"><span>Number</span><span>{onboarding?.displayPhone || project?.displayPhone || '—'}</span></div>
     <div className="row"><span>Quality / limit</span><span>{onboarding?.quality || project?.quality} / {onboarding?.messagingLimit ?? project?.messagingLimit} per day</span></div>

@@ -27,7 +27,7 @@ Nest conventions, not before first client.
 ```bash
 cd akspira-whatsapp-ts
 npm install        # devDeps only: typescript + @types/node (~8 s)
-npm test           # node:test suite (56 tests)
+npm test           # node:test suite (77 tests)
 npm run typecheck  # tsc --noEmit
 npm start          # API on http://localhost:4174, demo seeded
 ```
@@ -65,8 +65,8 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
 - JWT auth (HS256, expiry, scrypt password hashing), roles owner/admin/agent, role-gated routes
 - Tenant isolation on every access — cross-tenant ids return 404 (tested with direct ids)
 - Contacts CRUD + tags + opt-in/opt-out; conversations/messages store
-- Dental booking flow engine with per-contact state: hi → menu → price/location →
-  book → name → treatment → datetime → confirm, invalid-input reprompts, STOP/START
+- Generic booking flow engine (Slice 2 settings-driven; dental is only demo seed config):
+  hi → menu → price/location → book → name → service → datetime → confirm, reprompts, STOP/START
 - Webhook GET verify + POST HMAC signature check, inbound handling, duplicate-delivery dedupe,
   status callbacks
 - Mock Meta send enforcing: opt-out block, 24-hour service window (free-form blocked outside,
@@ -143,6 +143,60 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
   message send/template/media + campaign create (409 on body mismatch),
   backup/restore runbook (`docs/backup-restore.md`), local load-test script
   + results (`docs/load-test-results.md`: 500 req, 635 req/s, p95 91ms mock)
+- **Slice 1 pilot safety + operator console**: real login/register/forgot/reset
+  UI with rotating refresh (auto-refresh on 401, logout revokes); project
+  switcher + create; inbox thread view with unread counts, assign-to-teammate,
+  close/reopen, human reply (auto-pauses bot), bot pause/resume handoff
+  (STOP/START still honoured while paused); `/flows/simulate` 404s in
+  production and is owner/admin only; `/jobs` tenant-scoped + sanitized;
+  template status server-controlled (client cannot self-approve; starts
+  pending, Meta submit/sync decides); agents cannot export contacts,
+  re-opt-in, or create templates; webhook requires exact `phone_number_id`
+  match (unknown numbers ignored, no sole-project fallback); contacts CSV
+  export is authenticated download (no localhost link). Migration
+  `db/migrations/005_slice1_inbox.sql`.
+
+- **Slice 2 configurable business flow + booking/template pack**:
+  per-project settings (`GET/PATCH /projects/:id/settings`, Settings UI form) —
+  business name, greeting, services/prices, location, per-day hours, timezone
+  (default `Asia/Kolkata`), booking/reminder/review toggles, slot duration +
+  capacity, human-help keyword, language (`en`/`ta`/`tanglish` string packs),
+  review link. Generic defaults on project creation — no vertical copy leakage
+  (two-tenant tested). **Plan gate**: Starter (reply-only) can never enable
+  booking/reminders/review — enforced in settings write, flow menu/intent and
+  booking API (`403 plan_gate`); Growth/Premium can. Bookings API + UI page:
+  list/filter, create, cancel, reschedule, complete; double-booking rejected
+  beyond slot capacity (`409`), outside-hours/closed-day rejected (`422`),
+  flow reprompts for another slot; human keyword pauses bot + flags thread
+  `needs-human` for the operator inbox. Default template pack provisioned
+  **pending** per project (`appointment_confirmation`, `appointment_reminder`,
+  `review_request`, `festive_offer`, with positional param labels;
+  `POST /projects/:id/template-pack/provision` idempotent) — Meta approval
+  still required before send. Parameter mapping: confirmation/reminder/review
+  params built from booking + settings; reminder (T-2h)/review (T+2h) jobs
+  carry booking id + appointment time and self-neutralise when cancelled or
+  rescheduled. Template-status webhook (`message_template_status_update`,
+  matched by WABA + name/language) syncs approved/rejected + reason + Meta id.
+  Campaigns: params with `{{name}}`/`{{business}}` tokens resolved per
+  recipient and stored on recipient rows; `GET /campaigns/:id/preview`
+  (recipients, opt-out exclusions, unit/total cost, wallet sufficiency,
+  rendered sample — no send/debit); `POST /campaigns/:id/test-send`
+  test-to-own-number, mock-flagged when Meta not connected. Migration
+  `db/migrations/006_slice2_business_flow.sql`; settings persist via pg-sync.
+- **Slice 3 billing + durable operations** (`src/modules/billing.service.ts`,
+  `docs/billing-operations.md`): server-controlled plan (register = Starter
+  trial, self-upgrade impossible), subscription/trial/suspended state,
+  manual UPI/bank invoice+reference orders approved only by platform admin
+  (`PLATFORM_ADMIN_EMAILS`), provider webhook abstraction (HMAC, idempotent,
+  duplicate-safe), wallet top-up orders credited only after approval (no
+  direct mint), plan quotas (contacts/templates/users/projects/campaigns/
+  messages), low-balance alerts API + Billing UI, suspended cannot
+  send/campaign, env-configurable Meta rates with UNVERIFIED warning until
+  `META_RATES_VERIFIED=true`. Persistence: persist-before-response with
+  503 on failure, dirty-tracking upserts, transactional batch + advisory
+  single-writer lock, real `/ready` DB/Redis checks, backup/restore smoke
+  (`npm run backup:smoke`), S3 + HTTP/SES email adapters behind interfaces
+  (mock-safe). Migration `db/migrations/007_slice3_billing.sql`.
 
 ## Env vars (Stage 2 + 3 + 4 additions)
 
@@ -156,19 +210,23 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
 1. Live Postgres/Redis/Meta unverified in build VM (no services/credentials there);
    adapters fake-tested only. First staging deploy must smoke-test all three
    (runbook checklist in `docs/staging-runbook.md`).
-2. Postgres sync is row-level last-writer-wins with full-collection upsert per
-   mutation; no cross-process locking, deletions not propagated. Fine at MVP
-   scale; dirty-tracking / true async repository before high write volume.
+2. Postgres sync is row-level last-writer-wins (dirty-tracked, transactional,
+   advisory-locked since Slice 3); deletions not propagated. True async
+   repository before high write volume / multi-writer API replicas.
 3. Embedded signup UI built but not live-tested against Meta (needs app id +
    config id + business verification/KYC + Tech Provider approval).
 4. Catalog sync + media upload/download fake-tested only; live Meta smoke
-   after KYC. Media storage is in-memory — move to S3-compatible storage
-   before client media matters. Password-reset email needs a real provider
-   (SES/SMTP) + sender domain; WhatsApp Flows not built.
+   after KYC. S3 + HTTP/SES email adapters built (Slice 3) but need real
+   bucket/provider credentials + sender domain to go live; WhatsApp Flows
+   not built.
 5. Deploy itself: host account, domain/HTTPS, Meta business verification /
    display-name / app review, privacy/terms owner review + support email,
    CI workflow file still needs GitHub App workflow permission to push.
-6. Verify Meta per-message rates for India and update `messageRatesPaise`.
+6. Verify Meta per-message rates for India, set `META_RATE_*_PAISE` +
+   `META_RATES_VERIFIED=true` before billing clients.
+7. No real payment provider chosen yet: manual approval + generic webhook
+   abstraction only. Provider payload mapping + GST invoicing pending owner
+   decision. Restore drill against live Postgres pending staging host.
 
 ## Security notes
 

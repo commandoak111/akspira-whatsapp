@@ -3,6 +3,7 @@ import type {
   AuditEntry, Booking, Campaign, Contact, Conversation, Flow, Message,
   CampaignRecipient, PasswordResetRecord, Project, RefreshTokenRecord,
   Product, Template, Tenant, User, WalletLedgerEntry, IdempotencyRecord, MediaAsset,
+  ProjectSettings, BillingOrder, PaymentWebhookEvent,
 } from './types.ts';
 
 /**
@@ -34,6 +35,9 @@ export class Store {
   products = new Map<string, Product>();
   idempotencyKeys = new Map<string, IdempotencyRecord>(); // key: tenantId|scope|key
   mediaAssets = new Map<string, MediaAsset>();
+  projectSettings = new Map<string, ProjectSettings>(); // key: id; one row per project
+  billingOrders = new Map<string, BillingOrder>();
+  paymentWebhookEvents = new Map<string, PaymentWebhookEvent>(); // key: provider|eventId
 
   id(): string { return randomUUID(); }
   now(): string { return new Date().toISOString(); }

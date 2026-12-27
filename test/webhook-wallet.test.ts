@@ -76,8 +76,12 @@ test('wallet: insufficient balance blocks template send before dispatch; top-up 
       { contactId: app.seeded.contact.id, templateId: app.seeded.templates.reminder.id }, token);
     assert.equal(blocked.status, 402);
     assert.equal(blocked.json.error, 'insufficient_wallet_balance');
-    const topup = await app.call('POST', '/wallet/topup', { projectId, amountPaise: 1000 }, token);
-    assert.equal(topup.json.balancePaise, 1010);
+    const topup = await app.call('POST', '/wallet/topup',
+      { projectId, amountPaise: 1000, reference: 'TEST-UPI-1' }, token);
+    assert.equal(topup.status, 201);
+    assert.equal(topup.json.balancePaise, 10); // pending order: no direct mint
+    const approved = await app.call('POST', `/billing/orders/${topup.json.order.id}/approve`, {}, token);
+    assert.equal(approved.status, 200, JSON.stringify(approved.json)); // demo = platform admin in tests
     const ok = await app.call('POST', '/messages/template',
       { contactId: app.seeded.contact.id, templateId: app.seeded.templates.reminder.id }, token);
     assert.equal(ok.status, 201);

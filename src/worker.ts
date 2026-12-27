@@ -1,5 +1,6 @@
 import { createContextAsync } from './app.ts';
 import { seedDemo } from './seed.ts';
+import { assertProductionConfig } from './config.ts';
 import { logger } from './core/logger.ts';
 
 /**
@@ -9,6 +10,7 @@ import { logger } from './core/logger.ts';
  * (worker reloads before each job, persists after). Without it the worker
  * has its own in-memory store — demo only, jobs will not see API data.
  */
+assertProductionConfig();
 const ctx = await createContextAsync();
 if (!ctx.config.redisUrl) {
   console.error('REDIS_URL is required for the worker (BullMQ). Unset = in-memory queue runs in the API process.');

@@ -217,7 +217,7 @@ test('audit API: tenant-scoped filters, facets, role gate', async () => {
 test('email: provider factory + reset email delivered via abstraction (no real send)', async () => {
   assert.equal(createEmailProvider('console').name, 'console');
   assert.equal(createEmailProvider('none').name, 'none');
-  assert.throws(() => createEmailProvider('ses'), /not implemented/);
+  assert.throws(() => createEmailProvider('ses'), /requires EMAIL_FROM/);
   const msg = passwordResetEmail('a@b.in', 'https://x.in/reset?token=abc');
   assert.match(msg.text, /valid 1 hour/);
 

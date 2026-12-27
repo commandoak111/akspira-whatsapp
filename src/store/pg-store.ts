@@ -16,8 +16,13 @@ import type {
  * migration runner (src/migrate.ts) + compose already provision the schema.
  */
 
+export interface PgClientLike {
+  query: (text: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
+  release: () => void;
+}
 export interface PgPoolLike {
   query: (text: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount?: number | null }>;
+  connect?: () => Promise<PgClientLike>;
   end?: () => Promise<void>;
 }
 

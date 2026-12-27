@@ -5,11 +5,22 @@ import type { ContactsService } from './contacts.service.ts';
 import type { MetaSendService } from './meta-send.service.ts';
 import type { WalletService } from './wallet.service.ts';
 import { TokenBucket, type JobQueue } from './queue.service.ts';
+import type { BusinessSettingsService } from './business-settings.service.ts';
+import { renderWithParams, resolveCampaignParams } from './template-pack.service.ts';
 
 export interface CampaignsOptions {
   /** Broadcast pacing per tenant. Default 60/min with burst = rate. */
   ratePerMinute?: number;
   nowFn?: () => number;
+  /** Slice 2: business settings for campaign parameter mapping/preview. */
+  settings?: BusinessSettingsService;
+  /** Slice 3 billing gates. */
+  billing?: {
+    assertCanSend(tenantId: string): void;
+    assertQuota(tenantId: string, kind: 'templates', adding?: number): void;
+    assertCampaignQuota(tenantId: string): void;
+    assertMessageQuota(tenantId: string, count?: number): void;
+  } | null;
 }
 
 /**
@@ -30,6 +41,8 @@ export class CampaignsService {
   rates: Record<string, number>;
   bucket: TokenBucket;
   nowFn: () => number;
+  settings: BusinessSettingsService | null;
+  billing: CampaignsOptions['billing'];
   constructor(
     store: Store, contacts: ContactsService, sender: MetaSendService,
     wallet: WalletService, queue: JobQueue, rates: Record<string, number>,
@@ -38,19 +51,29 @@ export class CampaignsService {
     this.store = store; this.contacts = contacts; this.sender = sender;
     this.wallet = wallet; this.queue = queue; this.rates = rates;
     const rate = Math.max(1, opts.ratePerMinute ?? 60);
+    this.settings = opts.settings || null;
     this.nowFn = opts.nowFn || (() => Date.now());
+    this.billing = opts.billing || null;
     this.bucket = new TokenBucket({ capacity: rate, refillPerMinute: rate, nowFn: this.nowFn });
   }
 
-  createTemplate(tenantId: string, input: { projectId: string; name: string; category: string; language?: string; body: string; status?: string }): Template {
+  createTemplate(tenantId: string, input: { projectId: string; name: string; category: string; language?: string; body: string; status?: string; purpose?: Template['purpose']; paramLabels?: string[] },
+    opts: { initialStatus?: Template['status'] } = {}): Template {
+    // Server controls template status: a client can never self-approve.
+    // API-created templates always start 'pending' (Meta approval via
+    // submit/sync moves them); only internal seed code may pass initialStatus.
     const project = this.contacts.getProject(tenantId, input.projectId);
     if (!input.name?.trim() || !input.body?.trim()) throw badRequest('Template name and body are required');
     if (!['utility', 'marketing', 'authentication'].includes(input.category)) throw badRequest('Template category must be utility, marketing or authentication');
+    this.billing?.assertQuota(tenantId, 'templates');
     const template: Template = {
       id: this.store.id(), tenantId, projectId: project.id, name: input.name.trim(),
       category: input.category as Template['category'], language: input.language || 'en',
-      body: input.body, status: input.status === 'approved' ? 'approved' : 'pending',
-      createdAt: this.store.now(),
+      body: input.body, status: opts.initialStatus ?? 'pending',
+      purpose: input.purpose || 'custom',
+      paramLabels: input.paramLabels || [],
+      metaTemplateId: null, rejectionReason: null,
+      createdAt: this.store.now(), updatedAt: this.store.now(),
     };
     this.store.templates.set(template.id, template);
     return template;
@@ -66,7 +89,7 @@ export class CampaignsService {
     return t;
   }
 
-  createCampaign(tenantId: string, input: { projectId: string; templateId: string; name: string; audienceTag?: string; scheduledAt?: string }): Campaign {
+  createCampaign(tenantId: string, input: { projectId: string; templateId: string; name: string; audienceTag?: string; scheduledAt?: string; params?: string[] }): Campaign {
     const project = this.contacts.getProject(tenantId, input.projectId);
     const template = this.getTemplate(tenantId, input.templateId);
     if (template.projectId !== project.id) throw badRequest('Template does not belong to this project');
@@ -80,6 +103,7 @@ export class CampaignsService {
       id: this.store.id(), tenantId, projectId: project.id, templateId: template.id,
       name: input.name?.trim() || 'Untitled campaign', audienceTag: input.audienceTag || null,
       status: 'draft', recipientCount: 0, costPaise: 0, scheduledAt, createdAt: this.store.now(),
+      params: Array.isArray(input.params) ? input.params.map((p) => String(p).slice(0, 500)) : [],
     };
     this.store.campaigns.set(campaign.id, campaign);
     return campaign;
@@ -107,6 +131,96 @@ export class CampaignsService {
     return counts;
   }
 
+  /** Opted-in audience for a campaign (tag-filtered), before queueing. */
+  private audience(campaign: Campaign) {
+    return this.contacts.listContacts(campaign.tenantId, {
+      projectId: campaign.projectId, tag: campaign.audienceTag || undefined,
+    });
+  }
+
+  /**
+   * Slice 2 campaign preview: recipients, exclusions, per-recipient resolved
+   * parameters + rendered sample, unit/total cost and wallet sufficiency —
+   * computed WITHOUT sending or debiting anything.
+   */
+  previewCampaign(tenantId: string, campaignId: string, sampleLimit = 5) {
+    const campaign = this.getCampaign(tenantId, campaignId);
+    const template = this.getTemplate(tenantId, campaign.templateId);
+    const project = this.contacts.getProject(tenantId, campaign.projectId);
+    const settings = this.settings?.forProject(project) || null;
+    const all = this.audience(campaign);
+    const optedIn = all.filter((c) => c.optedIn);
+    const unitCostPaise = this.rates[template.category] ?? 0;
+    const totalCostPaise = optedIn.length * unitCostPaise;
+    const walletBalancePaise = this.wallet.balancePaise(campaign.projectId);
+    return {
+      campaignId: campaign.id,
+      template: {
+        id: template.id, name: template.name, category: template.category,
+        status: template.status, body: template.body,
+        paramLabels: template.paramLabels || [],
+      },
+      audienceTag: campaign.audienceTag,
+      totalContacts: all.length,
+      recipientCount: optedIn.length,
+      excludedOptedOut: all.length - optedIn.length,
+      unitCostPaise,
+      totalCostPaise,
+      walletBalancePaise,
+      walletSufficient: walletBalancePaise >= totalCostPaise,
+      shortfallPaise: Math.max(0, totalCostPaise - walletBalancePaise),
+      templateApproved: template.status === 'approved',
+      canSend: template.status === 'approved' && walletBalancePaise >= totalCostPaise && optedIn.length > 0,
+      sample: optedIn.slice(0, Math.max(0, sampleLimit)).map((contact) => {
+        const params = resolveCampaignParams(template, campaign.params, contact, settings);
+        return {
+          contactId: contact.id, name: contact.name, waId: contact.waId,
+          params, renderedBody: renderWithParams(template, params),
+        };
+      }),
+    };
+  }
+
+  /**
+   * Slice 2 test-send-to-self abstraction: sends the campaign template once
+   * to a chosen test contact (the owner's own number) with resolved params.
+   * Mock-safe: with no Meta token configured the sender mock-dispatches and
+   * the result is flagged mock — no real WhatsApp message leaves the system.
+   * Still requires an approved template + wallet balance, exactly like a
+   * real send, so a successful test proves the real path is ready.
+   */
+  async testSendToSelf(tenantId: string, campaignId: string, input: { contactId?: string; waId?: string; name?: string }) {
+    const campaign = this.getCampaign(tenantId, campaignId);
+    const template = this.getTemplate(tenantId, campaign.templateId);
+    const project = this.contacts.getProject(tenantId, campaign.projectId);
+    const settings = this.settings?.forProject(project) || null;
+    let contact;
+    if (input.contactId) {
+      contact = this.contacts.getContact(tenantId, input.contactId);
+      if (contact.projectId !== campaign.projectId) throw badRequest('Test contact does not belong to this project');
+    } else if (input.waId) {
+      contact = this.contacts.createContact(tenantId, {
+        projectId: campaign.projectId, waId: input.waId,
+        name: input.name || 'Test (self)', tags: ['test-self'], optInSource: 'test-send-to-self',
+      });
+    } else {
+      throw badRequest('contactId or waId (your own test number) is required');
+    }
+    const params = resolveCampaignParams(template, campaign.params, contact, settings);
+    const result = await this.sender.sendTemplate(contact, template, undefined, params);
+    this.store.auditLog(tenantId, 'system', 'campaign.test_send',
+      `${campaign.name} -> ${contact.waId} mock=${result.mock}`);
+    return {
+      mock: result.mock,
+      contactId: contact.id, waId: contact.waId,
+      params, renderedBody: result.message.body,
+      costPaise: result.costPaise, messageId: result.message.id,
+      note: result.mock
+        ? 'Mock dispatch: Meta is not connected for this project, no real WhatsApp message was sent.'
+        : 'Sent via Meta Cloud API to the test number.',
+    };
+  }
+
   /**
    * Queue a campaign for execution. Immediate campaigns with in-memory queue
    * drain inline (delay 0 within rate); scheduled/paced jobs carry delayMs.
@@ -127,6 +241,10 @@ export class CampaignsService {
       .filter((c) => c.optedIn && !alreadyQueued.has(c.id));
     const unitCost = this.rates[template.category] ?? 0;
     const totalCost = audience.length * unitCost;
+    // Slice 3: suspended/unpaid cannot campaign; plan quotas checked pre-queue.
+    this.billing?.assertCanSend(tenantId);
+    if (campaign.status !== 'paused') this.billing?.assertCampaignQuota(tenantId);
+    this.billing?.assertMessageQuota(tenantId, audience.length);
     this.wallet.assertCanAfford(campaign.projectId, totalCost);
 
     const now = this.nowFn();
@@ -136,10 +254,13 @@ export class CampaignsService {
     campaign.recipientCount = alreadyQueued.size + audience.length;
     campaign.costPaise = campaign.recipientCount * unitCost;
 
+    const project = this.contacts.getProject(tenantId, campaign.projectId);
+    const settings = this.settings?.forProject(project) || null;
     for (const contact of audience) {
       const recipient: CampaignRecipient = {
         id: this.store.id(), tenantId, campaignId, contactId: contact.id,
         messageId: null, status: 'queued', costPaise: 0, error: null,
+        params: resolveCampaignParams(template, campaign.params, contact, settings),
         createdAt: this.store.now(), updatedAt: this.store.now(),
       };
       this.store.campaignRecipients.set(recipient.id, recipient);
@@ -202,7 +323,12 @@ export class CampaignsService {
     }
     recipient.status = 'sending'; recipient.updatedAt = this.store.now();
     try {
-      const result = await this.sender.sendTemplate(contact, template);
+      const params = recipient.params?.length
+        ? recipient.params
+        : resolveCampaignParams(template, campaign.params, contact,
+          this.settings ? this.settings.get(campaign.tenantId, campaign.projectId) : null);
+      recipient.params = params;
+      const result = await this.sender.sendTemplate(contact, template, undefined, params);
       recipient.status = 'sent';
       recipient.messageId = result.message.id;
       recipient.costPaise = result.costPaise;
@@ -231,6 +357,7 @@ export class CampaignsService {
   }
 
   async resumeCampaign(tenantId: string, campaignId: string) {
+    this.billing?.assertCanSend(tenantId);
     const campaign = this.getCampaign(tenantId, campaignId);
     if (campaign.status !== 'paused') throw badRequest(`Campaign is ${campaign.status}; only paused can resume`);
     campaign.status = 'sending';

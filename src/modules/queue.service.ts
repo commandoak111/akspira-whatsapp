@@ -4,6 +4,7 @@ export interface JobQueue {
   add(name: string, data: Record<string, unknown>, opts?: JobOptions): Promise<Job>;
   process(name: string, handler: (data: Record<string, unknown>) => Promise<void>): void;
   list(): Job[];
+  ping?(): Promise<boolean>;
   close?(): Promise<void>;
 }
 
@@ -175,6 +176,13 @@ export class BullMqQueue implements JobQueue {
   }
 
   list(): Job[] { return [...this.jobs]; }
+
+  async ping(): Promise<boolean> {
+    await this.load();
+    const conn = this.connection as { ping?: () => Promise<string> } | null;
+    if (!conn?.ping) return false;
+    return (await conn.ping()) === 'PONG';
+  }
 
   async close(): Promise<void> {
     for (const w of this.workers as Array<{ close?: () => Promise<void> }>) await w.close?.();

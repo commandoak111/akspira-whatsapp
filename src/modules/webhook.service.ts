@@ -3,7 +3,7 @@ import type { Store } from '../store/store.ts';
 import { forbidden } from '../core/errors.ts';
 import type { ContactsService } from './contacts.service.ts';
 import type { FlowEngine } from './flow.engine.ts';
-import { applyMessageStatus } from './meta-client.ts';
+import { applyMessageStatus, mapTemplateStatus } from './meta-client.ts';
 
 export function verifySignature(rawBody: string, signatureHeader: string | undefined, appSecret: string): boolean {
   if (!signatureHeader?.startsWith('sha256=')) return false;
@@ -13,8 +13,12 @@ export function verifySignature(rawBody: string, signatureHeader: string | undef
 }
 
 interface MetaWebhookPayload {
-  entry?: Array<{ changes?: Array<{ value?: {
+  entry?: Array<{ id?: string; changes?: Array<{ field?: string; value?: {
     metadata?: { phone_number_id?: string };
+    // message_template_status_update (Slice 2)
+    event?: string; message_template_id?: string | number;
+    message_template_name?: string; message_template_language?: string;
+    reason?: string;
     messages?: Array<{ from: string; id: string; type: string; text?: { body?: string }; button?: { text?: string };
       interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
       timestamp?: string;
@@ -68,16 +72,55 @@ export class WebhookService {
       for (const change of entry.changes || []) {
         const value = change.value || {};
         const phoneNumberId = value.metadata?.phone_number_id;
-        const project = [...this.store.projects.values()]
-          .find((p) => p.phoneNumberId && p.phoneNumberId === phoneNumberId)
-          // Demo fallback: single seeded project. Stage 2: require exact phone_number_id match.
-          || (this.store.projects.size === 1 ? [...this.store.projects.values()][0] : undefined);
+        // Exact phone_number_id match only. No sole-project/demo fallback:
+        // an unknown number must never land in another client's inbox.
+        const project = phoneNumberId
+          ? [...this.store.projects.values()].find((p) => p.phoneNumberId === phoneNumberId)
+          : undefined;
+        // Slice 2: template approval status sync. Meta sends
+        // field=message_template_status_update with entry.id = WABA id.
+        // Match project by WABA (never guess across tenants), template by
+        // name+language (or stored Meta template id).
+        if (change.field === 'message_template_status_update' || value.message_template_name) {
+          const wabaProject = entry.id
+            ? [...this.store.projects.values()].find((p) => p.wabaId === entry.id)
+            : undefined;
+          const owner = wabaProject || project;
+          const name = value.message_template_name || '';
+          const language = value.message_template_language || 'en';
+          const metaId = value.message_template_id != null ? String(value.message_template_id) : null;
+          const projectTemplates = owner
+            ? [...this.store.templates.values()].filter((t) => t.projectId === owner.id)
+            : [];
+          // Name+language is authoritative when Meta sends it; id is fallback.
+          const template = projectTemplates.find((t) => t.name === name && t.language === language)
+            || (metaId ? projectTemplates.find((t) => t.metaTemplateId === metaId) : undefined);
+          if (template && owner) {
+            const previous = template.status;
+            template.status = mapTemplateStatus(value.event || '');
+            if (metaId) template.metaTemplateId = metaId;
+            template.rejectionReason = template.status === 'rejected'
+              ? (value.reason || value.event || 'Rejected by Meta') : null;
+            template.updatedAt = this.store.now();
+            this.store.auditLog(owner.tenantId, 'meta-webhook', 'template.status_updated',
+              `${template.name} (${language}) ${previous} -> ${template.status}`
+              + (template.rejectionReason ? ` reason=${template.rejectionReason}` : ''));
+          }
+          results.push({
+            type: 'template_status', name, language,
+            event: value.event || null, matched: Boolean(template),
+            status: template?.status || null,
+          });
+          continue;
+        }
         for (const status of value.statuses || []) {
           if (this.isStale(status.timestamp)) {
             results.push({ type: 'status', id: status.id, stale: true });
             continue;
           }
-          const msg = [...this.store.messages.values()].find((m) => m.metaMessageId === status.id);
+          const msg = project
+            ? [...this.store.messages.values()].find((m) => m.metaMessageId === status.id && m.projectId === project.id)
+            : undefined;
           if (msg) {
             applyMessageStatus(msg, status.status, status.errors);
             // Keep campaign recipient status in sync with Meta delivery callbacks.
@@ -100,7 +143,7 @@ export class WebhookService {
             continue; // Meta retries must not double-reply
           }
           this.store.processedMetaMessageIds.add(m.id);
-          if (!project) { results.push({ type: 'message', id: m.id, error: 'unknown phone_number_id' }); continue; }
+          if (!project) { results.push({ type: 'message', id: m.id, ignored: true, error: 'unknown phone_number_id' }); continue; }
           const media = m.image || m.document || m.audio || m.video;
           const body = m.text?.body || m.button?.text
             || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title

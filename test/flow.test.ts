@@ -17,13 +17,13 @@ test('dental booking happy path: hi -> price -> book -> name -> treatment -> dat
     assert.match(r.replies[0].body, /welcome/);
     assert.deepEqual(r.replies[0].buttons, ['Price List', 'Book Appointment', 'Location & Timings']);
     r = await sim(app, token, id, 'Price List');
-    assert.match(r.replies[0].body, /Cleaning Rs\.999/);
+    assert.match(r.replies[0].body, /Cleaning.*Rs\.999/);
     r = await sim(app, token, id, 'Location & Timings');
     assert.match(r.replies[0].body, /Anna Nagar/);
     r = await sim(app, token, id, 'Book Appointment');
     assert.match(r.replies[0].body, /peru/);
     r = await sim(app, token, id, 'Karuna');
-    assert.match(r.replies[0].body, /treatment/);
+    assert.match(r.replies[0].body, /service/);
     r = await sim(app, token, id, '1');
     assert.match(r.replies[0].body, /Cleaning select/);
     r = await sim(app, token, id, futureDateTime(3));
@@ -39,7 +39,7 @@ test('dental booking happy path: hi -> price -> book -> name -> treatment -> dat
   } finally { app.close(); }
 });
 
-test('flow invalid treatment and past datetime reprompt, then succeed', async () => {
+test('flow invalid service and past datetime reprompt, then succeed', async () => {
   const app = await startTestApp();
   try {
     const token = await app.login();

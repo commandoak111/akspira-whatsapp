@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "worker": "node src/worker.ts",
     "migrate": "node src/migrate.ts",
-    "load-test": "LOG_LEVEL=error node scripts/load-test.ts"
+    "load-test": "LOG_LEVEL=error node scripts/load-test.ts",
+    "backup:smoke": "LOG_LEVEL=error node scripts/backup-restore-smoke.ts"
   },
   "devDependencies": {
     "typescript": "^5.7.0",

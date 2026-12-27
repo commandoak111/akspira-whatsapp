@@ -1,5 +1,6 @@
 import type { Store } from './store.ts';
 import type { PgPoolLike } from './pg-store.ts';
+import { createHash } from 'node:crypto';
 
 /**
  * Stage 3 Postgres-backed store sync.
@@ -37,11 +38,11 @@ export const ENTITY_DEFS: EntityDef[] = [
   { table: 'contacts', collection: 'contacts', kind: 'map', jsonFields: ['attributes', 'flowState'], arrayFields: ['tags'] },
   { table: 'conversations', collection: 'conversations', kind: 'map' },
   { table: 'messages', collection: 'messages', kind: 'map' },
-  { table: 'templates', collection: 'templates', kind: 'map' },
+  { table: 'templates', collection: 'templates', kind: 'map', jsonFields: ['paramLabels'] },
   { table: 'flows', collection: 'flows', kind: 'map', jsonFields: ['definition'], arrayFields: ['triggerKeywords'] },
   { table: 'bookings', collection: 'bookings', kind: 'map' },
-  { table: 'campaigns', collection: 'campaigns', kind: 'map' },
-  { table: 'campaign_recipients', collection: 'campaignRecipients', kind: 'map' },
+  { table: 'campaigns', collection: 'campaigns', kind: 'map', jsonFields: ['params'] },
+  { table: 'campaign_recipients', collection: 'campaignRecipients', kind: 'map', jsonFields: ['params'] },
   { table: 'wallet_ledger', collection: 'walletLedger', kind: 'array' },
   { table: 'audit_log', collection: 'audit', kind: 'array' },
   { table: 'refresh_tokens', collection: 'refreshTokens', kind: 'map', keyBy: 'tokenHash' },
@@ -49,6 +50,9 @@ export const ENTITY_DEFS: EntityDef[] = [
   { table: 'products', collection: 'products', kind: 'map' },
   { table: 'idempotency_keys', collection: 'idempotencyKeys', kind: 'map' },
   { table: 'media_assets', collection: 'mediaAssets', kind: 'map' },
+  { table: 'project_settings', collection: 'projectSettings', kind: 'map', jsonFields: ['services', 'hours'] },
+  { table: 'billing_orders', collection: 'billingOrders', kind: 'map' },
+  { table: 'payment_webhook_events', collection: 'paymentWebhookEvents', kind: 'map', keyBy: 'eventKey' },
 ];
 
 const camelToSnake = (s: string) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
@@ -93,16 +97,74 @@ function rowsOf(store: Store, def: EntityDef): Array<Record<string, unknown>> {
   return [...(coll as Map<string, Record<string, unknown>>).values()];
 }
 
-export async function persistStoreToPg(pool: PgPoolLike, store: Store): Promise<number> {
-  let count = 0;
-  for (const def of ENTITY_DEFS) {
-    for (const row of rowsOf(store, def)) {
-      const q = buildUpsert(def.table, rowToColumns(def, row));
-      await pool.query(q.text, q.params);
-      count += 1;
+/**
+ * Slice 3 dirty-tracking: hash each row; persist only rows changed since the
+ * last successful persist/load. Hashes update ONLY after the whole batch
+ * succeeds, so a failed persist retries the same rows next time.
+ */
+export class DirtyTracker {
+  private hashes = new Map<string, string>();
+  private hashRow(row: Record<string, unknown>): string {
+    return createHash('sha256').update(JSON.stringify(row)).digest('hex');
+  }
+  /** Rows that are new/changed vs last successful persist. */
+  dirtyRows(def: EntityDef, rows: Array<Record<string, unknown>>) {
+    return rows.filter((r) => this.hashes.get(`${def.table}|${r.id}`) !== this.hashRow(r));
+  }
+  markClean(defs: EntityDef[], store: Store): void {
+    for (const def of defs) {
+      for (const row of rowsOf(store, def)) {
+        this.hashes.set(`${def.table}|${row.id}`, this.hashRow(row));
+      }
     }
   }
-  return count;
+  reset(): void { this.hashes.clear(); }
+  get size(): number { return this.hashes.size; }
+}
+
+const ADVISORY_LOCK_KEY = 727_001; // single-writer lock for store persist
+
+export async function persistStoreToPg(
+  pool: PgPoolLike, store: Store, tracker?: DirtyTracker,
+): Promise<number> {
+  const batches: Array<{ def: EntityDef; rows: Array<Record<string, unknown>> }> = [];
+  let total = 0;
+  for (const def of ENTITY_DEFS) {
+    const rows = rowsOf(store, def);
+    const dirty = tracker ? tracker.dirtyRows(def, rows) : rows;
+    if (dirty.length) { batches.push({ def, rows: dirty }); total += dirty.length; }
+  }
+  if (!total) { tracker?.markClean(ENTITY_DEFS, store); return 0; }
+
+  const runBatch = async (q: PgPoolLike['query']) => {
+    for (const { def, rows } of batches) {
+      for (const row of rows) {
+        const upsert = buildUpsert(def.table, rowToColumns(def, row));
+        await q(upsert.text, upsert.params);
+      }
+    }
+  };
+
+  if (pool.connect) {
+    // Transactional + single-writer: advisory xact lock serialises API/worker
+    // persists across processes; any failure rolls the whole batch back.
+    const client = await pool.connect();
+    try {
+      await client.query('begin');
+      await client.query('select pg_advisory_xact_lock($1)', [ADVISORY_LOCK_KEY]);
+      await runBatch(client.query.bind(client));
+      await client.query('commit');
+    } catch (e) {
+      await client.query('rollback').catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+  } else {
+    await runBatch(pool.query.bind(pool));
+  }
+  tracker?.markClean(ENTITY_DEFS, store);
+  return total;
 }
 
 export async function loadStoreFromPg(pool: PgPoolLike, store: Store): Promise<number> {
@@ -117,7 +179,11 @@ export async function loadStoreFromPg(pool: PgPoolLike, store: Store): Promise<n
     } else {
       const map = target as Map<string, unknown>;
       map.clear();
-      for (const row of mapped) map.set(String(row[def.keyBy || 'id']), row);
+      for (const row of mapped) {
+        const key = def.collection === 'paymentWebhookEvents'
+          ? `${row.provider}|${row.eventId}` : String(row[def.keyBy || 'id']);
+        map.set(key, row);
+      }
     }
     count += mapped.length;
   }
@@ -135,11 +201,14 @@ export async function loadStoreFromPg(pool: PgPoolLike, store: Store): Promise<n
 export interface StorePersister {
   persist: () => Promise<void>;
   reload: () => Promise<void>;
+  /** Real dependency check for /ready (SELECT 1). Throws when DB is down. */
+  check: () => Promise<void>;
   close: () => Promise<void>;
 }
 
 /** Serialises persist/reload so concurrent requests cannot interleave upserts. */
 export function createPgPersister(pool: PgPoolLike, store: Store): StorePersister {
+  const tracker = new DirtyTracker();
   let chain: Promise<unknown> = Promise.resolve();
   const enqueue = (fn: () => Promise<unknown>) => {
     const run = chain.then(fn, fn);
@@ -147,8 +216,13 @@ export function createPgPersister(pool: PgPoolLike, store: Store): StorePersiste
     return run.then(() => undefined);
   };
   return {
-    persist: () => enqueue(() => persistStoreToPg(pool, store)),
-    reload: () => enqueue(() => loadStoreFromPg(pool, store)),
+    persist: () => enqueue(() => persistStoreToPg(pool, store, tracker)),
+    reload: () => enqueue(async () => {
+      await loadStoreFromPg(pool, store);
+      tracker.reset();
+      tracker.markClean(ENTITY_DEFS, store);
+    }),
+    check: async () => { await pool.query('select 1 as ok'); },
     close: async () => { await chain.catch(() => undefined); await pool.end?.(); },
   };
 }

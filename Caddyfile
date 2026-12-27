@@ -1,0 +1,10 @@
+# Stage 5 staging reverse proxy: automatic HTTPS (Let's Encrypt) for both
+# subdomains. DNS A records for {$API_DOMAIN} and {$APP_DOMAIN} must point at
+# this host before first start, or certificate issuance will fail/retry.
+{$API_DOMAIN} {
+	reverse_proxy api:4174
+}
+
+{$APP_DOMAIN} {
+	reverse_proxy web:80
+}

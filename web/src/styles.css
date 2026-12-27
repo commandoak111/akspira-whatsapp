@@ -22,3 +22,31 @@ aside .logout { margin-top: auto; opacity: .8; }
 .panel textarea { width: 100%; margin: 10px 0; padding: 10px; border: 1px solid #d8ddd9; border-radius: 10px; font-family: monospace; }
 .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
 .row .actions { margin-bottom: 0; }
+
+/* Slice 1 operator console */
+button.ghost { background: #fff; color: var(--teal-dark); border: 1px solid #cfd8d2; }
+button.link { background: transparent; color: var(--teal); padding: 6px; }
+button.mini { padding: 6px 10px; font-size: 13px; background: rgba(255,255,255,.16); }
+button:disabled { opacity: .55; cursor: not-allowed; }
+.auth-tabs { display: flex; gap: 6px; justify-content: center; margin: 16px 0; flex-wrap: wrap; }
+.auth-tabs button { background: #eef3f0; color: var(--teal-dark); }
+.auth-tabs button.active { background: var(--teal); color: #fff; }
+.auth-form { display: flex; flex-direction: column; gap: 10px; }
+.auth-form input, .project-switcher select, .actions select {
+  padding: 11px 14px; border: 1px solid #d8ddd9; border-radius: 10px; font: inherit; background: #fff;
+}
+.project-switcher { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.project-switcher label { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; opacity: .8; }
+.side-muted { font-size: 12px; opacity: .75; margin: 4px 8px; overflow-wrap: anywhere; }
+.inbox { display: grid; grid-template-columns: minmax(240px, 340px) 1fr; gap: 14px; align-items: start; }
+.thread-list { display: flex; flex-direction: column; gap: 8px; }
+.thread-row { background: #fff; color: var(--ink); text-align: left; display: flex; flex-direction: column; gap: 2px; font-weight: 400; }
+.thread-row:hover { background: #f2f7f4; }
+.thread-row.active { outline: 2px solid var(--teal); }
+.badge { background: #b3261e; color: #fff; border-radius: 999px; padding: 1px 8px; font-size: 12px; align-self: flex-start; }
+.thread-pane { min-width: 0; }
+.msg-in, .msg-out { display: flex; flex-direction: column; gap: 2px; max-width: 85%; padding: 8px 12px; border-radius: 12px; }
+.msg-in { background: #eef3f0; }
+.msg-out { background: #d9efe6; margin-left: auto; }
+.msg-in small, .msg-out small { color: var(--muted); font-size: 11px; }
+@media (max-width: 860px) { .inbox { grid-template-columns: 1fr; } }

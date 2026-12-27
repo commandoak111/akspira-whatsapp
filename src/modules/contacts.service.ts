@@ -3,9 +3,12 @@ import type { Contact, Conversation, Message, Project } from '../store/types.ts'
 import { badRequest, notFound } from '../core/errors.ts';
 
 /** Tenant-scoped access helpers. Cross-tenant ids return 404, never data. */
+export interface QuotaGate { assertQuota(tenantId: string, kind: 'contacts' | 'templates' | 'users' | 'projects', adding?: number): void }
+
 export class ContactsService {
   store: Store;
-  constructor(store: Store) { this.store = store; }
+  billing: QuotaGate | null;
+  constructor(store: Store, billing: QuotaGate | null = null) { this.store = store; this.billing = billing; }
 
   getProject(tenantId: string, projectId: string): Project {
     const p = this.store.projects.get(projectId);
@@ -19,9 +22,11 @@ export class ContactsService {
 
   createProject(tenantId: string, input: { name: string; package?: string; displayName?: string }): Project {
     if (!input.name?.trim()) throw badRequest('Project name is required');
-    const pkg = ['starter', 'growth', 'premium'].includes(input.package || '') ? input.package : 'starter';
+    // Slice 3: package mirrors the server-assigned tenant plan; client input ignored.
+    this.billing?.assertQuota(tenantId, 'projects');
+    const pkg = this.store.tenants.get(tenantId)?.plan || 'starter';
     const project: Project = {
-      id: this.store.id(), tenantId, name: input.name.trim(), package: pkg as Project['package'],
+      id: this.store.id(), tenantId, name: input.name.trim(), package: pkg,
       wabaId: null, phoneNumberId: null, displayName: input.displayName || input.name.trim(),
       displayPhone: null, quality: 'unknown', messagingLimit: 250, kycStatus: 'pending',
       createdAt: this.store.now(),
@@ -42,6 +47,7 @@ export class ContactsService {
     const existing = [...this.store.contacts.values()]
       .find((c) => c.tenantId === tenantId && c.projectId === project.id && c.waId === waId);
     if (existing) return existing;
+    this.billing?.assertQuota(tenantId, 'contacts');
     const contact: Contact = {
       id: this.store.id(), tenantId, projectId: project.id, waId,
       name: input.name?.trim() || null, tags: [...new Set(input.tags || [])],
@@ -87,31 +93,98 @@ export class ContactsService {
   }
 
   conversationFor(contact: Contact): Conversation {
+    // One thread per contact: reuse even when closed (recordMessage reopens),
+    // so operator history/assignment/bot-pause never fragment across threads.
     let conv = [...this.store.conversations.values()]
-      .find((v) => v.tenantId === contact.tenantId && v.contactId === contact.id && v.status === 'open');
+      .filter((v) => v.tenantId === contact.tenantId && v.contactId === contact.id)
+      .sort((a, b) => (b.lastMessageAt || b.createdAt).localeCompare(a.lastMessageAt || a.createdAt))[0];
     if (!conv) {
       conv = {
         id: this.store.id(), tenantId: contact.tenantId, projectId: contact.projectId,
         contactId: contact.id, status: 'open', assignedTo: null,
         lastMessageAt: null, createdAt: this.store.now(),
+        unreadCount: 0, botPaused: false, botPausedBy: null, lastReadAt: null,
       };
       this.store.conversations.set(conv.id, conv);
     }
     return conv;
   }
 
+  getConversation(tenantId: string, conversationId: string): Conversation {
+    const conv = this.store.conversations.get(conversationId);
+    if (!conv || conv.tenantId !== tenantId) throw notFound('Conversation not found');
+    return conv;
+  }
+
+  /** Operator inbox row: thread + contact identity + unread + last preview. */
+  enrichConversation(conv: Conversation) {
+    const contact = this.store.contacts.get(conv.contactId);
+    const last = [...this.store.messages.values()]
+      .filter((m) => m.conversationId === conv.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    return {
+      ...conv,
+      unreadCount: conv.unreadCount ?? 0,
+      botPaused: Boolean(conv.botPaused),
+      contactName: contact?.name ?? null,
+      contactWaId: contact?.waId ?? null,
+      contactOptedIn: contact?.optedIn ?? false,
+      lastMessagePreview: last ? last.body.slice(0, 140) : null,
+      lastMessageDirection: last?.direction ?? null,
+    };
+  }
+
+  markConversationRead(tenantId: string, conversationId: string) {
+    const conv = this.getConversation(tenantId, conversationId);
+    conv.unreadCount = 0;
+    conv.lastReadAt = this.store.now();
+    return this.enrichConversation(conv);
+  }
+
+  updateConversation(tenantId: string, conversationId: string,
+    patch: { assignedTo?: string | null; status?: string; botPaused?: boolean }, actor: string) {
+    const conv = this.getConversation(tenantId, conversationId);
+    if (patch.assignedTo !== undefined) {
+      if (patch.assignedTo !== null) {
+        const assignee = [...this.store.users.values()]
+          .find((u) => u.tenantId === tenantId && u.email === patch.assignedTo);
+        if (!assignee) throw badRequest('assignedTo must be a teammate email in this workspace, or null');
+      }
+      conv.assignedTo = patch.assignedTo;
+    }
+    if (patch.status !== undefined) {
+      if (!['open', 'closed'].includes(patch.status)) throw badRequest('status must be open or closed');
+      conv.status = patch.status as Conversation['status'];
+      if (patch.status === 'closed') conv.unreadCount = 0;
+    }
+    if (patch.botPaused !== undefined) {
+      conv.botPaused = Boolean(patch.botPaused);
+      conv.botPausedBy = conv.botPaused ? actor : null;
+    }
+    this.store.auditLog(tenantId, actor, 'conversation.updated',
+      `${conv.id} assignedTo=${conv.assignedTo} status=${conv.status} botPaused=${Boolean(conv.botPaused)}`);
+    return this.enrichConversation(conv);
+  }
+
   recordMessage(input: Omit<Message, 'id' | 'createdAt'>): Message {
     const msg: Message = { ...input, id: this.store.id(), createdAt: this.store.now() };
     this.store.messages.set(msg.id, msg);
     const conv = this.store.conversations.get(msg.conversationId);
-    if (conv) conv.lastMessageAt = msg.createdAt;
+    if (conv) {
+      conv.lastMessageAt = msg.createdAt;
+      if (conv.status === 'closed') conv.status = 'open'; // new activity reopens the thread
+      if (msg.direction === 'in') conv.unreadCount = (conv.unreadCount ?? 0) + 1;
+    }
     return msg;
   }
 
-  listConversations(tenantId: string): Conversation[] {
+  listConversations(tenantId: string, opts: { projectId?: string; status?: string } = {}) {
     return [...this.store.conversations.values()]
-      .filter((v) => v.tenantId === tenantId)
-      .sort((a, b) => (b.lastMessageAt || '').localeCompare(a.lastMessageAt || ''));
+      .filter((v) => v.tenantId === tenantId
+        && (!opts.projectId || v.projectId === opts.projectId)
+        && (!opts.status || v.status === opts.status))
+      .sort((a, b) => (b.lastMessageAt || '').localeCompare(a.lastMessageAt || ''))
+      .map((v) => this.enrichConversation(v));
   }
 
   listMessages(tenantId: string, conversationId: string): Message[] {

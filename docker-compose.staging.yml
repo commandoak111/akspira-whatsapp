@@ -1,0 +1,107 @@
+# Stage 5 staging: single-host deploy (API + worker + Postgres + Redis + web
+# behind Caddy auto-HTTPS). Secrets come from a host-only .env file; every
+# required value uses :? so compose refuses to start with placeholders unset.
+# Usage: docker compose -f docker-compose.staging.yml up -d --build
+# Production note: move Postgres/Redis to managed services before paying
+# clients (see docs/stage5-staging-package.md); staging data is disposable.
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: akspira_whatsapp
+      POSTGRES_USER: akspira
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U akspira -d akspira_whatsapp"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    # No published port: DB is reachable only on the compose network.
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    environment: &app-env
+      NODE_ENV: production
+      PORT: 4174
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:?set WEBHOOK_VERIFY_TOKEN in .env}
+      META_APP_SECRET: ${META_APP_SECRET:?set META_APP_SECRET in .env}
+      META_APP_ID: ${META_APP_ID:?set META_APP_ID in .env}
+      META_EMBEDDED_SIGNUP_CONFIG_ID: ${META_EMBEDDED_SIGNUP_CONFIG_ID:?set META_EMBEDDED_SIGNUP_CONFIG_ID in .env}
+      META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
+      META_GRAPH_VERSION: ${META_GRAPH_VERSION:-v21.0}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?set TOKEN_ENCRYPTION_KEY in .env}
+      DATABASE_URL: postgres://akspira:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/akspira_whatsapp
+      REDIS_URL: redis://redis:6379
+      PUBLIC_BASE_URL: https://${API_DOMAIN:?set API_DOMAIN in .env}
+      CORS_ORIGINS: https://${APP_DOMAIN:?set APP_DOMAIN in .env}
+      SEED_DEMO: "false"
+      DEV_MODE: "false"
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-console}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    command: ["node", "src/worker.ts"]
+    environment: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        # Baked into the JS bundle at build time; must be the public API URL.
+        VITE_API_BASE: https://${API_DOMAIN:?set API_DOMAIN in .env}
+    restart: unless-stopped
+    depends_on: [api]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?set API_DOMAIN in .env}
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN in .env}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on: [api, web]
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:
+  caddyconfig:

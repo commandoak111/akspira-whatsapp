@@ -23,6 +23,8 @@ export interface MetaSendOptions {
   fetchFn?: FetchLike;
   /** Test seam: build a client (or null for mock) per project. */
   clientFactory?: (project: Project) => MetaClient | null;
+  /** Slice 3 billing gate: suspended/unpaid + message quota. */
+  billing?: { assertCanSend(tenantId: string): void; assertMessageQuota(tenantId: string, count?: number): void } | null;
 }
 
 /**
@@ -113,6 +115,7 @@ export class MetaSendService {
   }
 
   async sendText(contact: Contact, body: string) {
+    this.assertBillingAllows(contact);
     if (!contact.optedIn) throw forbidden('Contact has opted out (STOP). No messages may be sent.');
     if (!isWithinServiceWindow(contact)) {
       throw new AppError(422, 'template_required',
@@ -128,6 +131,7 @@ export class MetaSendService {
   }
 
   async sendTemplate(contact: Contact, template: Template, renderedBody?: string, params: string[] = []) {
+    this.assertBillingAllows(contact);
     if (template.tenantId !== contact.tenantId || template.projectId !== contact.projectId) {
       throw forbidden('Template does not belong to this project');
     }
@@ -149,7 +153,13 @@ export class MetaSendService {
     }
   }
 
+  private assertBillingAllows(contact: Contact) {
+    this.opts.billing?.assertCanSend(contact.tenantId);
+    this.opts.billing?.assertMessageQuota(contact.tenantId, 1);
+  }
+
   private assertServiceSendable(contact: Contact) {
+    this.assertBillingAllows(contact);
     if (!contact.optedIn) throw forbidden('Contact has opted out (STOP). No messages may be sent.');
     if (!isWithinServiceWindow(contact)) {
       throw new AppError(422, 'template_required',

@@ -1,12 +1,11 @@
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import type { Store } from '../store/store.ts';
-import type { Plan, Role, Tenant, User } from '../store/types.ts';
+import type { Role, Tenant, User } from '../store/types.ts';
 import { AppError, badRequest, conflict, forbidden, unauthorized } from '../core/errors.ts';
 import { hashPassword, verifyPassword } from '../core/password.ts';
 import { signJwt, type JwtPayload } from '../core/jwt.ts';
 import { passwordResetEmail, type EmailProvider } from './email.service.ts';
 
-const PLANS: Plan[] = ['starter', 'growth', 'premium'];
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60; // 1h; refresh rotates
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
@@ -22,6 +21,7 @@ export interface AuthOptions {
   /** Stage 4: reset-link delivery. Console/none by default; real provider later. */
   emailProvider?: EmailProvider;
   publicBaseUrl?: string | null;
+  trialDays?: number;
 }
 
 /**
@@ -39,6 +39,7 @@ export class AuthService {
   nowFn: () => number;
   emailProvider?: EmailProvider;
   publicBaseUrl: string | null;
+  trialDays: number;
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>();
   constructor(store: Store, jwtSecret: string, opts: AuthOptions = {}) {
     this.store = store; this.jwtSecret = jwtSecret;
@@ -46,6 +47,7 @@ export class AuthService {
     this.nowFn = opts.nowFn || (() => Date.now());
     this.emailProvider = opts.emailProvider;
     this.publicBaseUrl = opts.publicBaseUrl ?? null;
+    this.trialDays = opts.trialDays ?? 14;
   }
 
   register(input: { tenantName: string; email: string; password: string; plan?: string }) {
@@ -54,8 +56,16 @@ export class AuthService {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
     if (!input.password || input.password.length < 8) throw badRequest('Password must be at least 8 characters');
     if ([...this.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
-    const plan = (PLANS.includes(input.plan as Plan) ? input.plan : 'starter') as Plan;
-    const tenant: Tenant = { id: this.store.id(), name: input.tenantName.trim(), plan, createdAt: this.store.now() };
+    // Slice 3: plan is server-controlled. Registration ALWAYS lands on the
+    // Starter trial; a client-supplied plan is ignored (no self-upgrade).
+    void input.plan;
+    const tenant: Tenant = {
+      id: this.store.id(), name: input.tenantName.trim(), plan: 'starter',
+      createdAt: this.store.now(), subscriptionStatus: 'trial',
+      trialEndsAt: new Date(this.nowFn() + this.trialDays * 24 * 60 * 60 * 1000).toISOString(),
+      currentPeriodEndsAt: null, planAssignedBy: 'system:register', planAssignedAt: this.store.now(),
+      suspendedReason: null,
+    };
     const user: User = {
       id: this.store.id(), tenantId: tenant.id, email,
       passwordHash: hashPassword(input.password), role: 'owner', createdAt: this.store.now(),
