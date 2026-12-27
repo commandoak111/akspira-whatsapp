@@ -51,6 +51,14 @@ export const MEDIA_MIME_KIND: Record<string, string> = {
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'document',
 };
 
+/** Strip path separators/traversal/control chars from a client filename. */
+export function sanitizeFilename(raw: string): string {
+  const base = String(raw || '').split(/[\\/]/).pop() || '';
+  const cleaned = base.replace(/[\u0000-\u001f\u007f]/g, '').replace(/\.{2,}/g, '.')
+    .replace(/^\.+/, '').trim().slice(0, 120);
+  return cleaned || 'file';
+}
+
 export function mediaKindForMime(mimeType: string): string | null {
   return MEDIA_MIME_KIND[(mimeType || '').toLowerCase().split(';')[0].trim()] || null;
 }
@@ -99,23 +107,24 @@ export class MediaService {
   async uploadOutbound(tenantId: string, projectId: string,
     input: { filename: string; mimeType: string; base64: string }, actor: string) {
     const project = this.contacts.getProject(tenantId, projectId);
-    if (!input.filename?.trim()) throw badRequest('filename is required');
-    if (!input.base64) throw badRequest('base64 file content is required');
+    if (typeof input.filename !== 'string' || !input.filename.trim()) throw badRequest('filename is required');
+    if (typeof input.base64 !== 'string' || !input.base64) throw badRequest('base64 file content is required');
+    const filename = sanitizeFilename(input.filename);
     const bytes = new Uint8Array(Buffer.from(input.base64, 'base64'));
     const kind = assertMediaAllowed(input.mimeType, bytes.length);
     const client = this.sender.clientFor(project);
     let mediaId: string; let mock = false;
     if (client) {
-      mediaId = (await client.uploadWhatsAppMedia(bytes, input.mimeType, input.filename)).mediaId;
+      mediaId = (await client.uploadWhatsAppMedia(bytes, input.mimeType, filename)).mediaId;
     } else {
       mock = true;
       mediaId = `mock_media_${this.store.id()}`;
     }
     const asset = await this.recordAsset({
       tenantId, projectId, metaMediaId: mediaId, direction: 'out',
-      mimeType: input.mimeType, filename: input.filename, sizeBytes: bytes.length,
+      mimeType: input.mimeType, filename, sizeBytes: bytes.length,
     }, bytes);
-    this.store.auditLog(tenantId, actor, 'media.uploaded', `${kind} ${input.filename} ${bytes.length}B mock=${mock}`);
+    this.store.auditLog(tenantId, actor, 'media.uploaded', `${kind} ${filename} ${bytes.length}B mock=${mock}`);
     return { mediaId, kind, mock, assetId: asset.id, sizeBytes: bytes.length };
   }
 
@@ -128,8 +137,9 @@ export class MediaService {
     assertMediaAllowed(input.mimeType, bytes.length);
     const client = this.sender.clientFor(project);
     if (!client) throw new AppError(422, 'meta_not_connected', 'Meta is not connected for this project (mock mode)');
-    const r = await client.uploadResumable(this.appId, bytes, input.mimeType, input.filename);
-    this.store.auditLog(tenantId, actor, 'media.resumable_uploaded', `${input.filename} chunks=${r.chunks}`);
+    const filename = sanitizeFilename(input.filename);
+    const r = await client.uploadResumable(this.appId, bytes, input.mimeType, filename);
+    this.store.auditLog(tenantId, actor, 'media.resumable_uploaded', `${filename} chunks=${r.chunks}`);
     return { handle: r.handle, chunks: r.chunks, sizeBytes: bytes.length };
   }
 
@@ -141,7 +151,8 @@ export class MediaService {
     const project = this.contacts.getProject(tenantId, projectId);
     if (!metaMediaId?.trim()) throw badRequest('mediaId is required');
     const existing = [...this.store.mediaAssets.values()]
-      .find((a) => a.tenantId === tenantId && a.metaMediaId === metaMediaId && a.direction === 'in');
+      .find((a) => a.tenantId === tenantId && a.projectId === projectId
+        && a.metaMediaId === metaMediaId && a.direction === 'in');
     if (existing) return { asset: existing, deduped: true };
     const client = this.sender.clientFor(project);
     if (!client) throw new AppError(422, 'meta_not_connected', 'Meta is not connected for this project (mock mode)');

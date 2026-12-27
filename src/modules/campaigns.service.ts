@@ -306,6 +306,13 @@ export class CampaignsService {
     if (!recipient) return;
     const campaign = this.store.campaigns.get(recipient.campaignId);
     if (!campaign) return;
+    // Tenant consistency: a job whose tenant does not match the recipient
+    // (corrupt/forged queue payload) must never send or debit.
+    if ((data.tenantId && String(data.tenantId) !== recipient.tenantId)
+      || campaign.tenantId !== recipient.tenantId) {
+      recipient.status = 'failed'; recipient.error = 'Tenant mismatch on campaign job';
+      recipient.updatedAt = this.store.now(); this.refreshCampaignStatus(campaign.id); return;
+    }
     if (campaign.status === 'cancelled') {
       recipient.status = 'cancelled'; recipient.updatedAt = this.store.now(); return;
     }
@@ -313,7 +320,9 @@ export class CampaignsService {
     if (recipient.status !== 'queued') return; // idempotent: duplicate job delivery
     const contact = this.store.contacts.get(recipient.contactId);
     const template = this.store.templates.get(campaign.templateId);
-    if (!contact || !template) {
+    if (!contact || !template
+      || contact.tenantId !== recipient.tenantId || contact.projectId !== campaign.projectId
+      || template.tenantId !== recipient.tenantId || template.projectId !== campaign.projectId) {
       recipient.status = 'failed'; recipient.error = 'Contact or template missing';
       recipient.updatedAt = this.store.now(); this.refreshCampaignStatus(campaign.id); return;
     }
@@ -344,6 +353,35 @@ export class CampaignsService {
     }
     recipient.updatedAt = this.store.now();
     this.refreshCampaignStatus(campaign.id);
+  }
+
+  /** Retry one failed/skipped campaign recipient (admin action, re-queued). */
+  async retryRecipient(tenantId: string, campaignId: string, recipientId: string, actor: string) {
+    this.billing?.assertCanSend(tenantId);
+    const campaign = this.getCampaign(tenantId, campaignId);
+    const recipient = this.store.campaignRecipients.get(recipientId);
+    if (!recipient || recipient.tenantId !== tenantId || recipient.campaignId !== campaignId) {
+      throw notFound('Campaign recipient not found');
+    }
+    // A recipient stuck in 'sending' (worker crashed mid-send; duplicate
+    // job delivery then no-ops on the status guard) is recoverable by an
+    // admin retry once it is clearly stale. Fresh 'sending' is in flight.
+    const staleSending = recipient.status === 'sending'
+      && this.nowFn() - new Date(recipient.updatedAt).getTime() > 10 * 60 * 1000;
+    if (!['failed', 'skipped'].includes(recipient.status) && !staleSending) {
+      throw badRequest(`Recipient is ${recipient.status}; only failed/skipped (or stale sending) can be retried`);
+    }
+    const contact = this.contacts.getContact(tenantId, recipient.contactId);
+    if (!contact.optedIn) throw badRequest('Contact has opted out (STOP); cannot retry');
+    recipient.status = 'queued'; recipient.error = null; recipient.messageId = null;
+    recipient.costPaise = 0; recipient.updatedAt = this.store.now();
+    if (['sent', 'failed', 'draft'].includes(campaign.status)) campaign.status = 'sending';
+    this.store.auditLog(tenantId, actor, 'campaign.recipient_retried', `${campaign.name} -> ${contact.waId}`);
+    await this.queue.add('campaign.send',
+      { tenantId, campaignId, recipientId: recipient.id, contactId: contact.id, templateId: campaign.templateId },
+      { delayMs: this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000 });
+    await this.drainInline(campaignId);
+    return recipient;
   }
 
   pauseCampaign(tenantId: string, campaignId: string): Campaign {

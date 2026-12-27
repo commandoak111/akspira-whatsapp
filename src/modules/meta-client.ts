@@ -506,6 +506,9 @@ export function applyMessageStatus(
   const next = (status || '').toLowerCase();
   if (!(next in STATUS_RANK)) return false;
   if (msg.status === 'failed' && next !== 'failed') return false;
+  // A delivered/read message cannot later become failed: that callback is
+  // out-of-order or a replay and must not downgrade a proven delivery.
+  if (next === 'failed' && (STATUS_RANK[msg.status] ?? 0) >= STATUS_RANK.delivered) return false;
   if (next !== 'failed' && (STATUS_RANK[next] ?? 0) < (STATUS_RANK[msg.status] ?? 0)) return false;
   const changed = msg.status !== next;
   msg.status = next;

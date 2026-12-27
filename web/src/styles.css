@@ -171,3 +171,44 @@ aside>.side-muted{margin:12px 10px 2px}
   .modal-actions button{width:100%}
 }
 @keyframes modal-sheet-up{from{transform:translateY(36px)}to{transform:none}}
+
+/* Team B UX pass: empty states, skeletons, checklist, search, tap targets */
+button.mini{min-height:40px}
+button.link{min-height:44px}
+.modal-close{width:44px;height:44px;min-height:44px}
+.empty-state{background:#fff;border:1px dashed #d8c3b2;border-radius:var(--radius);padding:22px 18px;text-align:center;margin-bottom:14px}
+.empty-state strong{display:block;font-size:16px;color:var(--teal-dark)}
+.empty-state p{max-width:52ch;margin:8px auto}
+.empty-state button{margin-top:6px}
+.thread-list .empty-state{margin-bottom:0}
+.error-banner{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:14px}
+.error-banner .mini{flex:0 0 auto}
+.skeleton{position:relative;overflow:hidden;color:transparent!important;pointer-events:none}
+.skeleton span,.skeleton strong{background:#f1e3d3;border-radius:8px;display:block}
+@keyframes skeleton-pulse{0%,100%{opacity:.55}50%{opacity:1}}
+.skeleton{animation:skeleton-pulse 1.4s ease-in-out infinite}
+.card-hint{display:block;color:var(--muted);font-size:12px;margin-top:4px}
+.field-label{display:block;font-weight:650;margin:12px 0 6px}
+.auth-form label{font-weight:650;font-size:14px;margin-bottom:-4px}
+.checklist ol{list-style:none;margin:14px 0 2px;padding:0;display:flex;flex-direction:column;gap:12px}
+.checklist li{display:flex;gap:12px;align-items:flex-start}
+.checklist .check{flex:0 0 auto;width:28px;height:28px;border-radius:999px;display:grid;place-items:center;background:var(--teal-soft);color:var(--teal-dark);font-weight:700;border:1px solid #e3cdbd}
+.checklist li.done .check{background:var(--teal);color:#fff;border-color:var(--teal)}
+.checklist .step-text{flex:1;min-width:0;display:flex;flex-direction:column}
+.checklist li.done .step-text strong{color:var(--muted)}
+.steps-inline{margin:10px 0 4px;padding-left:22px;line-height:1.65}
+.next-step{border-left:5px solid var(--marigold)}
+.inbox-search{margin-bottom:10px}
+.inbox-search input[type="search"]{flex:1 1 220px}
+.thread-head{display:flex;gap:8px;align-items:center}
+.thread-head strong{flex:1;min-width:0;overflow-wrap:anywhere}
+.thread-time{color:var(--muted);font-size:12px;white-space:nowrap}
+code{overflow-wrap:anywhere;word-break:break-all;background:var(--teal-soft);padding:2px 6px;border-radius:6px}
+@media (max-width:720px){
+  aside .logout{min-height:44px}
+  .checklist li{flex-wrap:wrap}
+  .checklist li button{margin-left:40px}
+  .error-banner{align-items:stretch}
+  .error-banner .mini{width:100%}
+  .inbox-search button{width:100%}
+}

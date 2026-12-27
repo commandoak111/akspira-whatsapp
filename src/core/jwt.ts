@@ -40,7 +40,13 @@ export function verifyJwt(token: string, secret: string): JwtPayload {
   } catch {
     throw unauthorized('Invalid token payload');
   }
-  if (!payload.sub || !payload.tenantId || payload.exp < Math.floor(Date.now() / 1000)) {
+  const roles = ['owner', 'admin', 'agent'];
+  if (typeof payload.sub !== 'string' || !payload.sub
+    || typeof payload.tenantId !== 'string' || !payload.tenantId
+    || typeof payload.email !== 'string'
+    || !roles.includes(payload.role)
+    || typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)
+    || payload.exp < Math.floor(Date.now() / 1000)) {
     throw unauthorized('Token expired or incomplete');
   }
   return payload;

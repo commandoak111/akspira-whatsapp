@@ -4,7 +4,16 @@ export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 const ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 const MIN = ORDER[(process.env.LOG_LEVEL as LogLevel) || 'info'] ?? 20;
 
-const REDACT_KEYS = /token|secret|password|authorization|pin|code/i;
+const REDACT_KEYS = /token|secret|password|passwd|authorization|pin|code|api[-_]?key|access[-_]?key|cookie|database[-_]?url|connection[-_]?string|credential|private[-_]?key/i;
+
+// Scrub secrets embedded inside string values (URLs, error messages).
+function redactString(value: string): string {
+  return value
+    .replace(/([?&](?:[^=&#]*(?:token|secret|password|api[-_]?key|code|pin)[^=&#]*)=)[^&#]*/gi, '$1[redacted]')
+    .replace(/\b(password|passwd|secret|token|api[-_]?key|authorization)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/(\w+:\/\/[^:/@\s]+:)[^@\s]+(@)/g, '$1[redacted]$2');
+}
 
 export function redact(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redact);
@@ -13,6 +22,7 @@ export function redact(value: unknown): unknown {
       k, REDACT_KEYS.test(k) ? '[redacted]' : redact(v),
     ]));
   }
+  if (typeof value === 'string') return redactString(value);
   return value;
 }
 

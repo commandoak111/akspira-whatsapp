@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Store } from '../store/store.ts';
 import { forbidden } from '../core/errors.ts';
 import type { ContactsService } from './contacts.service.ts';
@@ -15,6 +15,8 @@ export function verifySignature(rawBody: string, signatureHeader: string | undef
 interface MetaWebhookPayload {
   entry?: Array<{ id?: string; changes?: Array<{ field?: string; value?: {
     metadata?: { phone_number_id?: string };
+    // phone_number_quality_update / account_update (pilot hardening)
+    current_limit?: string | number; quality_rating?: string; display_phone_number?: string;
     // message_template_status_update (Slice 2)
     event?: string; message_template_id?: string | number;
     message_template_name?: string; message_template_language?: string;
@@ -49,10 +51,15 @@ export class WebhookService {
   }
 
   private isStale(timestamp: string | undefined): boolean {
-    if (!this.maxEventAgeSeconds || !timestamp) return false;
+    if (!this.maxEventAgeSeconds) return false;
+    // Missing/invalid timestamp stays fail-open (some Meta payload
+    // variants omit it; message-id dedupe + monotonic statuses still
+    // bound replay damage). Future-dated events beyond clock skew ARE
+    // rejected: a captured payload must not become valid later.
     const ts = Number(timestamp) * 1000; // Meta sends epoch seconds as string
-    if (!Number.isFinite(ts) || ts <= 0) return false;
-    return this.nowFn() - ts > this.maxEventAgeSeconds * 1000;
+    if (!timestamp || !Number.isFinite(ts) || ts <= 0) return false;
+    const ageMs = this.nowFn() - ts;
+    return ageMs > this.maxEventAgeSeconds * 1000 || ageMs < -5 * 60 * 1000;
   }
 
   handleVerify(params: URLSearchParams): string {
@@ -95,6 +102,24 @@ export class WebhookService {
           // Name+language is authoritative when Meta sends it; id is fallback.
           const template = projectTemplates.find((t) => t.name === name && t.language === language)
             || (metaId ? projectTemplates.find((t) => t.metaTemplateId === metaId) : undefined);
+          // Exact-replay guard: a captured APPROVED delivery replayed
+          // after a later REJECTED must not flip the template back.
+          // Keyed by payload hash in the processed-events set; cleared
+          // for a template when it is resubmitted to Meta (the legit
+          // path to a fresh approval). Note: the set is rebuilt from
+          // inbound messages after a Postgres reload, so this guard is
+          // process-lifetime — a durable event ledger is the pilot+ fix.
+          const replayKey = template
+            ? `tplstatus:${template.id}:${createHash('sha256').update(rawBody).digest('hex')}` : null;
+          if (template && owner && replayKey && this.store.processedMetaMessageIds.has(replayKey)) {
+            results.push({
+              type: 'template_status', name, language,
+              event: value.event || null, matched: true,
+              status: template.status, duplicate: true,
+            });
+            continue;
+          }
+          if (replayKey) this.store.processedMetaMessageIds.add(replayKey);
           if (template && owner) {
             const previous = template.status;
             template.status = mapTemplateStatus(value.event || '');
@@ -112,6 +137,26 @@ export class WebhookService {
             status: template?.status || null,
           });
           continue;
+        }
+        if (change.field === 'phone_number_quality_update' || change.field === 'account_update'
+          || value.quality_rating || value.current_limit !== undefined) {
+          const owner = project || (entry.id
+            ? [...this.store.projects.values()].find((p) => p.wabaId === entry.id) : undefined);
+          if (owner) {
+            const rawQuality = String(value.quality_rating || value.event || '').toLowerCase();
+            if (rawQuality) {
+              owner.quality = rawQuality.includes('red') || rawQuality === 'low' ? 'red'
+                : rawQuality.includes('yellow') || rawQuality === 'medium' ? 'yellow'
+                : rawQuality.includes('green') || rawQuality === 'high' ? 'green' : rawQuality;
+            }
+            const limit = Number(String(value.current_limit ?? '').replace(/[^0-9]/g, ''));
+            if (limit > 0) owner.messagingLimit = limit;
+            this.store.auditLog(owner.tenantId, 'meta-webhook', 'project.quality_updated',
+              `${owner.name} quality=${owner.quality} limit=${owner.messagingLimit}`);
+          }
+          results.push({ type: 'quality_update', matched: Boolean(owner),
+            quality: owner?.quality || null, messagingLimit: owner?.messagingLimit || null });
+          if (change.field === 'phone_number_quality_update' || change.field === 'account_update') continue;
         }
         for (const status of value.statuses || []) {
           if (this.isStale(status.timestamp)) {
@@ -142,25 +187,48 @@ export class WebhookService {
             results.push({ type: 'message', id: m.id, duplicate: true });
             continue; // Meta retries must not double-reply
           }
+          if (!project) {
+            // Do NOT mark processed: the number may be connected moments
+            // later and Meta's retry must then be handled, not swallowed
+            // as a duplicate (dedupe poisoning).
+            results.push({ type: 'message', id: m.id, ignored: true, error: 'unknown phone_number_id' });
+            continue;
+          }
           this.store.processedMetaMessageIds.add(m.id);
-          if (!project) { results.push({ type: 'message', id: m.id, ignored: true, error: 'unknown phone_number_id' }); continue; }
           const media = m.image || m.document || m.audio || m.video;
           const body = m.text?.body || m.button?.text
             || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title
             || (media as { caption?: string } | undefined)?.caption || '';
           let contact = this.contacts.findByWaId(project.id, m.from);
           if (!contact) {
-            contact = this.contacts.createContact(project.tenantId, { projectId: project.id, waId: m.from });
+            contact = this.contacts.createContact(project.tenantId,
+              { projectId: project.id, waId: m.from }, { skipQuota: true });
           }
           contact.lastInboundAt = this.store.now();
           const conv = this.contacts.conversationFor(contact);
-          this.contacts.recordMessage({
-            tenantId: project.tenantId, projectId: project.id, conversationId: conv.id,
-            contactId: contact.id, direction: 'in', type: m.type || 'text', body,
-            category: 'service', status: 'received', metaMessageId: m.id,
-            mediaId: media?.id || null, mediaMimeType: media?.mime_type || null,
-          });
-          const flowResult = await this.flow.handleInbound(contact, body);
+          // A retry after a flow failure re-runs the flow but must not
+          // record the same inbound message twice in the thread.
+          const alreadyRecorded = [...this.store.messages.values()].some(
+            (x) => x.direction === 'in' && x.metaMessageId === m.id && x.projectId === project.id);
+          if (!alreadyRecorded) {
+            this.contacts.recordMessage({
+              tenantId: project.tenantId, projectId: project.id, conversationId: conv.id,
+              contactId: contact.id, direction: 'in', type: m.type || 'text', body,
+              category: 'service', status: 'received', metaMessageId: m.id,
+              mediaId: media?.id || null, mediaMimeType: media?.mime_type || null,
+            });
+          }
+          let flowResult;
+          try {
+            flowResult = await this.flow.handleInbound(contact, body);
+          } catch (e) {
+            // Un-mark so Meta's retry is processed instead of being
+            // swallowed as a duplicate with the customer never answered.
+            // Trade-off: if the flow sent a reply and then threw, the
+            // retry may repeat that reply — preferable to silence.
+            this.store.processedMetaMessageIds.delete(m.id);
+            throw e;
+          }
           results.push({ type: 'message', id: m.id, replies: flowResult.replies.map((r) => r.body), bookingId: flowResult.booking?.id || null });
         }
       }

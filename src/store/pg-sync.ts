@@ -37,7 +37,7 @@ export const ENTITY_DEFS: EntityDef[] = [
   { table: 'projects', collection: 'projects', kind: 'map' },
   { table: 'contacts', collection: 'contacts', kind: 'map', jsonFields: ['attributes', 'flowState'], arrayFields: ['tags'] },
   { table: 'conversations', collection: 'conversations', kind: 'map' },
-  { table: 'messages', collection: 'messages', kind: 'map' },
+  { table: 'messages', collection: 'messages', kind: 'map', jsonFields: ['templateParams'] },
   { table: 'templates', collection: 'templates', kind: 'map', jsonFields: ['paramLabels'] },
   { table: 'flows', collection: 'flows', kind: 'map', jsonFields: ['definition'], arrayFields: ['triggerKeywords'] },
   { table: 'bookings', collection: 'bookings', kind: 'map' },
@@ -53,6 +53,7 @@ export const ENTITY_DEFS: EntityDef[] = [
   { table: 'project_settings', collection: 'projectSettings', kind: 'map', jsonFields: ['services', 'hours'] },
   { table: 'billing_orders', collection: 'billingOrders', kind: 'map' },
   { table: 'payment_webhook_events', collection: 'paymentWebhookEvents', kind: 'map', keyBy: 'eventKey' },
+  { table: 'user_invites', collection: 'userInvites', kind: 'map', keyBy: 'tokenHash' },
 ];
 
 const camelToSnake = (s: string) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);

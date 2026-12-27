@@ -4,6 +4,8 @@ export interface JobQueue {
   add(name: string, data: Record<string, unknown>, opts?: JobOptions): Promise<Job>;
   process(name: string, handler: (data: Record<string, unknown>) => Promise<void>): void;
   list(): Job[];
+  /** Dead-letter view: jobs that exhausted retries. Must never silently drop. */
+  deadLetters?(): Promise<Job[]>;
   ping?(): Promise<boolean>;
   close?(): Promise<void>;
 }
@@ -66,6 +68,8 @@ export class InMemoryQueue implements JobQueue {
   jobs: Job[] = [];
   handlers = new Map<string, (data: Record<string, unknown>) => Promise<void>>();
   private seq = 0;
+  /** Due jobs waiting for a handler to register (name -> run closures). */
+  private waitingForHandler = new Map<string, Array<() => Promise<void>>>();
 
   async add(name: string, data: Record<string, unknown>, opts: JobOptions = {}): Promise<Job> {
     const delay = Math.max(0, opts.delayMs ?? 0);
@@ -77,9 +81,15 @@ export class InMemoryQueue implements JobQueue {
     this.jobs.push(job);
     const run = async () => {
       const handler = this.handlers.get(name);
-      if (!handler) return; // stays scheduled until a worker registers
+      if (!handler) {
+        // Park until process() registers: previously such a job stayed
+        // 'scheduled' forever and silently never ran.
+        const parked = this.waitingForHandler.get(name) || [];
+        parked.push(run); this.waitingForHandler.set(name, parked);
+        return;
+      }
       job.attempts = (job.attempts ?? 0) + 1;
-      try { await handler(data); job.status = 'done'; }
+      try { await handler(data); job.status = 'done'; job.error = undefined; this.pruneDone(); }
       catch (e) {
         job.error = e instanceof Error ? e.message : String(e);
         if ((job.attempts ?? 0) < maxAttempts) {
@@ -98,9 +108,24 @@ export class InMemoryQueue implements JobQueue {
 
   process(name: string, handler: (data: Record<string, unknown>) => Promise<void>): void {
     this.handlers.set(name, handler);
+    const parked = this.waitingForHandler.get(name) || [];
+    this.waitingForHandler.delete(name);
+    for (const run of parked) void run();
+  }
+
+  /** Bound memory: keep only the newest 1000 done jobs; failed/scheduled/retrying are never pruned. */
+  private pruneDone(): void {
+    const done = this.jobs.filter((j) => j.status === 'done');
+    if (done.length <= 1000) return;
+    const drop = new Set(done.slice(0, done.length - 1000).map((j) => j.id));
+    this.jobs = this.jobs.filter((j) => !drop.has(j.id));
   }
 
   list(): Job[] { return [...this.jobs]; }
+
+  async deadLetters(): Promise<Job[]> {
+    return this.jobs.filter((j) => j.status === 'failed');
+  }
 }
 
 /**
@@ -117,6 +142,7 @@ export class BullMqQueue implements JobQueue {
   private workers: unknown[] = [];
   private jobs: Job[] = [];
   private seq = 0;
+  private knownNames = new Set<string>();
   private bullmq: { Queue: new (name: string, opts: unknown) => any; Worker: new (name: string, fn: unknown, opts: unknown) => any } | null = null;
   private connection: unknown = null;
 
@@ -150,6 +176,7 @@ export class BullMqQueue implements JobQueue {
   }
 
   async add(name: string, data: Record<string, unknown>, opts: JobOptions = {}): Promise<Job> {
+    this.knownNames.add(name);
     const queue = await this.queueFor(name);
     const delay = Math.max(0, opts.delayMs ?? 0);
     const added = await queue.add(name, data, {
@@ -160,22 +187,64 @@ export class BullMqQueue implements JobQueue {
     });
     const job: Job = {
       id: String(added.id ?? `job_${++this.seq}`), name, data,
-      runAt: new Date(Date.now() + delay).toISOString(), status: 'scheduled',
+      runAt: new Date(Date.now() + delay).toISOString(), status: 'scheduled', attempts: 0,
     };
     this.jobs.push(job);
     return job;
   }
 
   process(name: string, handler: (data: Record<string, unknown>) => Promise<void>): void {
+    this.knownNames.add(name);
     void (async () => {
       const bullmq = await this.load();
       const worker = new bullmq.Worker(name, async (job: { data: Record<string, unknown> }) => handler(job.data),
         { connection: this.connection, concurrency: 5 });
+      // Keep the local list honest when worker + producer share a process;
+      // cross-process truth comes from deadLetters() reading Redis.
+      worker.on?.('completed', (job: { id?: string }) => {
+        const local = this.jobs.find((j) => j.id === String(job?.id));
+        if (local) { local.status = 'done'; local.error = undefined; }
+      });
+      worker.on?.('failed', (job: { id?: string; attemptsMade?: number } | undefined, err: Error) => {
+        const local = this.jobs.find((j) => j.id === String(job?.id));
+        if (local) {
+          local.attempts = job?.attemptsMade ?? local.attempts;
+          local.error = err?.message || 'failed';
+          local.status = 'failed';
+        }
+      });
       this.workers.push(worker);
     })();
   }
 
   list(): Job[] { return [...this.jobs]; }
+
+  /**
+   * Dead letters from Redis (removeOnFail keeps 5000): the API process can
+   * inspect jobs the separate worker process exhausted, instead of /jobs
+   * showing them as 'scheduled' forever.
+   */
+  async deadLetters(): Promise<Job[]> {
+    const out: Job[] = [];
+    for (const name of this.knownNames) {
+      const queue = await this.queueFor(name) as unknown as {
+        getJobs: (types: string[], start: number, end: number) => Promise<Array<{
+          id?: string; name: string; data: Record<string, unknown>;
+          failedReason?: string; attemptsMade?: number; timestamp?: number;
+        }>>;
+      };
+      const failed = await queue.getJobs(['failed'], 0, 499);
+      for (const j of failed) {
+        out.push({
+          id: String(j.id ?? ''), name: j.name || name, data: j.data || {},
+          runAt: new Date(j.timestamp || Date.now()).toISOString(),
+          status: 'failed', error: j.failedReason || 'failed',
+          attempts: j.attemptsMade ?? 0,
+        });
+      }
+    }
+    return out;
+  }
 
   async ping(): Promise<boolean> {
     await this.load();

@@ -30,7 +30,11 @@ export function parseCsv(text: string): string[][] {
 }
 
 export function csvEscape(value: string): string {
-  return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+  // Spreadsheet formula injection: a cell starting with = + - @ (or tab/CR
+  // then one) executes as a formula when the export is opened in Excel/
+  // Sheets. Prefix with a single quote to neutralise (OWASP guidance).
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 /**

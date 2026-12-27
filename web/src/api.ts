@@ -80,6 +80,23 @@ export async function logout() {
   clearSession();
 }
 
+/** Authenticated report CSV download (IST day buckets by default). */
+export async function downloadReportCsv(projectId?: string | null) {
+  const q = new URLSearchParams({ timezone: 'Asia/Kolkata' });
+  if (projectId) q.set('projectId', projectId);
+  let res = await rawFetch(`/reports/export.csv?${q.toString()}`, {});
+  if (res.status === 401 && await refreshSession()) res = await rawFetch(`/reports/export.csv?${q.toString()}`, {});
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({})) as { message?: string };
+    throw new Error(data.message || `Export failed ${res.status}`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = 'akspira-report.csv'; a.click();
+  URL.revokeObjectURL(url);
+}
+
 /** Authenticated CSV download (a plain <a href> cannot send the JWT). */
 export async function downloadContactsCsv(projectId?: string | null) {
   const q = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
@@ -97,22 +114,35 @@ export async function downloadContactsCsv(projectId?: string | null) {
 }
 
 export interface User { id: string; tenantId: string; email: string; role: 'owner' | 'admin' | 'agent' }
+export interface UserInvite {
+  id: string; email: string; role: 'admin' | 'agent';
+  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  invitedBy: string; expiresAt: string; createdAt: string;
+}
+export interface FailedMessage {
+  id: string; projectId: string; conversationId: string; contactId: string;
+  type: string; body: string; category: string; status: string; createdAt: string;
+  errorCode?: string | null; errorMessage?: string | null;
+  retryCount: number; contactName: string | null; contactWaId: string | null;
+  retryable: boolean; retryHint: string;
+}
 export interface Contact { id: string; projectId: string; waId: string; name: string | null; tags: string[]; optedIn: boolean; lastInboundAt: string | null }
 export interface Conversation {
   id: string; projectId: string; contactId: string; status: 'open' | 'closed';
   assignedTo: string | null; lastMessageAt: string | null;
   unreadCount: number; botPaused: boolean; botPausedBy: string | null;
   contactName: string | null; contactWaId: string | null; contactOptedIn: boolean;
+  lastInboundAt: string | null; windowOpen: boolean; windowExpiresAt: string | null;
   lastMessagePreview: string | null; lastMessageDirection: 'in' | 'out' | null;
 }
 export interface Message {
   id: string; direction: 'in' | 'out'; type: string; body: string;
   status: string; createdAt: string; errorMessage?: string | null;
 }
-export interface Template { id: string; projectId: string; name: string; category: string; body: string; status: string }
+export interface Template { id: string; projectId: string; name: string; category: string; body: string; status: string; paramLabels?: string[]; purpose?: string }
 export interface Campaign { id: string; projectId: string; name: string; status: string; recipientCount: number; costPaise: number }
 export interface BillingAlert { type: string; severity: 'warning' | 'critical'; message: string; projectId?: string; balancePaise?: number }
-export interface Dashboard { projects: number; contacts: number; conversations: number; bookings: number; walletBalancePaise: number; queuedJobs: number; unreadConversations: number; billingAlerts?: BillingAlert[] }
+export interface Dashboard { projects: number; contacts: number; conversations: number; bookings: number; walletBalancePaise: number; queuedJobs: number; unreadConversations: number; billingAlerts?: BillingAlert[]; failedMessages?: number }
 export interface BillingOrder {
   id: string; kind: string; plan: string | null; amountPaise: number; status: string;
   invoiceNumber: string; reference: string | null; createdAt: string;
@@ -138,9 +168,15 @@ export interface Product {
   pricePaise: number; currency: string; availability: string; active: boolean;
 }
 export interface ReportSummary {
-  messages: { total: number; byCategory: Record<string, number> };
-  wallet: { topUpsPaise: number; debitedPaise: number; refundedPaise: number; differencePaise: number; balancePaise?: number };
-  bookings: { total: number; confirmed: number };
+  range: { from: string | null; to: string | null; projectId: string | null; timezone: string };
+  messages: {
+    inbound: number; outbound: number; failed: number;
+    byCategory: Record<string, { sent: number; failed: number; expectedSpendPaise: number }>;
+    byDay: Record<string, { inbound: number; outbound: number }>;
+  };
+  wallet: { topUpsPaise: number; debitedPaise: number; refundedPaise: number; actualSpendPaise: number };
+  reconciliation: { expectedSpendPaise: number; actualSpendPaise: number; differencePaise: number; reconciled: boolean; note: string };
+  bookings: { total: number; confirmed: number; cancelled: number; completed: number };
   contacts: { total: number; optedIn: number; optOutsInRange: number };
 }
 export interface OnboardingStatus {

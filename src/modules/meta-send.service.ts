@@ -1,11 +1,10 @@
 import type { Store } from '../store/store.ts';
 import type { Contact, MessageCategory, Project, Template } from '../store/types.ts';
-import { AppError, forbidden } from '../core/errors.ts';
+import { AppError, badRequest, conflict, forbidden, notFound } from '../core/errors.ts';
 import { decryptSecret, isEncryptedSecret } from '../core/crypto-box.ts';
 import type { ContactsService } from './contacts.service.ts';
 import type { WalletService } from './wallet.service.ts';
 import { MetaApiError, MetaClient, renderTemplateBody, type FetchLike, type MediaKind } from './meta-client.ts';
-import { badRequest } from '../core/errors.ts';
 
 export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -40,6 +39,8 @@ export class MetaSendService {
   contacts: ContactsService;
   wallet: WalletService;
   opts: MetaSendOptions;
+  /** Message ids with a retry currently dispatching (double-submit guard). */
+  private retriesInFlight = new Set<string>();
   constructor(store: Store, contacts: ContactsService, wallet: WalletService, opts: MetaSendOptions = {}) {
     this.store = store; this.contacts = contacts; this.wallet = wallet; this.opts = opts;
   }
@@ -51,7 +52,7 @@ export class MetaSendService {
     let token: string | null = null;
     if (project.metaTokenEncrypted && isEncryptedSecret(project.metaTokenEncrypted)) {
       if (!this.opts.tokenEncryptionKey) {
-        throw new AppError(500, 'token_key_missing', 'Project has an encrypted Meta token but TOKEN_ENCRYPTION_KEY is not set');
+        throw new AppError(500, 'token_key_missing', 'Meta connection is misconfigured for this project; contact Akspira support');
       }
       token = decryptSecret(project.metaTokenEncrypted, this.opts.tokenEncryptionKey);
     } else {
@@ -71,6 +72,7 @@ export class MetaSendService {
     template?: Template, params: string[] = [],
     payloadFn?: (client: MetaClient) => Promise<{ metaMessageId: string }>,
     media?: { mediaId?: string | null; mediaUrl?: string | null; mediaMimeType?: string | null },
+    meta?: { templateId?: string | null; templateParams?: string[]; retryOfId?: string | null },
   ) {
     const conv = this.contacts.conversationFor(contact);
     const project = this.store.projects.get(contact.projectId);
@@ -80,7 +82,7 @@ export class MetaSendService {
       const message = this.contacts.recordMessage({
         tenantId: contact.tenantId, projectId: contact.projectId, conversationId: conv.id,
         contactId: contact.id, direction: 'out', type, body, category,
-        status: 'sent', metaMessageId, ...(media || {}),
+        status: 'sent', metaMessageId, ...(media || {}), ...(meta || {}),
       });
       return { mock: true, metaMessageId, message };
     }
@@ -93,7 +95,7 @@ export class MetaSendService {
       const message = this.contacts.recordMessage({
         tenantId: contact.tenantId, projectId: contact.projectId, conversationId: conv.id,
         contactId: contact.id, direction: 'out', type, body, category,
-        status: 'sent', metaMessageId: result.metaMessageId, ...(media || {}),
+        status: 'sent', metaMessageId: result.metaMessageId, ...(media || {}), ...(meta || {}),
       });
       return { mock: false, metaMessageId: result.metaMessageId, message };
     } catch (e) {
@@ -103,6 +105,7 @@ export class MetaSendService {
           contactId: contact.id, direction: 'out', type, body, category,
           status: 'failed', metaMessageId: null,
           errorCode: e.code != null ? String(e.code) : e.kind, errorMessage: e.message,
+          ...(meta || {}),
         });
         const status = e.kind === 'window_closed' ? 422 : e.retryable ? 502 : 422;
         const err = new AppError(status, e.retryable ? 'meta_retryable' : `meta_${e.kind}`, e.message);
@@ -114,23 +117,24 @@ export class MetaSendService {
     }
   }
 
-  async sendText(contact: Contact, body: string) {
+  async sendText(contact: Contact, body: string, opts: { retryOfId?: string } = {}) {
     this.assertBillingAllows(contact);
     if (!contact.optedIn) throw forbidden('Contact has opted out (STOP). No messages may be sent.');
     if (!isWithinServiceWindow(contact)) {
       throw new AppError(422, 'template_required',
         'Outside the 24-hour service window: free-form text is blocked, send an approved template instead');
     }
-    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Service reply to ${contact.waId}`);
+    const attemptId = `send:${this.store.id()}`;
+    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Service reply to ${contact.waId}`, attemptId);
     try {
-      return await this.dispatch(contact, body, 'service', 'text');
+      return await this.dispatch(contact, body, 'service', 'text', undefined, [], undefined, undefined, { retryOfId: opts.retryOfId || null });
     } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed');
+      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed', `refund:${attemptId}`);
       throw e;
     }
   }
 
-  async sendTemplate(contact: Contact, template: Template, renderedBody?: string, params: string[] = []) {
+  async sendTemplate(contact: Contact, template: Template, renderedBody?: string, params: string[] = [], opts: { retryOfId?: string } = {}) {
     this.assertBillingAllows(contact);
     if (template.tenantId !== contact.tenantId || template.projectId !== contact.projectId) {
       throw forbidden('Template does not belong to this project');
@@ -140,16 +144,81 @@ export class MetaSendService {
       throw new AppError(422, 'template_not_approved', `Template ${template.name} is ${template.status}, not approved`);
     }
     // Debit first: insufficient balance must block before any send attempt.
+    const attemptId = `send:${this.store.id()}`;
     const costPaise = this.wallet.debitMessage(
       contact.tenantId, contact.projectId, template.category,
-      `Template ${template.name} to ${contact.waId}`);
+      `Template ${template.name} to ${contact.waId}`, attemptId);
     try {
       const body = renderedBody || (params.length ? renderTemplateBody(template.body, params) : template.body);
-      const result = await this.dispatch(contact, body, template.category, 'template', template, params);
+      const result = await this.dispatch(contact, body, template.category, 'template', template, params, undefined, undefined, { templateId: template.id, templateParams: params, retryOfId: opts.retryOfId || null });
       return { ...result, costPaise };
     } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, template.category, costPaise, `Template ${template.name} dispatch failed`);
+      this.wallet.refundMessage(contact.tenantId, contact.projectId, template.category, costPaise, `Template ${template.name} dispatch failed`, `refund:${attemptId}`);
       throw e;
+    }
+  }
+
+
+  /** Failed-message retry centre: tenant-scoped failed outbound list. */
+  listFailed(tenantId: string, opts: { projectId?: string; limit?: number } = {}) {
+    return [...this.store.messages.values()]
+      .filter((m) => m.tenantId === tenantId && m.direction === 'out' && m.status === 'failed'
+        && (!opts.projectId || m.projectId === opts.projectId))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, Math.min(200, Math.max(1, opts.limit ?? 50)))
+      .map((m) => {
+        const contact = this.store.contacts.get(m.contactId);
+        return {
+          ...m, retryCount: m.retryCount ?? 0,
+          contactName: contact?.name ?? null, contactWaId: contact?.waId ?? null,
+          retryable: Boolean(contact?.optedIn
+            && (m.type === 'template' ? m.templateId : isWithinServiceWindow(contact))),
+          retryHint: !contact?.optedIn ? 'Contact opted out (STOP)'
+            : m.type === 'template' && !m.templateId ? 'Template reference missing; send a fresh template from inbox'
+            : m.type !== 'template' && !isWithinServiceWindow(contact)
+              ? 'Outside 24h window; send an approved template from inbox instead'
+              : 'Ready to retry',
+        };
+      });
+  }
+
+  /**
+   * Retry one failed outbound message as a NEW message (original stays as
+   * audit history). Template retries reuse stored template+params; text
+   * retries only inside the 24h window. Wallet/billing/opt-out gates all
+   * re-run through sendText/sendTemplate, so a retry can never bypass them.
+   */
+  async retryFailed(tenantId: string, messageId: string, actor: string) {
+    const original = this.store.messages.get(messageId);
+    if (!original || original.tenantId !== tenantId || original.direction !== 'out') {
+      throw notFound('Message not found');
+    }
+    if (original.status !== 'failed') throw badRequest(`Message is ${original.status}; only failed messages can be retried`);
+    // Concurrent double-submit of the same retry would debit + send twice;
+    // the original stays 'failed' by design, so guard in-flight explicitly.
+    // A later deliberate sequential retry remains allowed.
+    if (this.retriesInFlight.has(original.id)) throw conflict('A retry of this message is already in progress');
+    this.retriesInFlight.add(original.id);
+    try {
+    const contact = this.contacts.getContact(tenantId, original.contactId);
+    let result;
+    if (original.type === 'template') {
+      if (!original.templateId) throw badRequest('Template reference missing on this failed message; send a fresh template from inbox');
+      const template = this.store.templates.get(original.templateId);
+      if (!template || template.tenantId !== tenantId) throw notFound('Template not found');
+      result = await this.sendTemplate(contact, template, undefined,
+        original.templateParams || [], { retryOfId: original.id });
+    } else if (original.type === 'text') {
+      result = await this.sendText(contact, original.body, { retryOfId: original.id });
+    } else {
+      throw badRequest(`Retry is not supported for ${original.type} messages; resend from inbox`);
+    }
+    original.retryCount = (original.retryCount ?? 0) + 1;
+    original.lastRetryAt = this.store.now();
+    this.store.auditLog(tenantId, actor, 'message.retried', `${original.id} -> ${result.message.id}`);
+    return { originalId: original.id, retryCount: original.retryCount, ...result };
+    } finally {
+      this.retriesInFlight.delete(original.id);
     }
   }
 
@@ -173,13 +242,14 @@ export class MetaSendService {
     if (!['image', 'document', 'audio', 'video'].includes(kind)) throw badRequest('kind must be image, document, audio or video');
     if (!media.link && !media.id) throw badRequest('Media link or id is required');
     if (media.link && !/^https:\/\//.test(media.link)) throw badRequest('Media link must be an https URL');
-    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `${kind} to ${contact.waId}`);
+    const attemptId = `send:${this.store.id()}`;
+    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `${kind} to ${contact.waId}`, attemptId);
     try {
       return await this.dispatch(contact, media.caption || `[${kind}]`, 'service', kind, undefined, [],
         (client) => client.sendMedia(contact.waId, kind, media),
         { mediaId: media.id || null, mediaUrl: media.link || null });
     } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed');
+      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed', `refund:${attemptId}`);
       throw e;
     }
   }
@@ -190,14 +260,15 @@ export class MetaSendService {
     const opts = [...new Set((options || []).map((o) => String(o).trim()).filter(Boolean))].slice(0, 10);
     if (!body?.trim()) throw badRequest('body is required');
     if (!opts.length) throw badRequest('At least one button/list option is required');
-    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Interactive to ${contact.waId}`);
+    const attemptId = `send:${this.store.id()}`;
+    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Interactive to ${contact.waId}`, attemptId);
     try {
       return await this.dispatch(contact, body, 'service', 'interactive', undefined, [],
         (client) => opts.length <= 3
           ? client.sendButtons(contact.waId, body, opts)
           : client.sendList(contact.waId, body, 'Choose', opts.map((title, i) => ({ id: `opt_${i}`, title }))));
     } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed');
+      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed', `refund:${attemptId}`);
       throw e;
     }
   }
@@ -209,12 +280,13 @@ export class MetaSendService {
     if (!project?.catalogId && productRetailerIds.length) {
       throw badRequest('Project has no catalogId configured (set it in onboarding/settings first)');
     }
-    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Catalogue to ${contact.waId}`);
+    const attemptId = `send:${this.store.id()}`;
+    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Catalogue to ${contact.waId}`, attemptId);
     try {
       return await this.dispatch(contact, body, 'service', 'catalogue', undefined, [],
         (client) => client.sendCatalogue(contact.waId, body, project?.catalogId || '', productRetailerIds));
     } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed');
+      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed', `refund:${attemptId}`);
       throw e;
     }
   }

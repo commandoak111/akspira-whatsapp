@@ -36,21 +36,37 @@ export class ContactsService {
   }
 
   normalizeWaId(raw: string): string {
-    const digits = (raw || '').replace(/\D/g, '');
+    if (typeof raw !== 'string') throw badRequest('waId must be a phone number string with country code');
+    const digits = raw.replace(/\D/g, '');
     if (digits.length < 10 || digits.length > 15) throw badRequest('waId must be a phone number with country code (10-15 digits)');
     return digits;
   }
 
-  createContact(tenantId: string, input: { projectId: string; waId: string; name?: string; tags?: string[]; optInSource?: string }): Contact {
+  createContact(tenantId: string, input: { projectId: string; waId: string; name?: string; tags?: string[]; optInSource?: string },
+    opts: { skipQuota?: boolean } = {}): Contact {
     const project = this.getProject(tenantId, input.projectId);
     const waId = this.normalizeWaId(input.waId);
     const existing = [...this.store.contacts.values()]
       .find((c) => c.tenantId === tenantId && c.projectId === project.id && c.waId === waId);
+    if (input.name !== undefined && input.name !== null && typeof input.name !== 'string') {
+      throw badRequest('name must be a string');
+    }
+    if (input.tags !== undefined
+      && (!Array.isArray(input.tags) || input.tags.some((t) => typeof t !== 'string'))) {
+      throw badRequest('tags must be an array of strings');
+    }
     if (existing) return existing;
-    this.billing?.assertQuota(tenantId, 'contacts');
+    // Inbound webhook creation passes skipQuota: a customer who messages
+    // the business must always land in the inbox; plan quota gates
+    // operator-added/imported contacts, never inbound messages.
+    if (!opts.skipQuota) this.billing?.assertQuota(tenantId, 'contacts');
     const contact: Contact = {
       id: this.store.id(), tenantId, projectId: project.id, waId,
-      name: input.name?.trim() || null, tags: [...new Set(input.tags || [])],
+      // Bounded fields: a 900k-char name / 10k tags must not bloat the
+      // store, exports or every inbox payload. Truncate, never crash
+      // (CSV import and webhook creation share this path).
+      name: input.name?.trim().slice(0, 200) || null,
+      tags: [...new Set((input.tags || []).map((t) => t.trim().slice(0, 50)).filter(Boolean))].slice(0, 50),
       attributes: {}, optedIn: true, optedOutAt: null, lastInboundAt: null, optInSource: input.optInSource || null,
       flowState: { step: 'idle', data: {} }, createdAt: this.store.now(),
     };
@@ -78,8 +94,16 @@ export class ContactsService {
 
   updateContact(tenantId: string, contactId: string, patch: { name?: string; tags?: string[] }): Contact {
     const c = this.getContact(tenantId, contactId);
-    if (patch.name !== undefined) c.name = patch.name.trim() || null;
-    if (patch.tags !== undefined) c.tags = [...new Set(patch.tags)];
+    if (patch.name !== undefined) {
+      if (typeof patch.name !== 'string') throw badRequest('name must be a string');
+      c.name = patch.name.trim().slice(0, 200) || null;
+    }
+    if (patch.tags !== undefined) {
+      if (!Array.isArray(patch.tags) || patch.tags.some((t) => typeof t !== 'string')) {
+        throw badRequest('tags must be an array of strings');
+      }
+      c.tags = [...new Set(patch.tags.map((t) => t.trim().slice(0, 50)).filter(Boolean))].slice(0, 50);
+    }
     return c;
   }
 
@@ -129,6 +153,11 @@ export class ContactsService {
       contactName: contact?.name ?? null,
       contactWaId: contact?.waId ?? null,
       contactOptedIn: contact?.optedIn ?? false,
+      lastInboundAt: contact?.lastInboundAt ?? null,
+      windowOpen: Boolean(contact?.lastInboundAt
+        && Date.now() - new Date(contact.lastInboundAt).getTime() < 24 * 60 * 60 * 1000),
+      windowExpiresAt: contact?.lastInboundAt
+        ? new Date(new Date(contact.lastInboundAt).getTime() + 24 * 60 * 60 * 1000).toISOString() : null,
       lastMessagePreview: last ? last.body.slice(0, 140) : null,
       lastMessageDirection: last?.direction ?? null,
     };

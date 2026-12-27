@@ -75,6 +75,11 @@ export class TemplateSyncService {
       language: template.language, body: template.body,
     });
     template.status = mapTemplateStatus(result.status);
+    // Fresh submission => a future APPROVED webhook is legit, not a
+    // replay: clear this template's template-status replay keys.
+    for (const key of [...this.store.processedMetaMessageIds]) {
+      if (key.startsWith(`tplstatus:${template.id}:`)) this.store.processedMetaMessageIds.delete(key);
+    }
     if (result.id) template.metaTemplateId = result.id;
     template.updatedAt = this.store.now();
     this.store.auditLog(tenantId, 'system', 'template.submitted', `${template.name} -> ${template.status}`);

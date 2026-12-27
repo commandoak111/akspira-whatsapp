@@ -1,4 +1,4 @@
-# Akspira WhatsApp — TypeScript platform (Stage 4)
+# Akspira WhatsApp — TypeScript platform (v0.5.0, pilot hardening)
 
 Stack approved by Karuna 2026-12-26: **TypeScript everywhere — Node API + PostgreSQL + Redis/BullMQ + React.**
 This supersedes the Angular/.NET skeleton (`akspira-whatsapp-app-dotnet/`, reference only) and the
@@ -22,12 +22,22 @@ Migration to NestJS later is mechanical: each `*.service.ts` becomes an `@Inject
 already avoid framework imports, so no business logic changes. Do it when the team/hosting needs
 Nest conventions, not before first client.
 
+## Status 2026-12-28 — parallel developer team pass
+Four parallel teams (backend reliability, frontend UX, QA/security/load, release readiness)
+plus coordinator integration: tenant/wallet/webhook/queue hardening, dead-letter visibility,
+JWT exp/role + logger redaction fixes, client-ready UX empty/loading/error states and
+confirm modals, 39 new tests (**139/139 pass**, typecheck + web build + backup smoke pass),
+release docs in `docs/` (env checklist, smoke/rollback, Meta review, pilot onboarding,
+QA security/load report). Not deployed; external gates: free staging signups, Meta
+verification/display-name/templates, live Postgres/Redis/Meta smoke, payment provider,
+verified Meta rates. See docs/qa-security-load-2026-12-28.md.
+
 ## Run locally
 
 ```bash
 cd akspira-whatsapp-ts
 npm install        # devDeps only: typescript + @types/node (~8 s)
-npm test           # node:test suite (77 tests)
+npm test           # node:test suite (139 tests)
 npm run typecheck  # tsc --noEmit
 npm start          # API on http://localhost:4174, demo seeded
 ```
@@ -197,6 +207,22 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
   single-writer lock, real `/ready` DB/Redis checks, backup/restore smoke
   (`npm run backup:smoke`), S3 + HTTP/SES email adapters behind interfaces
   (mock-safe). Migration `db/migrations/007_slice3_billing.sql`.
+- **Pilot hardening** (migration `db/migrations/008_pilot_hardening.sql`):
+  teammate invites (`POST/GET /users/invites`, revoke, public
+  `POST /auth/invites/accept`; hashed single-use 7-day token shown once to
+  the creating admin + emailed when a provider is configured; plan quota
+  counts users + pending invites; Settings → Team UI + Accept-invite login
+  tab); inbox near-realtime polling (5s list+thread, pauses when tab
+  hidden, draft-safe) with 24h-window status; approved-template send from
+  inbox (`POST /conversations/:id/template`) for outside-window replies;
+  campaigns read-only for agents (create/preview/recipients/send admin-only,
+  API + UI); IST (Asia/Kolkata) report day buckets + admin CSV export
+  (`GET /reports/export.csv`); failed-message retry centre
+  (`GET /messages/failed`, `POST /messages/:id/retry` as a new message with
+  original kept, campaign recipient retry); quality/messaging-limit/
+  failed-message/template-rejected alerts wired into dashboard + billing
+  (same `alerts()` source), fed by `phone_number_quality_update` /
+  `account_update` webhooks. Original Akspira theme + in-app modals kept.
 
 ## Env vars (Stage 2 + 3 + 4 additions)
 
@@ -233,3 +259,18 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
 - Secrets only via env (`.env.example` has placeholders). Demo credentials are local-only.
 - Tenant scope always comes from the JWT, never from request body.
 - Webhook signature verified with HMAC + timing-safe compare before parsing events.
+
+## Release readiness (pilot pack, 2026-12-28 — docs only, NOT deployed)
+
+- Free staging exact steps (Cloudflare Pages + Render + Neon + Upstash):
+  `docs/free-staging-no-domain.md` (incl. upgrade triggers)
+- Every env var code reads (44 API/worker + 1 web + 3 compose = 48),
+  required/optional, secret vs public, failure modes: `docs/env-checklist.md`
+- Ordered smoke checklist + rollback per service:
+  `docs/smoke-test-and-rollback.md`
+- Meta app review/KYC checklist (AiSensy agency first, own platform later):
+  `docs/meta-app-review-checklist.md`
+- Pilot client onboarding runbook (₹2,500/₹4,999/₹7,999 + Meta actuals):
+  `docs/pilot-client-onboarding.md`
+- Paid/VPS path: `docs/stage5-staging-package.md`; backup:
+  `docs/backup-restore.md`; billing: `docs/billing-operations.md`

@@ -1,10 +1,23 @@
 import type { Store } from '../store/store.ts';
 import type { MessageCategory } from '../store/types.ts';
 
-export interface ReportRange { from?: string; to?: string; projectId?: string }
+export interface ReportRange { from?: string; to?: string; projectId?: string; timezone?: string }
 
 const CATEGORIES: MessageCategory[] = ['service', 'utility', 'marketing', 'authentication'];
-const dayOf = (iso: string) => iso.slice(0, 10); // UTC day bucket
+/** Day bucket in the report timezone (default Asia/Kolkata, not UTC). */
+export function dayInTimezone(iso: string, timezone = 'Asia/Kolkata'): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10); // invalid timezone: UTC fallback, never crash a report
+  }
+}
+const csvCell = (v: unknown) => {
+  const text = String(v ?? '');
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
 
 /**
  * Tenant-scoped reports: messages by category/day, wallet spend vs
@@ -36,7 +49,7 @@ export class ReportsService {
     for (const cat of CATEGORIES) byCategory[cat] = { sent: 0, failed: 0, expectedSpendPaise: 0 };
     const byDay: Record<string, { inbound: number; outbound: number }> = {};
     for (const m of messages) {
-      const day = dayOf(m.createdAt);
+      const day = dayInTimezone(m.createdAt, range.timezone || 'Asia/Kolkata');
       byDay[day] = byDay[day] || { inbound: 0, outbound: 0 };
       if (m.direction === 'in') byDay[day].inbound += 1; else byDay[day].outbound += 1;
       if (m.direction === 'out') {
@@ -73,7 +86,7 @@ export class ReportsService {
     const optOuts = contacts.filter((c) => !c.optedIn && c.optedOutAt && inRange(c.optedOutAt)).length;
 
     return {
-      range: { from: range.from || null, to: range.to || null, projectId: range.projectId || null },
+      range: { from: range.from || null, to: range.to || null, projectId: range.projectId || null, timezone: range.timezone || 'Asia/Kolkata' },
       messages: {
         inbound: inbound.length, outbound: outbound.length,
         failed: messages.filter((m) => m.direction === 'out' && m.status === 'failed').length,
@@ -97,5 +110,32 @@ export class ReportsService {
       },
       contacts: { total: contacts.length, optedIn: contacts.filter((c) => c.optedIn).length, optOutsInRange: optOuts },
     };
+  }
+
+  /** CSV export: summary + IST daily rows + category rows. No PII. */
+  exportCsv(tenantId: string, range: ReportRange = {}): string {
+    const r = this.summary(tenantId, range);
+    const lines: string[] = [];
+    lines.push(['section', 'key', 'value', 'detail'].map(csvCell).join(','));
+    lines.push(['meta', 'timezone', r.range.timezone, 'Day buckets use this timezone'].map(csvCell).join(','));
+    lines.push(['messages', 'inbound', r.messages.inbound, ''].map(csvCell).join(','));
+    lines.push(['messages', 'outbound', r.messages.outbound, ''].map(csvCell).join(','));
+    lines.push(['messages', 'failed', r.messages.failed, ''].map(csvCell).join(','));
+    for (const [cat, v] of Object.entries(r.messages.byCategory)) {
+      lines.push(['category', cat, v.sent, `failed=${v.failed} expectedSpendPaise=${v.expectedSpendPaise}`].map(csvCell).join(','));
+    }
+    for (const day of Object.keys(r.messages.byDay).sort()) {
+      const v = r.messages.byDay[day];
+      lines.push(['day', day, v.outbound, `inbound=${v.inbound}`].map(csvCell).join(','));
+    }
+    lines.push(['wallet', 'topUpsPaise', r.wallet.topUpsPaise, ''].map(csvCell).join(','));
+    lines.push(['wallet', 'actualSpendPaise', r.wallet.actualSpendPaise, ''].map(csvCell).join(','));
+    lines.push(['wallet', 'reconciliationDifferencePaise', r.reconciliation.differencePaise,
+      r.reconciliation.reconciled ? 'reconciled' : 'MISMATCH - investigate'].map(csvCell).join(','));
+    lines.push(['bookings', 'total', r.bookings.total,
+      `confirmed=${r.bookings.confirmed} cancelled=${r.bookings.cancelled} completed=${r.bookings.completed}`].map(csvCell).join(','));
+    lines.push(['contacts', 'total', r.contacts.total,
+      `optedIn=${r.contacts.optedIn} optOutsInRange=${r.contacts.optOutsInRange}`].map(csvCell).join(','));
+    return lines.join('\n') + '\n';
   }
 }

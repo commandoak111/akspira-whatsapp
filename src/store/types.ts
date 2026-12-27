@@ -14,6 +14,13 @@ export interface Tenant {
   suspendedReason?: string | null;
 }
 export interface User { id: string; tenantId: string; email: string; passwordHash: string; role: Role; createdAt: string }
+/** Pilot hardening: teammate invite. Only the token hash is stored. */
+export interface UserInvite {
+  id: string; tenantId: string; email: string; role: Exclude<Role, 'owner'>;
+  tokenHash: string; status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  invitedBy: string; expiresAt: string; acceptedAt: string | null;
+  acceptedUserId: string | null; revokedAt: string | null; createdAt: string; updatedAt: string;
+}
 export interface Project {
   id: string; tenantId: string; name: string; package: Plan;
   wabaId: string | null; phoneNumberId: string | null;
@@ -80,6 +87,9 @@ export interface Message {
   errorCode?: string | null; errorMessage?: string | null;
   /** Stage 3 media: Meta media id / public link / mime, for image/document/audio/video. */
   mediaId?: string | null; mediaUrl?: string | null; mediaMimeType?: string | null;
+  /** Pilot hardening: failed-message retry centre metadata. */
+  templateId?: string | null; templateParams?: string[];
+  retryOfId?: string | null; retryCount?: number; lastRetryAt?: string | null;
 }
 export type TemplatePurpose = 'confirmation' | 'reminder' | 'review' | 'offer' | 'custom';
 export interface Template {

@@ -1,14 +1,15 @@
 import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import type { Store } from '../store/store.ts';
-import type { Role, Tenant, User } from '../store/types.ts';
+import type { Role, Tenant, User, UserInvite } from '../store/types.ts';
 import { AppError, badRequest, conflict, forbidden, unauthorized } from '../core/errors.ts';
 import { hashPassword, verifyPassword } from '../core/password.ts';
 import { signJwt, type JwtPayload } from '../core/jwt.ts';
-import { passwordResetEmail, type EmailProvider } from './email.service.ts';
+import { inviteEmail, passwordResetEmail, type EmailProvider } from './email.service.ts';
 
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60; // 1h; refresh rotates
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
+export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_LOCK_MS = 15 * 60 * 1000;
 
@@ -22,6 +23,8 @@ export interface AuthOptions {
   emailProvider?: EmailProvider;
   publicBaseUrl?: string | null;
   trialDays?: number;
+  /** Throws when users + pending invites would exceed the plan quota. */
+  assertInviteQuota?: (tenantId: string) => void;
 }
 
 /**
@@ -40,6 +43,7 @@ export class AuthService {
   emailProvider?: EmailProvider;
   publicBaseUrl: string | null;
   trialDays: number;
+  assertInviteQuota?: (tenantId: string) => void;
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>();
   constructor(store: Store, jwtSecret: string, opts: AuthOptions = {}) {
     this.store = store; this.jwtSecret = jwtSecret;
@@ -48,13 +52,18 @@ export class AuthService {
     this.emailProvider = opts.emailProvider;
     this.publicBaseUrl = opts.publicBaseUrl ?? null;
     this.trialDays = opts.trialDays ?? 14;
+    this.assertInviteQuota = opts.assertInviteQuota;
   }
 
   register(input: { tenantName: string; email: string; password: string; plan?: string }) {
-    const email = (input.email || '').trim().toLowerCase();
-    if (!input.tenantName?.trim()) throw badRequest('tenantName is required');
+    if (typeof input?.tenantName !== 'string' || typeof input?.email !== 'string'
+      || typeof input?.password !== 'string') {
+      throw badRequest('tenantName, email and password must be strings');
+    }
+    const email = input.email.trim().toLowerCase();
+    if (!input.tenantName.trim()) throw badRequest('tenantName is required');
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
-    if (!input.password || input.password.length < 8) throw badRequest('Password must be at least 8 characters');
+    if (input.password.length < 8) throw badRequest('Password must be at least 8 characters');
     if ([...this.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
     // Slice 3: plan is server-controlled. Registration ALWAYS lands on the
     // Starter trial; a client-supplied plan is ignored (no self-upgrade).
@@ -77,7 +86,10 @@ export class AuthService {
   }
 
   login(emailRaw: string, password: string) {
-    const email = (emailRaw || '').trim().toLowerCase();
+    if (typeof emailRaw !== 'string' || typeof password !== 'string') {
+      throw unauthorized('Invalid email or password');
+    }
+    const email = emailRaw.trim().toLowerCase();
     const now = this.nowFn();
     const fail = this.loginFailures.get(email);
     if (fail && fail.lockedUntil > now) {
@@ -185,6 +197,93 @@ export class AuthService {
     return { ok: true };
   }
 
+
+  // ---- Teammate invites (pilot hardening) ----
+  // Invite token is opaque, stored hashed, 7-day expiry, single use.
+  // Plaintext token is returned ONCE to the authenticated admin who created
+  // the invite (copy-link flow, works before an email provider is approved)
+  // and emailed when a provider is configured; never stored/logged.
+  createInvite(tenantId: string, input: { email?: string; role?: string }, actor: string) {
+    const email = (input.email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
+    if (!['admin', 'agent'].includes(input.role || '')) throw badRequest('role must be admin or agent');
+    if ([...this.store.users.values()].some((u) => u.email === email)) {
+      throw conflict('Email already registered');
+    }
+    const pending = [...this.store.userInvites.values()]
+      .find((i) => i.tenantId === tenantId && i.email === email && i.status === 'pending'
+        && new Date(i.expiresAt).getTime() > this.nowFn());
+    if (pending) throw conflict('A pending invite already exists for this email; revoke it first to re-invite');
+    this.assertInviteQuota?.(tenantId);
+    const tenant = this.store.tenants.get(tenantId);
+    if (!tenant) throw badRequest('Tenant not found');
+    const token = opaqueToken();
+    const invite: UserInvite = {
+      id: this.store.id(), tenantId, email, role: input.role as 'admin' | 'agent',
+      tokenHash: hashToken(token), status: 'pending', invitedBy: actor,
+      expiresAt: new Date(this.nowFn() + INVITE_TTL_MS).toISOString(),
+      acceptedAt: null, acceptedUserId: null, revokedAt: null,
+      createdAt: this.store.now(), updatedAt: this.store.now(),
+    };
+    this.store.userInvites.set(invite.tokenHash, invite);
+    this.store.auditLog(tenantId, actor, 'user.invite_created', `${email}/${invite.role}`);
+    if (this.emailProvider) {
+      const base = (this.publicBaseUrl || 'http://localhost:4174').replace(/\/$/, '');
+      const url = `${base}/#invite?token=${encodeURIComponent(token)}`;
+      void this.emailProvider.send(inviteEmail(email, tenant.name, invite.role, url)).catch(() => {
+        this.store.auditLog(tenantId, 'system', 'user.invite_email_failed', email);
+      });
+    }
+    return {
+      invite: publicInvite(invite, this.nowFn()),
+      inviteToken: token,
+      note: 'Share this invite token/link with the teammate securely (shown once, expires in 7 days). Email is also sent when a provider is configured.',
+    };
+  }
+
+  listInvites(tenantId: string) {
+    return [...this.store.userInvites.values()]
+      .filter((i) => i.tenantId === tenantId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((i) => publicInvite(i, this.nowFn()));
+  }
+
+  revokeInvite(tenantId: string, inviteId: string, actor: string) {
+    const invite = [...this.store.userInvites.values()]
+      .find((i) => i.id === inviteId && i.tenantId === tenantId);
+    if (!invite) throw badRequest('Invite not found');
+    if (invite.status !== 'pending') throw badRequest(`Invite is ${invite.status}; cannot revoke`);
+    invite.status = 'revoked'; invite.revokedAt = this.store.now(); invite.updatedAt = this.store.now();
+    this.store.auditLog(tenantId, actor, 'user.invite_revoked', invite.email);
+    return publicInvite(invite, this.nowFn());
+  }
+
+  acceptInvite(input: { token?: string; email?: string; password?: string }) {
+    if (!input.password || input.password.length < 8) throw badRequest('Password must be at least 8 characters');
+    const invite = input.token ? this.store.userInvites.get(hashToken(input.token)) : undefined;
+    if (!invite || invite.status !== 'pending') throw unauthorized('Invalid, revoked or already-used invite token');
+    if (new Date(invite.expiresAt).getTime() <= this.nowFn()) {
+      invite.status = 'expired'; invite.updatedAt = this.store.now();
+      throw unauthorized('Invite expired; ask the workspace owner to re-invite');
+    }
+    if (input.email && input.email.trim().toLowerCase() !== invite.email) {
+      throw badRequest('Email does not match the invited email');
+    }
+    if ([...this.store.users.values()].some((u) => u.email === invite.email)) {
+      throw conflict('Email already registered');
+    }
+    const user: User = {
+      id: this.store.id(), tenantId: invite.tenantId, email: invite.email,
+      passwordHash: hashPassword(input.password), role: invite.role, createdAt: this.store.now(),
+    };
+    this.store.users.set(user.id, user);
+    invite.status = 'accepted'; invite.acceptedAt = this.store.now();
+    invite.acceptedUserId = user.id; invite.updatedAt = this.store.now();
+    this.store.auditLog(invite.tenantId, invite.email, 'user.invite_accepted', invite.role);
+    const tenant = this.store.tenants.get(invite.tenantId);
+    return { tenant, user: publicUser(user), ...this.issueTokens(user) };
+  }
+
   requireRole(auth: JwtPayload, roles: Role[]): void {
     if (!roles.includes(auth.role)) throw forbidden(`Requires role: ${roles.join(' or ')}`);
   }
@@ -192,4 +291,14 @@ export class AuthService {
 
 export function publicUser(u: User) {
   return { id: u.id, tenantId: u.tenantId, email: u.email, role: u.role, createdAt: u.createdAt };
+}
+
+export function publicInvite(i: UserInvite, now = Date.now()) {
+  const expired = i.status === 'pending' && new Date(i.expiresAt).getTime() <= now;
+  return {
+    id: i.id, tenantId: i.tenantId, email: i.email, role: i.role,
+    status: expired ? 'expired' : i.status, invitedBy: i.invitedBy,
+    expiresAt: i.expiresAt, acceptedAt: i.acceptedAt, revokedAt: i.revokedAt,
+    createdAt: i.createdAt,
+  };
 }

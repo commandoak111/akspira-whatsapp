@@ -125,3 +125,17 @@ export function passwordResetEmail(to: string, resetUrl: string): EmailMessage {
     ].join('\n'),
   };
 }
+
+export function inviteEmail(to: string, businessName: string, role: string, inviteUrl: string): EmailMessage {
+  return {
+    to,
+    subject: `You are invited to ${businessName} on Akspira WhatsApp`,
+    text: [
+      'Vanakkam,', '',
+      `You have been invited to join ${businessName} on Akspira WhatsApp as ${role}.`,
+      `Accept the invite (valid 7 days, single use): ${inviteUrl}`, '',
+      'If you did not expect this invite, ignore this email.',
+      '— Akspira',
+    ].join('\n'),
+  };
+}

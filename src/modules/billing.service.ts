@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Store } from '../store/store.ts';
 import type { BillingOrder, Plan, SubscriptionStatus, Tenant } from '../store/types.ts';
-import { AppError, badRequest, forbidden, notFound } from '../core/errors.ts';
+import { AppError, badRequest, conflict, forbidden, notFound } from '../core/errors.ts';
 import type { WalletService } from './wallet.service.ts';
 
 /**
@@ -237,13 +237,23 @@ export class BillingService {
         throw badRequest('amountPaise must be an integer between 100 (Rs.1) and 10000000 (Rs.1,00,000)');
       }
     }
+    // Double-submit with the same payment reference = same payment:
+    // return the existing order instead of minting a second invoice that
+    // could be approved again for a double credit/activation.
+    const reference = input.reference?.trim() || null;
+    if (reference) {
+      const existing = [...this.store.billingOrders.values()].find(
+        (o) => o.tenantId === tenantId && o.reference === reference
+          && ['pending', 'paid'].includes(o.status));
+      if (existing) return existing;
+    }
     const order: BillingOrder = {
       id: this.store.id(), tenantId, projectId,
       kind: input.kind as BillingOrder['kind'], plan,
       amountPaise, currency: 'INR', status: 'pending',
       method: input.method === 'provider' ? 'provider' : 'manual',
       invoiceNumber: this.invoiceNumber(),
-      reference: input.reference?.trim() || null,
+      reference,
       provider: input.provider?.trim() || null,
       providerOrderId: input.providerOrderId?.trim() || null,
       periodDays: 30, createdBy: actor,
@@ -272,7 +282,13 @@ export class BillingService {
     const order = this.getOrder(tenantId, orderId);
     if (order.status !== 'pending') throw badRequest(`Order is ${order.status}; reference cannot change`);
     if (!reference?.trim()) throw badRequest('reference (UPI/bank transaction id) is required');
-    order.reference = reference.trim().slice(0, 200);
+    const ref = reference.trim().slice(0, 200);
+    // One UPI/bank transaction funds exactly one order.
+    const clash = [...this.store.billingOrders.values()].find(
+      (o) => o.id !== order.id && o.tenantId === tenantId && o.reference === ref
+        && ['pending', 'paid'].includes(o.status));
+    if (clash) throw conflict('This payment reference is already attached to another order');
+    order.reference = ref;
     order.updatedAt = this.store.now();
     this.store.auditLog(tenantId, actor, 'billing.reference_submitted', order.invoiceNumber);
     return order;
@@ -346,10 +362,14 @@ export class BillingService {
     const prior = this.store.paymentWebhookEvents.get(key);
     if (prior) return { ok: true, duplicate: true, result: prior.result, orderId: prior.orderId };
 
+    // providerOrderId/invoice matches are scoped to this provider (or an
+    // order not yet bound to one): invoice numbers are sequential, so an
+    // unscoped match would let one provider settle another's order.
+    const providerOk = (o: BillingOrder) => !o.provider || o.provider === provider;
     const order = [...this.store.billingOrders.values()].find((o) =>
-      (body.orderId && o.id === String(body.orderId))
-      || (body.providerOrderId && o.providerOrderId === String(body.providerOrderId))
-      || (body.invoiceNumber && o.invoiceNumber === String(body.invoiceNumber)));
+      (body.orderId && o.id === String(body.orderId) && providerOk(o))
+      || (body.providerOrderId && o.providerOrderId === String(body.providerOrderId) && providerOk(o))
+      || (body.invoiceNumber && o.invoiceNumber === String(body.invoiceNumber) && providerOk(o)));
     const record = (result: string, orderId: string | null) => {
       this.store.paymentWebhookEvents.set(key, {
         id: this.store.id(), provider, eventId, orderId,
@@ -358,7 +378,11 @@ export class BillingService {
       });
       return { ok: true, duplicate: false, result, orderId };
     };
-    if (!order) return record('order_not_found', null);
+    if (!order) {
+      // Not dedupe-recorded: the order may be created a moment later and
+      // the provider's retry of this same event must still be applied.
+      return { ok: true, duplicate: false, result: 'order_not_found', orderId: null };
+    }
     if (body.amountPaise !== undefined && Number(body.amountPaise) !== order.amountPaise) {
       return record('amount_mismatch', order.id); // never credit a mismatched amount
     }
@@ -401,6 +425,36 @@ export class BillingService {
       } else if (balance <= this.lowBalanceThresholdPaise) {
         out.push({ type: 'wallet_low', severity: 'warning', projectId: p.id, balancePaise: balance,
           message: `Wallet for ${p.name} is low (Rs.${(balance / 100).toFixed(2)}). Top up to avoid blocked sends.` });
+      }
+    }
+    // Pilot hardening: number quality + delivery health alerts, wired into
+    // dashboard/billing/wallet alert lists (same alerts() source).
+    for (const p of this.store.projects.values()) {
+      if (p.tenantId !== tenantId) continue;
+      const quality = (p.quality || 'unknown').toLowerCase();
+      if (['red', 'low', 'flagged'].includes(quality)) {
+        out.push({ type: 'quality_low', severity: 'critical', projectId: p.id,
+          message: `WhatsApp quality for ${p.name} is ${quality}. Pause marketing campaigns and check opt-in/opt-out handling before Meta restricts the number.` });
+      } else if (['yellow', 'medium'].includes(quality)) {
+        out.push({ type: 'quality_medium', severity: 'warning', projectId: p.id,
+          message: `WhatsApp quality for ${p.name} is ${quality}. Reduce campaign volume and watch blocks/reports.` });
+      }
+      if (p.phoneNumberId && p.messagingLimit > 0 && p.messagingLimit <= 250) {
+        out.push({ type: 'messaging_limit_low', severity: 'warning', projectId: p.id,
+          message: `Messaging limit for ${p.name} is ${p.messagingLimit}/day. Complete Meta verification to raise it before large campaigns.` });
+      }
+      const failed = [...this.store.messages.values()]
+        .filter((m) => m.tenantId === tenantId && m.projectId === p.id
+          && m.direction === 'out' && m.status === 'failed').length;
+      if (failed > 0) {
+        out.push({ type: 'failed_messages', severity: failed >= 10 ? 'critical' : 'warning', projectId: p.id,
+          message: `${failed} failed message(s) for ${p.name}. Open Reports -> Failed messages to retry or fix the cause.` });
+      }
+      const rejected = [...this.store.templates.values()]
+        .filter((t) => t.tenantId === tenantId && t.projectId === p.id && t.status === 'rejected');
+      for (const t of rejected) {
+        out.push({ type: 'template_rejected', severity: 'warning', projectId: p.id,
+          message: `Template ${t.name} was rejected by Meta${t.rejectionReason ? `: ${t.rejectionReason}` : ''}. Edit and resubmit.` });
       }
     }
     if (!this.metaRatesVerified) {

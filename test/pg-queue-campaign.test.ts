@@ -57,8 +57,8 @@ test('migration runner: applies pending in order, skips applied', async () => {
     return [];
   });
   const done = await runMigrations(pool);
-  assert.deepEqual(done, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql']);
-  assert.deepEqual(applied, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql']);
+  assert.deepEqual(done, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql']);
+  assert.deepEqual(applied, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql']);
   assert.ok(calls.some((c) => c.text.includes('create table if not exists refresh_tokens')));
 });
 

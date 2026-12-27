@@ -4,6 +4,12 @@ Prepared 2026-12-27. Nothing deployed, no account created, no payment made,
 no real Meta call. This is the exact package Karuna approves/pays for, then
 deploy is a copy-paste run.
 
+Update 2026-12-28: Karuna approved final-product work but no domain
+investment now. Use `docs/free-staging-no-domain.md` first: Cloudflare Pages
+Free + Render Free Singapore API/in-process worker + Neon Free Postgres +
+Upstash Free Redis, with `pages.dev`/`onrender.com` HTTPS URLs. The VPS +
+owned-domain package below remains the paid/production migration path.
+
 ## Fastest path (recommended for staging)
 
 **One small Docker host (VPS) + `docker-compose.staging.yml`** — API, worker,
@@ -18,8 +24,9 @@ here; move to managed Postgres/Redis before the first paying client.
 | B. Managed split (production shape) | Web: Cloudflare Pages (free tier, same as Billing/Venue); API+worker: Azure Container Apps (India region) or Render; Postgres: Azure Database for PostgreSQL / Neon; Redis: Upstash / Azure Cache | Same Rs.500–1,500/month rough estimate range in runbook; more accounts, slower to set up |
 | Domain | `akspira.in` with `app.` + `api.` subdomains (Meta needs public HTTPS webhook; pages.dev is not enough) | Price not recorded in docs — confirm at registrar before paying |
 
-Recommendation: **A now for staging smoke test, B before charging clients.**
-Either way the domain is required.
+Recommendation: **free no-domain staging first** per
+`docs/free-staging-no-domain.md`; **A/B plus owned domain before charging
+clients** or promising production reliability.
 
 ## What Karuna must approve / pay (nothing else)
 1. Domain purchase (`akspira.in` or chosen name) — registrar account in her name.
