@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { api, downloadContactsCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView } from './api';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
@@ -22,6 +22,64 @@ function useHashRoute(): [Route, (r: Route) => void] {
   return [route, (r) => { window.location.hash = `/${r}`; }];
 }
 
+
+/** Original Akspira in-app modal — replaces native prompt/alert/confirm.
+ *  Desktop: centred card. Mobile: bottom sheet. Focus trapped, Escape closes,
+ *  focus restored to the opener, labelled for screen readers. */
+function Modal({ title, description, onClose, busy, children }: {
+  title: string; description?: string; onClose: () => void; busy?: boolean;
+  children: ReactNode;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleId = useRef(`modal-title-${Math.random().toString(36).slice(2, 8)}`).current;
+  const descId = `${titleId}-desc`;
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    const panel = panelRef.current;
+    const focusables = () => Array.from(panel?.querySelectorAll<HTMLElement>(
+      'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])') || []);
+    // Focus first field if present, else first button.
+    const first = panel?.querySelector<HTMLElement>('input:not([disabled]), textarea:not([disabled]), select:not([disabled])') || focusables()[0];
+    first?.focus();
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !busy) { e.preventDefault(); onClose(); }
+      if (e.key === 'Tab') {
+        const items = focusables();
+        if (!items.length) return;
+        const firstEl = items[0]; const lastEl = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus(); }
+        else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus(); }
+      }
+    }
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+      opener?.focus?.();
+    };
+  }, [onClose, busy]);
+  return (
+    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div ref={panelRef} className="modal-sheet" role="dialog" aria-modal="true"
+        aria-labelledby={titleId} aria-describedby={description ? descId : undefined}>
+        <div className="modal-head">
+          <h3 id={titleId}>{title}</h3>
+          <button type="button" className="modal-close" aria-label={`Close ${title}`}
+            disabled={busy} onClick={onClose}>×</button>
+        </div>
+        {description && <p id={descId} className="muted modal-desc">{description}</p>}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function FieldError({ id, message }: { id: string; message: string }) {
+  return message ? <p id={id} className="field-error" role="alert">{message}</p> : null;
+}
+
 export default function App() {
   const [route, go] = useHashRoute();
   const [token, setToken] = useState(getAccessToken());
@@ -29,6 +87,10 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProject] = useState<string | null>(getProjectId());
   const [unread, setUnread] = useState(0);
+  const [projectModal, setProjectModal] = useState(false);
+  const [projectName, setProjectName] = useState('');
+  const [projectError, setProjectError] = useState('');
+  const [projectBusy, setProjectBusy] = useState(false);
 
   async function loadShell() {
     try {
@@ -51,14 +113,21 @@ export default function App() {
   const project = projects.find((x) => x.id === projectId) || projects[0] || null;
   const isAdmin = me?.user.role === 'owner' || me?.user.role === 'admin';
 
+  function openCreateProject() {
+    setProjectName(''); setProjectError(''); setProjectModal(true);
+  }
   async function createProject() {
-    const name = window.prompt('New project / business name');
-    if (!name?.trim()) return;
+    const name = projectName.trim();
+    if (name.length < 2) { setProjectError('Enter a business name (at least 2 characters).'); return; }
+    setProjectBusy(true); setProjectError('');
     try {
-      const created = await api<Project>('/projects', { method: 'POST', body: { name: name.trim() } });
+      const created = await api<Project>('/projects', { method: 'POST', body: { name } });
       setProjects((xs) => [...xs, created]);
       setProject(created.id); setProjectId(created.id);
-    } catch (e) { window.alert(e instanceof Error ? e.message : 'Create project failed'); }
+      setProjectModal(false);
+    } catch (e) {
+      setProjectError(e instanceof Error ? e.message : 'Create project failed. Please try again.');
+    } finally { setProjectBusy(false); }
   }
 
   return (
@@ -66,23 +135,25 @@ export default function App() {
       <aside>
         <h1>Akspira<span>WhatsApp</span></h1>
         <div className="project-switcher">
-          <label>Project</label>
-          <select value={project?.id || ''} onChange={(e) => { setProject(e.target.value); setProjectId(e.target.value); }}>
+          <label htmlFor="project-select">Project</label>
+          <select id="project-select" value={project?.id || ''} onChange={(e) => { setProject(e.target.value); setProjectId(e.target.value); }}>
             {projects.length === 0 && <option value="">No project yet</option>}
             {projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>
-          {isAdmin && <button className="mini" onClick={createProject}>+ New project</button>}
+          {isAdmin && <button className="mini" onClick={openCreateProject}>+ New project</button>}
           {project && <p className="side-muted">{project.displayPhone || 'Number not connected'} · {project.metaConnected ? 'Meta connected' : 'Mock mode'}</p>}
         </div>
+        <nav aria-label="Main">
         {ROUTES.map((r) => (
-          <button key={r} className={route === r ? 'active' : ''} onClick={() => go(r)}>
+          <button key={r} type="button" aria-current={route === r ? 'page' : undefined} className={route === r ? 'active' : ''} onClick={() => go(r)}>
             {r[0].toUpperCase() + r.slice(1)}{r === 'inbox' && unread > 0 ? ` (${unread})` : ''}
           </button>
         ))}
+        </nav>
         <p className="side-muted">{me?.user.email} ({me?.user.role})</p>
         <button className="logout" onClick={async () => { await logout(); setToken(null); setMe(null); }}>Logout</button>
       </aside>
-      <section className="page" key={project?.id || 'none'}>
+      <main className="page" key={project?.id || 'none'}>
         {route === 'dashboard' && <DashboardPage />}
         {route === 'inbox' && <InboxPage projectId={project?.id || null} onUnread={setUnread} />}
         {route === 'contacts' && <ContactsPage projectId={project?.id || null} isAdmin={isAdmin} />}
@@ -95,7 +166,28 @@ export default function App() {
         {route === 'billing' && <BillingPage projectId={project?.id || null} isAdmin={isAdmin} />}
         {route === 'audit' && <AuditPage />}
         {route === 'settings' && <SettingsPage project={project} isAdmin={isAdmin} />}
-      </section>
+      </main>
+      {projectModal && (
+        <Modal title="New project" busy={projectBusy}
+          description="One project per business / WhatsApp number. You can configure services, prices and timings after creating it."
+          onClose={() => setProjectModal(false)}>
+          <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void createProject(); }}>
+            <label htmlFor="new-project-name">Business name</label>
+            <input id="new-project-name" autoComplete="organization" placeholder="e.g. Sri Dental Care, Anna Nagar"
+              value={projectName} disabled={projectBusy} aria-invalid={!!projectError}
+              aria-describedby={projectError ? 'new-project-error' : undefined}
+              onChange={(e) => { setProjectName(e.target.value); setProjectError(''); }} />
+            <FieldError id="new-project-error" message={projectError} />
+            <div className="modal-actions">
+              <button type="button" className="ghost" disabled={projectBusy}
+                onClick={() => setProjectModal(false)}>Cancel</button>
+              <button type="submit" disabled={projectBusy || projectName.trim().length < 2}>
+                {projectBusy ? 'Creating…' : 'Create project'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -152,14 +244,14 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
         ))}
       </div>
       <div className="auth-form">
-        {mode === 'register' && <input placeholder="Business name" value={form.tenantName} onChange={set('tenantName')} />}
-        {mode !== 'reset' && <input placeholder="Email" type="email" value={form.email} onChange={set('email')} />}
+        {mode === 'register' && <input aria-label="Business name" autoComplete="organization" placeholder="Business name" value={form.tenantName} onChange={set('tenantName')} />}
+        {mode !== 'reset' && <input aria-label="Email" autoComplete="email" placeholder="Email" type="email" value={form.email} onChange={set('email')} />}
         {(mode === 'login' || mode === 'register') &&
-          <input placeholder="Password (min 8 characters)" type="password" value={form.password}
+          <input aria-label="Password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder="Password (min 8 characters)" type="password" value={form.password}
             onChange={set('password')} onKeyDown={(e) => e.key === 'Enter' && submit()} />}
         {mode === 'reset' && <>
-          <input placeholder="Reset token from email" value={form.token} onChange={set('token')} />
-          <input placeholder="New password (min 8 characters)" type="password" value={form.newPassword} onChange={set('newPassword')} />
+          <input aria-label="Reset token" autoComplete="one-time-code" placeholder="Reset token from email" value={form.token} onChange={set('token')} />
+          <input aria-label="New password" autoComplete="new-password" placeholder="New password (min 8 characters)" type="password" value={form.newPassword} onChange={set('newPassword')} />
         </>}
         <button onClick={submit} disabled={busy}>
           {busy ? 'Please wait…' : mode === 'login' ? 'Login' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset token' : 'Reset password'}
@@ -171,8 +263,8 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
           </button>
         )}
       </div>
-      {notice && <p className="muted">{notice}</p>}
-      {error && <p className="error">{error}</p>}
+      {notice && <p className="muted" role="status">{notice}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
     </main>
   );
 }
@@ -187,19 +279,19 @@ function useData<T>(path: string, deps: unknown[] = []) {
 function DashboardPage() {
   const { data, error } = useData<Dashboard>('/dashboard');
   return (<>
-    <h2>Dashboard</h2>{error && <p className="error">{error}</p>}
+    <h2>Dashboard</h2>{error && <p className="error" role="alert">{error}</p>}
     <div className="cards">
       <Card label="Contacts" value={data?.contacts} />
       <Card label="Conversations" value={data?.conversations} />
       <Card label="Unread" value={data?.unreadConversations} />
       <Card label="Bookings" value={data?.bookings} />
-      <Card label="Wallet" value={data ? `Rs.${(data.walletBalancePaise / 100).toFixed(2)}` : undefined} />
+      <Card label="Wallet" value={data ? `₹${(data.walletBalancePaise / 100).toFixed(2)}` : undefined} />
       <Card label="Queued jobs" value={data?.queuedJobs} />
     </div>
     {(data?.billingAlerts || []).map((a, i) => (
       <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</p>
     ))}
-    <p className="muted">Packages: Starter Rs.2,500 reply only · Growth Rs.4,999 booking/reminder/review · Premium Rs.7,999 repeat sales. Meta message charges separate.</p>
+    <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges separate.</p>
   </>);
 }
 function Card({ label, value }: { label: string; value?: number | string }) {
@@ -401,12 +493,12 @@ function TemplatesPage({ projectId, isAdmin }: { projectId: string | null; isAdm
     {isAdmin && <div className="panel"><strong>New template</strong>
       <span className="muted"> Status is set by Meta approval — it starts pending, never self-approved.</span>
       <div className="composer">
-        <input placeholder="name_snake_case" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <input aria-label="name_snake_case" placeholder="name_snake_case" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
           <option value="utility">utility</option><option value="marketing">marketing</option>
           <option value="authentication">authentication</option>
         </select>
-        <input placeholder="Body, e.g. Vanakkam {{1}}, reminder…" value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} />
+        <input aria-label="Body, e.g. Vanakkam {{1}}, reminder" placeholder="Body, e.g. Vanakkam {{1}}, reminder…" value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} />
         <button onClick={create}>Create</button>
       </div></div>}
     <div className="actions"><button onClick={sync}>Sync from Meta</button>
@@ -461,28 +553,28 @@ function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdm
     {isAdmin && <div className="panel"><strong>New campaign</strong>
       <span className="muted"> Params separated by | — tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
       <div className="composer">
-        <input placeholder="Campaign name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <input aria-label="Campaign name" placeholder="Campaign name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
         <select value={form.templateId} onChange={(e) => setForm({ ...form, templateId: e.target.value })}>
           {projectTemplates.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.status})</option>)}
         </select>
-        <input placeholder="Audience tag (blank = all opted-in)" value={form.audienceTag} onChange={(e) => setForm({ ...form, audienceTag: e.target.value })} />
-        <input placeholder="Params e.g. {{name}}|{{business}}|20% off today" value={form.params} onChange={(e) => setForm({ ...form, params: e.target.value })} />
+        <input aria-label="Audience tag (blank = all opted-in)" placeholder="Audience tag (blank = all opted-in)" value={form.audienceTag} onChange={(e) => setForm({ ...form, audienceTag: e.target.value })} />
+        <input aria-label="Params e.g. {{name}}|{{business}}|20% off today" placeholder="Params e.g. {{name}}|{{business}}|20% off today" value={form.params} onChange={(e) => setForm({ ...form, params: e.target.value })} />
         <button onClick={create}>Create draft</button>
       </div>
       <div className="composer">
-        <input placeholder="Your own WhatsApp number for test-send (91…)" value={testWaId} onChange={(e) => setTestWaId(e.target.value)} />
+        <input aria-label="Your own WhatsApp number for test-send (91)" placeholder="Your own WhatsApp number for test-send (91…)" value={testWaId} onChange={(e) => setTestWaId(e.target.value)} />
       </div></div>}
     {preview && <div className="panel"><strong>Preview — {preview.template.name} ({preview.template.status})</strong>
       <p className="muted">{preview.recipientCount} recipients · {preview.excludedOptedOut} opted-out excluded ·
-        Rs.{(preview.unitCostPaise / 100).toFixed(2)}/message · total Rs.{(preview.totalCostPaise / 100).toFixed(2)} ·
-        wallet Rs.{(preview.walletBalancePaise / 100).toFixed(2)}
-        {preview.walletSufficient ? ' (sufficient)' : ` (short by Rs.${(preview.shortfallPaise / 100).toFixed(2)})`}
+        ₹{(preview.unitCostPaise / 100).toFixed(2)}/message · total ₹{(preview.totalCostPaise / 100).toFixed(2)} ·
+        wallet ₹{(preview.walletBalancePaise / 100).toFixed(2)}
+        {preview.walletSufficient ? ' (sufficient)' : ` (short by ₹${(preview.shortfallPaise / 100).toFixed(2)})`}
         {preview.templateApproved ? '' : ' · template not approved yet'}
         {preview.canSend ? ' · ready to send' : ' · cannot send yet'}</p>
       {preview.sample.map((x) => <div className="row" key={x.contactId}><span>{x.name || `+${x.waId}`}</span><span>{x.renderedBody}</span></div>)}
       {preview.sample.length === 0 && <p className="muted">No opted-in recipients in this audience.</p>}
     </div>}
-    {rows.map((c) => <div className="row" key={c.id}><span>{c.name}</span><span>{c.status}</span><span>{c.recipientCount} recipients</span><span>Rs.{(c.costPaise / 100).toFixed(2)}</span>
+    {rows.map((c) => <div className="row" key={c.id}><span>{c.name}</span><span>{c.status}</span><span>{c.recipientCount} recipients</span><span>₹{(c.costPaise / 100).toFixed(2)}</span>
       <span className="actions">
         <button className="ghost" onClick={() => showPreview(c.id)}>Preview</button>
         {isAdmin && <button className="ghost" onClick={() => testSend(c.id)}>Test to my number</button>}
@@ -519,9 +611,9 @@ function ProductsPage({ projectId }: { projectId: string | null }) {
   return (<><h2>Products / Catalogue</h2>
     <div className="panel"><strong>Add product</strong>
       <div className="composer">
-        <input placeholder="SKU (retailer id)" value={form.retailerId} onChange={(e) => setForm({ ...form, retailerId: e.target.value })} />
-        <input placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        <input placeholder="Price Rs." value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
+        <input aria-label="SKU (retailer id)" placeholder="SKU (retailer id)" value={form.retailerId} onChange={(e) => setForm({ ...form, retailerId: e.target.value })} />
+        <input aria-label="Name" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <input aria-label="Price ₹" placeholder="Price ₹" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
         <button onClick={create}>Add</button>
       </div>
       <div className="actions">
@@ -532,23 +624,23 @@ function ProductsPage({ projectId }: { projectId: string | null }) {
         {report.lastSyncedAt ? ` · last ${report.lastSyncedAt}` : ''}</p>}
       {msg && <p className="muted">{msg}</p>}</div>
     {(data || []).map((p) => <div className="row" key={p.id}><span>{p.name}</span><span>{p.retailerId}</span>
-      <span>Rs.{(p.pricePaise / 100).toFixed(2)}</span><span>{p.availability}</span><span>{p.active ? 'active' : 'inactive'}</span><span>{report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || ''}</span></div>)}
+      <span>₹{(p.pricePaise / 100).toFixed(2)}</span><span>{p.availability}</span><span>{p.active ? 'active' : 'inactive'}</span><span>{report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || ''}</span></div>)}
   </>);
 }
 
 function ReportsPage() {
   const { data, error } = useData<ReportSummary>('/reports/summary');
-  return (<><h2>Reports</h2>{error && <p className="error">{error}</p>}
+  return (<><h2>Reports</h2>{error && <p className="error" role="alert">{error}</p>}
     <div className="cards">
       <Card label="Messages" value={data?.messages.total} />
       <Card label="Bookings" value={data?.bookings.total} />
       <Card label="Contacts" value={data?.contacts.total} />
       <Card label="Opt-outs" value={data?.contacts.optOutsInRange} />
-      <Card label="Wallet top-ups" value={data ? `Rs.${(data.wallet.topUpsPaise / 100).toFixed(2)}` : undefined} />
-      <Card label="Meta spend (debited)" value={data ? `Rs.${(data.wallet.debitedPaise / 100).toFixed(2)}` : undefined} />
-      <Card label="Reconciliation diff" value={data ? `Rs.${(data.wallet.differencePaise / 100).toFixed(2)}` : undefined} />
+      <Card label="Wallet top-ups" value={data ? `₹${(data.wallet.topUpsPaise / 100).toFixed(2)}` : undefined} />
+      <Card label="Meta spend (debited)" value={data ? `₹${(data.wallet.debitedPaise / 100).toFixed(2)}` : undefined} />
+      <Card label="Reconciliation diff" value={data ? `₹${(data.wallet.differencePaise / 100).toFixed(2)}` : undefined} />
     </div>
-    <p className="muted">Reconciliation difference must be Rs.0.00 — wallet debits vs expected Meta-category spend.</p>
+    <p className="muted">Reconciliation difference must be ₹0.00 — wallet debits vs expected Meta-category spend.</p>
   </>);
 }
 
@@ -557,21 +649,39 @@ function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [topupRs, setTopupRs] = useState('500');
+  const [pendingOrder, setPendingOrder] = useState<{ id: string; invoiceNumber: string; label: string } | null>(null);
+  const [reference, setReference] = useState('');
+  const [referenceError, setReferenceError] = useState('');
+  const [referenceBusy, setReferenceBusy] = useState(false);
   const load = () => { api<BillingView>('/billing').then(setData).catch((e) => setError(e.message)); };
   useEffect(load, []);
   async function order(body: Record<string, unknown>, label: string) {
     try {
-      const o = await api<{ invoiceNumber: string }>('/billing/orders', { method: 'POST', body });
-      const reference = window.prompt(`${label} invoice ${o.invoiceNumber} created. Pay by UPI/bank, then enter the transaction reference:`);
-      if (reference?.trim()) {
-        await api(`/billing/orders/${(o as unknown as { id: string }).id}/reference`,
-          { method: 'POST', body: { reference: reference.trim() } });
-        setMsg(`Reference submitted for ${o.invoiceNumber}. Activation after Akspira verifies receipt.`);
-      } else setMsg(`Invoice ${o.invoiceNumber} pending — submit the payment reference to activate.`);
+      const o = await api<{ id: string; invoiceNumber: string }>('/billing/orders', { method: 'POST', body });
+      setReference(''); setReferenceError('');
+      setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber, label });
       load();
     } catch (e) { setError(e instanceof Error ? e.message : 'Order failed'); }
   }
-  return (<><h2>Billing</h2>{error && <p className="error">{error}</p>}{msg && <p className="muted">{msg}</p>}
+  async function submitReference() {
+    if (!pendingOrder) return;
+    const ref = reference.trim();
+    if (ref.length < 4) { setReferenceError('Enter the UPI/bank transaction reference (at least 4 characters).'); return; }
+    setReferenceBusy(true); setReferenceError('');
+    try {
+      await api(`/billing/orders/${pendingOrder.id}/reference`,
+        { method: 'POST', body: { reference: ref } });
+      setMsg(`Reference submitted for ${pendingOrder.invoiceNumber}. Activation after Akspira verifies receipt.`);
+      setPendingOrder(null); load();
+    } catch (e) {
+      setReferenceError(e instanceof Error ? e.message : 'Could not submit reference. Please try again.');
+    } finally { setReferenceBusy(false); }
+  }
+  function skipReference() {
+    if (pendingOrder) setMsg(`Invoice ${pendingOrder.invoiceNumber} pending — submit the payment reference to activate.`);
+    setPendingOrder(null);
+  }
+  return (<><h2>Billing</h2>{error && <p className="error" role="alert">{error}</p>}{msg && <p className="muted">{msg}</p>}
     {(data?.alerts || []).map((a, i) => (
       <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.message}</p>
     ))}
@@ -588,12 +698,12 @@ function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
     {isAdmin && <div className="actions">
       {(data?.catalog || []).map((c) => (
         <button key={c.plan} onClick={() => order({ kind: 'subscription', plan: c.plan }, c.label)}>
-          {c.label} — Rs.{(c.pricePaise / 100).toLocaleString('en-IN')}/month
+          {c.label} — ₹{(c.pricePaise / 100).toLocaleString('en-IN')}/month
         </button>
       ))}
     </div>}
     {isAdmin && projectId && <div className="actions">
-      <input placeholder="Top-up Rs." value={topupRs} onChange={(e) => setTopupRs(e.target.value)} />
+      <input aria-label="Top-up ₹" placeholder="Top-up ₹" value={topupRs} onChange={(e) => setTopupRs(e.target.value)} />
       <button onClick={() => order(
         { kind: 'wallet_topup', projectId, amountPaise: Math.round(Number(topupRs) * 100) }, 'Wallet top-up')}>
         Create wallet top-up invoice
@@ -602,9 +712,30 @@ function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
     <h3>Invoices / orders</h3>
     {(data?.orders || []).map((o) => (
       <div className="row" key={o.id}><span>{o.invoiceNumber}</span><span>{o.kind}{o.plan ? ` ${o.plan}` : ''}</span>
-        <span>Rs.{(o.amountPaise / 100).toFixed(2)}</span><span>{o.status}</span><span>{o.reference || 'no reference'}</span></div>
+        <span>₹{(o.amountPaise / 100).toFixed(2)}</span><span>{o.status}</span><span>{o.reference || 'no reference'}</span></div>
     ))}
     {data && data.orders.length === 0 && <p className="muted">No billing orders yet.</p>}
+    {pendingOrder && (
+      <Modal title="Submit payment reference" busy={referenceBusy}
+        description={`${pendingOrder.label} invoice ${pendingOrder.invoiceNumber} created. Pay by UPI/bank, then enter the transaction reference. Activation happens after Akspira verifies receipt.`}
+        onClose={skipReference}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReference(); }}>
+          <label htmlFor="payment-reference">UPI / bank transaction reference</label>
+          <input id="payment-reference" autoComplete="off" inputMode="text"
+            placeholder="e.g. UPI ref 412345678901" value={reference} disabled={referenceBusy}
+            aria-invalid={!!referenceError}
+            aria-describedby={referenceError ? 'payment-reference-error' : undefined}
+            onChange={(e) => { setReference(e.target.value); setReferenceError(''); }} />
+          <FieldError id="payment-reference-error" message={referenceError} />
+          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={referenceBusy} onClick={skipReference}>Submit later</button>
+            <button type="submit" disabled={referenceBusy || reference.trim().length < 4}>
+              {referenceBusy ? 'Submitting…' : 'Submit reference'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+    )}
   </>);
 }
 
@@ -625,8 +756,8 @@ function AuditPage() {
   useEffect(() => { load(); }, []); // eslint-disable-line
   return (<><h2>Audit log</h2>
     <div className="composer">
-      <input placeholder="Filter actor (email/system)" value={actor} onChange={(e) => setActor(e.target.value)} />
-      <input placeholder="Filter action (e.g. campaign)" value={action} onChange={(e) => setAction(e.target.value)} />
+      <input aria-label="Filter actor (email/system)" placeholder="Filter actor (email/system)" value={actor} onChange={(e) => setActor(e.target.value)} />
+      <input aria-label="Filter action (e.g. campaign)" placeholder="Filter action (e.g. campaign)" value={action} onChange={(e) => setAction(e.target.value)} />
       <button onClick={load}>Filter</button>
     </div>{msg && <p className="muted">{msg}</p>}
     {entries.map((e) => <div className="row" key={e.id}><span>{e.createdAt}</span><span>{e.actor}</span>
@@ -638,6 +769,10 @@ function BookingsPage({ projectId }: { projectId: string | null }) {
   const [rows, setRows] = useState<Booking[]>([]);
   const [filter, setFilter] = useState<'confirmed' | 'cancelled' | 'completed' | 'all'>('confirmed');
   const [msg, setMsg] = useState('');
+  const [rescheduling, setRescheduling] = useState<Booking | null>(null);
+  const [newWhen, setNewWhen] = useState('');
+  const [rescheduleError, setRescheduleError] = useState('');
+  const [rescheduleBusy, setRescheduleBusy] = useState(false);
   async function load() {
     const q = new URLSearchParams();
     if (projectId) q.set('projectId', projectId);
@@ -645,17 +780,32 @@ function BookingsPage({ projectId }: { projectId: string | null }) {
     setRows(await api<Booking[]>(`/bookings?${q.toString()}`));
   }
   useEffect(() => { load().catch((e) => setMsg(e.message)); }, [projectId, filter]); // eslint-disable-line
-  async function act(id: string, action: 'cancel' | 'complete' | 'reschedule') {
+  async function act(id: string, action: 'cancel' | 'complete') {
     try {
-      if (action === 'reschedule') {
-        const when = window.prompt('New date/time (e.g. 2026-12-30 11:00)');
-        if (!when) return;
-        await api(`/bookings/${id}/reschedule`, { method: 'POST', body: { appointmentAt: when } });
-      } else {
-        await api(`/bookings/${id}/${action}`, { method: 'POST', body: {} });
-      }
+      await api(`/bookings/${id}/${action}`, { method: 'POST', body: {} });
       setMsg(`${action} done.`); await load();
     } catch (e) { setMsg(e instanceof Error ? e.message : `${action} failed`); }
+  }
+  function openReschedule(b: Booking) {
+    setRescheduling(b); setRescheduleError('');
+    const d = new Date(b.appointmentAt);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    setNewWhen(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`);
+  }
+  async function submitReschedule() {
+    if (!rescheduling) return;
+    const when = new Date(newWhen);
+    if (!newWhen || Number.isNaN(when.getTime())) { setRescheduleError('Choose a valid date and time.'); return; }
+    if (when.getTime() <= Date.now()) { setRescheduleError('Choose a future date and time.'); return; }
+    setRescheduleBusy(true); setRescheduleError('');
+    try {
+      await api(`/bookings/${rescheduling.id}/reschedule`,
+        { method: 'POST', body: { appointmentAt: when.toISOString() } });
+      setMsg('Booking rescheduled. Reminder will follow the new time.');
+      setRescheduling(null); await load();
+    } catch (e) {
+      setRescheduleError(e instanceof Error ? e.message : 'Reschedule failed. Pick another slot inside opening hours.');
+    } finally { setRescheduleBusy(false); }
   }
   return (<><h2>Bookings</h2>
     <div className="actions">
@@ -669,12 +819,33 @@ function BookingsPage({ projectId }: { projectId: string | null }) {
       <span>{new Date(b.appointmentAt).toLocaleString()}</span>
       <span>{b.customerName}</span><span>{b.serviceName || b.treatment}</span><span>{b.status}</span>
       {b.status === 'confirmed' && <span className="actions">
-        <button className="ghost" onClick={() => act(b.id, 'reschedule')}>Reschedule</button>
+        <button className="ghost" onClick={() => openReschedule(b)}>Reschedule</button>
         <button className="ghost" onClick={() => act(b.id, 'complete')}>Complete</button>
         <button className="ghost" onClick={() => act(b.id, 'cancel')}>Cancel</button>
       </span>}
     </div>)}
     {rows.length === 0 && <p className="muted">No {filter} bookings for this project. Double-booking and outside-hours times are rejected automatically.</p>}
+    {rescheduling && (
+      <Modal title="Reschedule booking" busy={rescheduleBusy}
+        description={`${rescheduling.customerName} · ${rescheduling.serviceName || rescheduling.treatment} · currently ${new Date(rescheduling.appointmentAt).toLocaleString()}. Pick a new slot inside opening hours — double-booked times are rejected.`}
+        onClose={() => setRescheduling(null)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReschedule(); }}>
+          <label htmlFor="reschedule-when">New date and time</label>
+          <input id="reschedule-when" type="datetime-local" value={newWhen} disabled={rescheduleBusy}
+            aria-invalid={!!rescheduleError}
+            aria-describedby={rescheduleError ? 'reschedule-error' : undefined}
+            onChange={(e) => { setNewWhen(e.target.value); setRescheduleError(''); }} />
+          <FieldError id="reschedule-error" message={rescheduleError} />
+          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={rescheduleBusy}
+              onClick={() => setRescheduling(null)}>Cancel</button>
+            <button type="submit" disabled={rescheduleBusy || !newWhen}>
+              {rescheduleBusy ? 'Rescheduling…' : 'Reschedule'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+    )}
   </>);
 }
 
@@ -719,26 +890,26 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
     <span className="muted"> Package: {form.package}
       {form.planAllowsBooking ? ' (booking/reminders included)' : ' (reply only — booking/reminders need Growth)'}</span>
     <div className="composer">
-      <input placeholder="Business name" value={form.businessName} disabled={!isAdmin}
+      <input aria-label="Business name" autoComplete="organization" placeholder="Business name" value={form.businessName} disabled={!isAdmin}
         onChange={(e) => set({ businessName: e.target.value })} />
       <select value={form.language} disabled={!isAdmin} onChange={(e) => set({ language: e.target.value as ProjectSettings['language'] })}>
         <option value="tanglish">Tanglish</option><option value="en">English</option><option value="ta">Tamil</option>
       </select>
-      <input placeholder="Timezone" value={form.timezone} disabled={!isAdmin}
+      <input aria-label="Timezone" placeholder="Timezone" value={form.timezone} disabled={!isAdmin}
         onChange={(e) => set({ timezone: e.target.value })} />
-      <input placeholder="Human-help keyword" value={form.humanHelpKeyword} disabled={!isAdmin}
+      <input aria-label="Human-help keyword" placeholder="Human-help keyword" value={form.humanHelpKeyword} disabled={!isAdmin}
         onChange={(e) => set({ humanHelpKeyword: e.target.value })} />
     </div>
-    <textarea placeholder="Greeting (blank = auto welcome with business name)" rows={2}
+    <textarea aria-label="Greeting (blank = auto welcome with business name)" placeholder="Greeting (blank = auto welcome with business name)" rows={2}
       value={form.greeting} disabled={!isAdmin} onChange={(e) => set({ greeting: e.target.value })} />
-    <textarea placeholder={'Services, one per line: Name | Price Rs.\nHaircut | 300\nBeard Trim | 150'} rows={5}
+    <textarea placeholder={'Services, one per line: Name | Price ₹\nHaircut | 300\nBeard Trim | 150'} rows={5}
       value={servicesText} disabled={!isAdmin} onChange={(e) => setServicesText(e.target.value)} />
     <div className="composer">
-      <input placeholder="Location / address" value={form.location} disabled={!isAdmin}
+      <input aria-label="Location / address" placeholder="Location / address" value={form.location} disabled={!isAdmin}
         onChange={(e) => set({ location: e.target.value })} />
-      <input placeholder="Timings text (blank = auto from hours)" value={form.timingsText} disabled={!isAdmin}
+      <input aria-label="Timings text (blank = auto from hours)" placeholder="Timings text (blank = auto from hours)" value={form.timingsText} disabled={!isAdmin}
         onChange={(e) => set({ timingsText: e.target.value })} />
-      <input placeholder="Google review link (https://…)" value={form.reviewLink || ''} disabled={!isAdmin}
+      <input aria-label="Google review link (https://)" placeholder="Google review link (https://…)" value={form.reviewLink || ''} disabled={!isAdmin}
         onChange={(e) => set({ reviewLink: e.target.value || null })} />
     </div>
     <div>
@@ -862,7 +1033,7 @@ function SettingsPage({ project, isAdmin }: { project: Project | null; isAdmin: 
       <p className="muted">Opens Meta embedded signup. You keep ownership of your number and data.
         Set a 6-digit PIN for number registration (never stored by Akspira).</p>
       <div className="composer">
-        <input placeholder="6-digit PIN" inputMode="numeric" maxLength={6} value={pin}
+        <input aria-label="6-digit PIN" placeholder="6-digit PIN" inputMode="numeric" maxLength={6} value={pin}
           onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} />
         <button onClick={connect} disabled={busy || !signup?.configured}>
           {busy ? `Connecting… (${state.phase})` : 'Connect WhatsApp'}
