@@ -1,1 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c44a2f"/><stop offset="1" stop-color="#7c2a1c"/></linearGradient></defs><rect width="64" height="64" rx="14" fill="url(#g)"/><text x="32" y="42" font-family="Georgia,'Times New Roman',serif" font-size="36" font-weight="bold" fill="#ffffff" text-anchor="middle">A</text><rect x="19" y="50" width="26" height="3.5" rx="1.75" fill="#e9a13b"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="22" fill="url(#g)"/>
+  <g fill="#FFFFFF">
+    <path d="M 22.2 51.0 L 34.5 44.7 V 50.8 L 27.6 54.3 V 79.4 H 22.2 Z" />
+    <path d="M 40.0 42.0 L 53.0 35.4 V 52.8 L 49.0 55.2 L 60.5 72.8 V 79.4 H 56.0 L 44.5 62.6 L 40.0 65.2 Z M 40.0 47.8 V 55.6 L 47.6 51.4 V 43.8 Z" fill-rule="evenodd" />
+    <path d="M 34.5 32.2 L 58.2 20.0 L 65.4 24.5 V 38.9 L 78.8 46.6 V 79.4 H 73.2 V 64.4 L 65.4 59.8 V 79.4 H 59.8 V 26.3 L 57.6 25.0 L 40.0 34.8 V 79.4 H 34.5 Z M 65.4 44.6 V 53.8 L 73.2 58.4 V 49.2 Z" fill-rule="evenodd" />
+  </g>
+</svg>
