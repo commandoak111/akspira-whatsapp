@@ -14,6 +14,12 @@ function useHashRoute(): [Route, (r: Route) => void] {
     return ROUTES.includes(h) ? h : 'dashboard';
   };
   const [route, setRoute] = useState<Route>(read);
+  // Mobile bottom nav is horizontally scrollable: keep the active item visible.
+  useEffect(() => {
+    if (window.innerWidth > 720) return;
+    document.querySelector('aside nav button.active')
+      ?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }, [route]);
   useEffect(() => {
     const on = () => setRoute(read());
     window.addEventListener('hashchange', on);
