@@ -15,8 +15,14 @@ export function verifySignature(rawBody: string, signatureHeader: string | undef
 interface MetaWebhookPayload {
   entry?: Array<{ changes?: Array<{ value?: {
     metadata?: { phone_number_id?: string };
-    messages?: Array<{ from: string; id: string; type: string; text?: { body?: string }; button?: { text?: string }; interactive?: { button_reply?: { title?: string } } }>;
-    statuses?: Array<{ id: string; status: string; recipient_id?: string; errors?: Array<{ code?: number; title?: string; message?: string }> }> ;
+    messages?: Array<{ from: string; id: string; type: string; text?: { body?: string }; button?: { text?: string };
+      interactive?: { button_reply?: { title?: string }; list_reply?: { title?: string } };
+      timestamp?: string;
+      image?: { id?: string; mime_type?: string; caption?: string };
+      document?: { id?: string; mime_type?: string; caption?: string; filename?: string };
+      audio?: { id?: string; mime_type?: string };
+      video?: { id?: string; mime_type?: string; caption?: string } }>;
+    statuses?: Array<{ id: string; status: string; timestamp?: string; recipient_id?: string; errors?: Array<{ code?: number; title?: string; message?: string }> }> ;
   } }> }>;
 }
 
@@ -26,9 +32,23 @@ export class WebhookService {
   flow: FlowEngine;
   verifyToken: string;
   appSecret: string;
-  constructor(store: Store, contacts: ContactsService, flow: FlowEngine, verifyToken: string, appSecret: string) {
+  maxEventAgeSeconds: number;
+  nowFn: () => number;
+  constructor(store: Store, contacts: ContactsService, flow: FlowEngine, verifyToken: string, appSecret: string,
+    opts: { maxEventAgeSeconds?: number; nowFn?: () => number } = {}) {
     this.store = store; this.contacts = contacts; this.flow = flow;
     this.verifyToken = verifyToken; this.appSecret = appSecret;
+    // Stage 4 replay window: stale events (old timestamp) are ignored even
+    // with a valid signature. 0 disables. Dedupe by message id still applies.
+    this.maxEventAgeSeconds = opts.maxEventAgeSeconds ?? 0;
+    this.nowFn = opts.nowFn || (() => Date.now());
+  }
+
+  private isStale(timestamp: string | undefined): boolean {
+    if (!this.maxEventAgeSeconds || !timestamp) return false;
+    const ts = Number(timestamp) * 1000; // Meta sends epoch seconds as string
+    if (!Number.isFinite(ts) || ts <= 0) return false;
+    return this.nowFn() - ts > this.maxEventAgeSeconds * 1000;
   }
 
   handleVerify(params: URLSearchParams): string {
@@ -53,6 +73,10 @@ export class WebhookService {
           // Demo fallback: single seeded project. Stage 2: require exact phone_number_id match.
           || (this.store.projects.size === 1 ? [...this.store.projects.values()][0] : undefined);
         for (const status of value.statuses || []) {
+          if (this.isStale(status.timestamp)) {
+            results.push({ type: 'status', id: status.id, stale: true });
+            continue;
+          }
           const msg = [...this.store.messages.values()].find((m) => m.metaMessageId === status.id);
           if (msg) {
             applyMessageStatus(msg, status.status, status.errors);
@@ -67,13 +91,20 @@ export class WebhookService {
           results.push({ type: 'status', id: status.id, status: status.status, matched: Boolean(msg) });
         }
         for (const m of value.messages || []) {
+          if (this.isStale(m.timestamp)) {
+            results.push({ type: 'message', id: m.id, stale: true });
+            continue;
+          }
           if (this.store.processedMetaMessageIds.has(m.id)) {
             results.push({ type: 'message', id: m.id, duplicate: true });
             continue; // Meta retries must not double-reply
           }
           this.store.processedMetaMessageIds.add(m.id);
           if (!project) { results.push({ type: 'message', id: m.id, error: 'unknown phone_number_id' }); continue; }
-          const body = m.text?.body || m.button?.text || m.interactive?.button_reply?.title || '';
+          const media = m.image || m.document || m.audio || m.video;
+          const body = m.text?.body || m.button?.text
+            || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title
+            || (media as { caption?: string } | undefined)?.caption || '';
           let contact = this.contacts.findByWaId(project.id, m.from);
           if (!contact) {
             contact = this.contacts.createContact(project.tenantId, { projectId: project.id, waId: m.from });
@@ -84,6 +115,7 @@ export class WebhookService {
             tenantId: project.tenantId, projectId: project.id, conversationId: conv.id,
             contactId: contact.id, direction: 'in', type: m.type || 'text', body,
             category: 'service', status: 'received', metaMessageId: m.id,
+            mediaId: media?.id || null, mediaMimeType: media?.mime_type || null,
           });
           const flowResult = await this.flow.handleInbound(contact, body);
           results.push({ type: 'message', id: m.id, replies: flowResult.replies.map((r) => r.body), bookingId: flowResult.booking?.id || null });

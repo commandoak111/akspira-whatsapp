@@ -2,15 +2,15 @@ import { randomUUID } from 'node:crypto';
 import type {
   AuditEntry, Booking, Campaign, Contact, Conversation, Flow, Message,
   CampaignRecipient, PasswordResetRecord, Project, RefreshTokenRecord,
-  Template, Tenant, User, WalletLedgerEntry,
+  Product, Template, Tenant, User, WalletLedgerEntry, IdempotencyRecord, MediaAsset,
 } from './types.ts';
 
 /**
- * Repository boundary. Stage 1 ships the in-memory adapter (local run + tests).
- * Stage 2 adds src/store/pg-store.ts (parameterised, tenant-scoped) + migration runner;
- * services still run on this in-memory surface until the async repository swap (Stage 3),
- * using a driver such as `pg`; services must not depend on this class directly
- * beyond the collections below, so the swap stays mechanical.
+ * Repository boundary. In-memory adapter is the default (local run + tests).
+ * Stage 3: when DATABASE_URL is set, src/store/pg-sync.ts loads all collections
+ * from PostgreSQL at startup and write-through upserts them after every mutating
+ * request/job, so API + worker share state through Postgres (row-level
+ * last-writer-wins; see pg-sync.ts honest limits).
  * Every collection row carries tenantId; services MUST scope by it.
  */
 export class Store {
@@ -31,6 +31,9 @@ export class Store {
   campaignRecipients = new Map<string, CampaignRecipient>();
   refreshTokens = new Map<string, RefreshTokenRecord>(); // key: tokenHash
   passwordResets = new Map<string, PasswordResetRecord>(); // key: tokenHash
+  products = new Map<string, Product>();
+  idempotencyKeys = new Map<string, IdempotencyRecord>(); // key: tenantId|scope|key
+  mediaAssets = new Map<string, MediaAsset>();
 
   id(): string { return randomUUID(); }
   now(): string { return new Date().toISOString(); }

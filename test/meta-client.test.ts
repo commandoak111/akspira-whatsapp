@@ -12,7 +12,7 @@ import {
 function fakeFetch(responses: Array<{ status: number; body: unknown }>) {
   const calls: Array<{ url: string; method: string; headers: Record<string, string>; body: any }> = [];
   const fetchFn: FetchLike = async (url, init) => {
-    calls.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
+    calls.push({ url, method: init.method, headers: init.headers, body: typeof init.body === 'string' && init.body ? JSON.parse(init.body) : init.body });
     const next = responses.shift() || { status: 200, body: {} };
     return { status: next.status, json: async () => next.body };
   };

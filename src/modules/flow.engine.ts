@@ -108,7 +108,11 @@ export class FlowEngine {
   }
 
   private async reply(contact: Contact, replies: FlowReply[], booking?: Booking): Promise<FlowResult> {
-    for (const r of replies) await this.sender.sendText(contact, r.body);
+    for (const r of replies) {
+      // Buttons/list when options exist (<=3 buttons, >3 list); plain text otherwise.
+      if (r.buttons?.length) await this.sender.sendInteractive(contact, r.body, r.buttons);
+      else await this.sender.sendText(contact, r.body);
+    }
     return { replies, booking };
   }
 }

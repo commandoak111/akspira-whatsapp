@@ -18,3 +18,7 @@ aside .logout { margin-top: auto; opacity: .8; }
 .composer { display: flex; gap: 10px; margin-top: 12px; } .composer input { flex: 1; padding: 11px 14px; border: 1px solid #d8ddd9; border-radius: 10px; }
 .muted { color: var(--muted); } .error { color: #b3261e; }
 @media (max-width: 720px) { .shell { flex-direction: column; } aside { width: auto; flex-direction: row; flex-wrap: wrap; } }
+.panel { background: #fff; border-radius: 14px; padding: 16px; margin-bottom: 14px; }
+.panel textarea { width: 100%; margin: 10px 0; padding: 10px; border: 1px solid #d8ddd9; border-radius: 10px; font-family: monospace; }
+.actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.row .actions { margin-bottom: 0; }

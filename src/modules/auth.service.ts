@@ -4,6 +4,7 @@ import type { Plan, Role, Tenant, User } from '../store/types.ts';
 import { AppError, badRequest, conflict, forbidden, unauthorized } from '../core/errors.ts';
 import { hashPassword, verifyPassword } from '../core/password.ts';
 import { signJwt, type JwtPayload } from '../core/jwt.ts';
+import { passwordResetEmail, type EmailProvider } from './email.service.ts';
 
 const PLANS: Plan[] = ['starter', 'growth', 'premium'];
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60; // 1h; refresh rotates
@@ -18,6 +19,9 @@ const opaqueToken = () => randomBytes(32).toString('base64url');
 export interface AuthOptions {
   devMode?: boolean;
   nowFn?: () => number;
+  /** Stage 4: reset-link delivery. Console/none by default; real provider later. */
+  emailProvider?: EmailProvider;
+  publicBaseUrl?: string | null;
 }
 
 /**
@@ -33,11 +37,15 @@ export class AuthService {
   jwtSecret: string;
   devMode: boolean;
   nowFn: () => number;
+  emailProvider?: EmailProvider;
+  publicBaseUrl: string | null;
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>();
   constructor(store: Store, jwtSecret: string, opts: AuthOptions = {}) {
     this.store = store; this.jwtSecret = jwtSecret;
     this.devMode = Boolean(opts.devMode);
     this.nowFn = opts.nowFn || (() => Date.now());
+    this.emailProvider = opts.emailProvider;
+    this.publicBaseUrl = opts.publicBaseUrl ?? null;
   }
 
   register(input: { tenantName: string; email: string; password: string; plan?: string }) {
@@ -137,7 +145,15 @@ export class AuthService {
     };
     this.store.passwordResets.set(record.tokenHash, record);
     this.store.auditLog(user.tenantId, email, 'auth.password_reset_requested', '');
-    // Stage 3: deliver via email. Until then only devMode reveals the token.
+    // Stage 4: deliver via email provider abstraction (console/none until a
+    // real sender is approved). Fire-and-forget: response stays enumeration-safe.
+    if (this.emailProvider) {
+      const base = (this.publicBaseUrl || 'http://localhost:4174').replace(/\/$/, '');
+      const resetUrl = `${base}/reset-password?token=${encodeURIComponent(token)}`;
+      void this.emailProvider.send(passwordResetEmail(email, resetUrl)).catch(() => {
+        this.store.auditLog(user.tenantId, 'system', 'auth.password_reset_email_failed', email);
+      });
+    }
     return { ok: true, ...(this.devMode ? { resetToken: token } : {}) };
   }
 

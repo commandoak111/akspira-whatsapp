@@ -1,4 +1,4 @@
-# Akspira WhatsApp — TypeScript platform (Stage 2)
+# Akspira WhatsApp — TypeScript platform (Stage 4)
 
 Stack approved by Karuna 2026-12-26: **TypeScript everywhere — Node API + PostgreSQL + Redis/BullMQ + React.**
 This supersedes the Angular/.NET skeleton (`akspira-whatsapp-app-dotnet/`, reference only) and the
@@ -27,7 +27,7 @@ Nest conventions, not before first client.
 ```bash
 cd akspira-whatsapp-ts
 npm install        # devDeps only: typescript + @types/node (~8 s)
-npm test           # node:test suite (32 tests)
+npm test           # node:test suite (56 tests)
 npm run typecheck  # tsc --noEmit
 npm start          # API on http://localhost:4174, demo seeded
 ```
@@ -42,9 +42,8 @@ Frontend (React + Vite + TS, original Akspira UI):
 cd web && npm install && npm run dev   # http://localhost:5173
 ```
 
-> Frontend build is **unverified in the build VM** (React/Vite deps not installed there to save
-> memory/quota). Source + config are complete; CI (`.github/workflows/ci.yml`) builds it on push.
-> Until then the vanilla prototype UI remains the interim demo.
+> Frontend build **verified 2026-12-26** (`npm run build` in web/: tsc + vite pass).
+> CI (`.github/workflows/ci.yml`) also builds it on push.
 
 Docker (api + web + postgres + redis):
 
@@ -61,7 +60,7 @@ Worker: `REDIS_URL=redis://localhost:6379 npm run worker` or
 `docker compose --profile worker up`. Migrations: `DATABASE_URL=... npm run migrate`.
 Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run one process.
 
-## What's real (Stage 1 + 2, tested)
+## What's real (Stage 1 + 2 + 3 + 4, tested)
 
 - JWT auth (HS256, expiry, scrypt password hashing), roles owner/admin/agent, role-gated routes
 - Tenant isolation on every access — cross-tenant ids return 404 (tested with direct ids)
@@ -104,8 +103,48 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
   reconciliation (difference must be 0), bookings, opt-outs — tenant-scoped
 - **Broadcast execution**: recipient rows, scheduledAt, pacing delays, pause/resume/cancel,
   per-recipient status/cost/error, opt-out re-checked at send time, webhook delivery sync
+- **Stage 3 Postgres store swap** (`src/store/pg-sync.ts`): load-on-start + write-through
+  upserts + worker reload; seed works on both stores; fake-pool round-trip tested
+- **Embedded signup onboarding** (`src/modules/onboarding.service.ts`): code exchange ->
+  WABA/number fetch -> number register (PIN, never stored) -> webhook subscribe ->
+  encrypted token per project; `GET /projects/:id/onboarding/status`,
+  `POST .../onboarding/complete|register|subscribe`, `GET /onboarding/config`
+- **Media + interactive + catalogue**: image/document/audio/video send, reply buttons
+  (<=3) / list (>3) in flow engine + `POST /messages/media|interactive|catalogue`,
+  inbound media/list-reply webhook handling, media download client (fake-fetch tested)
+- **Products CRUD** (`/products`, retailer_id SKU, tenant isolation) + catalogue payload
+- **React UI wiring**: templates sync/submit, CSV import, reports, campaign
+  send/pause/resume/cancel, products, onboarding status in Settings; build verified
+- **Deploy prep**: prod/dev compose profiles, non-root Dockerfile + healthcheck,
+  `/health` + `/ready`, graceful shutdown (API + worker), structured JSON logging
+  with secret redaction, privacy/terms drafts (`docs/`, served at `/privacy` `/terms`),
+  staging runbook (`docs/staging-runbook.md`) — **nothing deployed**
+- **Stage 4 embedded signup UI** (`web/src/embedded-signup.ts`): Meta JS SDK
+  loaded dynamically, FB.login with config_id, WA_EMBEDDED_SIGNUP sessionInfo
+  parsing, code+session exchange to backend, status polling with backoff,
+  PIN input (never stored), error/cancel states. Pure helpers unit-tested;
+  no app/config id in code (from `GET /onboarding/config`)
+- **Stage 4 Meta Catalog sync** (`src/modules/catalog-sync.service.ts`):
+  batch push (UPDATE/DELETE, chunked, handles), pull/reconcile
+  (missing_on_meta / extraOnMeta), per-product sync state + report endpoint
+  `GET /projects/:id/catalog/sync-report`, UI sync/pull buttons. Mock
+  projects fail clearly — no fake "synced"
+- **Stage 4 media upload/download** (`src/modules/media.service.ts`):
+  WhatsApp multipart media upload -> media id, resumable Graph upload
+  sessions/chunks -> file handle, inbound download into storage abstraction
+  (in-memory default) with WhatsApp type/size limits + dedupe
+- **Stage 4 audit + email**: `GET /audit` (actor/action/date filters,
+  owner/admin) + Audit UI page; password-reset email provider abstraction
+  (console/none; real SES/SMTP after sender approval, no real sending yet);
+  legal pages marked DRAFT FOR OWNER REVIEW with support-email placeholder
+- **Stage 4 hardening**: security headers, CORS allowlist (`CORS_ORIGINS`),
+  body-size limit 413 (`MAX_BODY_BYTES`), webhook replay window
+  (`WEBHOOK_MAX_EVENT_AGE_SECONDS`, default 7d), Idempotency-Key replay on
+  message send/template/media + campaign create (409 on body mismatch),
+  backup/restore runbook (`docs/backup-restore.md`), local load-test script
+  + results (`docs/load-test-results.md`: 500 req, 635 req/s, p95 91ms mock)
 
-## Env vars (Stage 2 additions)
+## Env vars (Stage 2 + 3 + 4 additions)
 
 `META_ACCESS_TOKEN` (unset = mock), `META_GRAPH_VERSION` (default v21.0),
 `META_API_BASE_URL`, `TOKEN_ENCRYPTION_KEY` (>=16 chars, required to store project tokens),
@@ -115,14 +154,20 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
 ## Remaining gaps (not done, not faked)
 
 1. Live Postgres/Redis/Meta unverified in build VM (no services/credentials there);
-   adapters fake-tested only. First staging deploy must smoke-test all three.
-2. Services still on in-memory store; async Postgres repository swap = Stage 3
-   (required before API + worker run as separate processes in production).
-3. Embedded signup / WABA onboarding, catalogue connect, media messages, Flows (WhatsApp Flows).
-4. Password-reset delivery (email/WhatsApp), audit-log UI, React UI for new endpoints.
-5. Deploy: staging (Cloudflare Pages web + container API + managed Postgres/Redis), domain +
-   HTTPS webhook, privacy policy, Meta app review / Tech Provider path, CI workflow file
-   still needs GitHub App workflow permission to push.
+   adapters fake-tested only. First staging deploy must smoke-test all three
+   (runbook checklist in `docs/staging-runbook.md`).
+2. Postgres sync is row-level last-writer-wins with full-collection upsert per
+   mutation; no cross-process locking, deletions not propagated. Fine at MVP
+   scale; dirty-tracking / true async repository before high write volume.
+3. Embedded signup UI built but not live-tested against Meta (needs app id +
+   config id + business verification/KYC + Tech Provider approval).
+4. Catalog sync + media upload/download fake-tested only; live Meta smoke
+   after KYC. Media storage is in-memory — move to S3-compatible storage
+   before client media matters. Password-reset email needs a real provider
+   (SES/SMTP) + sender domain; WhatsApp Flows not built.
+5. Deploy itself: host account, domain/HTTPS, Meta business verification /
+   display-name / app review, privacy/terms owner review + support email,
+   CI workflow file still needs GitHub App workflow permission to push.
 6. Verify Meta per-message rates for India and update `messageRatesPaise`.
 
 ## Security notes

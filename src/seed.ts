@@ -33,6 +33,14 @@ export function seedDemo(ctx: AppContext) {
     definition: { steps: ['menu', 'name', 'treatment', 'datetime', 'confirm', 'reminder', 'review'] },
     active: true,
   });
+  ctx.catalogue.createProduct(tenant.id, {
+    projectId: project.id, retailerId: 'DENTAL-CLEANING', name: 'Teeth Cleaning',
+    description: 'Ultrasonic cleaning + polish (sample)', pricePaise: 99_900,
+  });
+  ctx.catalogue.createProduct(tenant.id, {
+    projectId: project.id, retailerId: 'DENTAL-CONSULT', name: 'Braces Consultation',
+    description: 'Free first consultation (sample)', pricePaise: 0,
+  });
   const contact = ctx.contacts.createContact(tenant.id, {
     projectId: project.id, waId: '919876543210', name: 'Demo Customer', tags: ['demo'],
   });

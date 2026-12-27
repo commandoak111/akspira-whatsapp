@@ -1,6 +1,6 @@
 {
   "name": "akspira-whatsapp-ts",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -9,10 +9,11 @@
   "scripts": {
     "start": "node src/main.ts",
     "dev": "node --watch src/main.ts",
-    "test": "node --test test/*.test.ts",
+    "test": "LOG_LEVEL=error node --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "worker": "node src/worker.ts",
-    "migrate": "node src/migrate.ts"
+    "migrate": "node src/migrate.ts",
+    "load-test": "LOG_LEVEL=error node scripts/load-test.ts"
   },
   "devDependencies": {
     "typescript": "^5.7.0",

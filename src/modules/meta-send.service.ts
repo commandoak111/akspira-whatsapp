@@ -4,7 +4,8 @@ import { AppError, forbidden } from '../core/errors.ts';
 import { decryptSecret, isEncryptedSecret } from '../core/crypto-box.ts';
 import type { ContactsService } from './contacts.service.ts';
 import type { WalletService } from './wallet.service.ts';
-import { MetaApiError, MetaClient, renderTemplateBody, type FetchLike } from './meta-client.ts';
+import { MetaApiError, MetaClient, renderTemplateBody, type FetchLike, type MediaKind } from './meta-client.ts';
+import { badRequest } from '../core/errors.ts';
 
 export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -66,6 +67,8 @@ export class MetaSendService {
   private async dispatch(
     contact: Contact, body: string, category: MessageCategory, type: string,
     template?: Template, params: string[] = [],
+    payloadFn?: (client: MetaClient) => Promise<{ metaMessageId: string }>,
+    media?: { mediaId?: string | null; mediaUrl?: string | null; mediaMimeType?: string | null },
   ) {
     const conv = this.contacts.conversationFor(contact);
     const project = this.store.projects.get(contact.projectId);
@@ -75,18 +78,20 @@ export class MetaSendService {
       const message = this.contacts.recordMessage({
         tenantId: contact.tenantId, projectId: contact.projectId, conversationId: conv.id,
         contactId: contact.id, direction: 'out', type, body, category,
-        status: 'sent', metaMessageId,
+        status: 'sent', metaMessageId, ...(media || {}),
       });
       return { mock: true, metaMessageId, message };
     }
     try {
-      const result = template
-        ? await client.sendTemplate(contact.waId, template.name, template.language, params)
-        : await client.sendText(contact.waId, body);
+      const result = payloadFn
+        ? await payloadFn(client)
+        : template
+          ? await client.sendTemplate(contact.waId, template.name, template.language, params)
+          : await client.sendText(contact.waId, body);
       const message = this.contacts.recordMessage({
         tenantId: contact.tenantId, projectId: contact.projectId, conversationId: conv.id,
         contactId: contact.id, direction: 'out', type, body, category,
-        status: 'sent', metaMessageId: result.metaMessageId,
+        status: 'sent', metaMessageId: result.metaMessageId, ...(media || {}),
       });
       return { mock: false, metaMessageId: result.metaMessageId, message };
     } catch (e) {
@@ -140,6 +145,66 @@ export class MetaSendService {
       return { ...result, costPaise };
     } catch (e) {
       this.wallet.refundMessage(contact.tenantId, contact.projectId, template.category, costPaise, `Template ${template.name} dispatch failed`);
+      throw e;
+    }
+  }
+
+  private assertServiceSendable(contact: Contact) {
+    if (!contact.optedIn) throw forbidden('Contact has opted out (STOP). No messages may be sent.');
+    if (!isWithinServiceWindow(contact)) {
+      throw new AppError(422, 'template_required',
+        'Outside the 24-hour service window: free-form/media/interactive messages are blocked, send an approved template instead');
+    }
+  }
+
+  /** Media (image/document/audio/video) inside the 24h window. Service category. */
+  async sendMedia(contact: Contact, kind: MediaKind, media: { link?: string; id?: string; caption?: string; filename?: string }) {
+    this.assertServiceSendable(contact);
+    if (!['image', 'document', 'audio', 'video'].includes(kind)) throw badRequest('kind must be image, document, audio or video');
+    if (!media.link && !media.id) throw badRequest('Media link or id is required');
+    if (media.link && !/^https:\/\//.test(media.link)) throw badRequest('Media link must be an https URL');
+    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `${kind} to ${contact.waId}`);
+    try {
+      return await this.dispatch(contact, media.caption || `[${kind}]`, 'service', kind, undefined, [],
+        (client) => client.sendMedia(contact.waId, kind, media),
+        { mediaId: media.id || null, mediaUrl: media.link || null });
+    } catch (e) {
+      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed');
+      throw e;
+    }
+  }
+
+  /** Interactive reply buttons (<=3) or list (>3 rows) inside the 24h window. */
+  async sendInteractive(contact: Contact, body: string, options: string[]) {
+    this.assertServiceSendable(contact);
+    const opts = [...new Set((options || []).map((o) => String(o).trim()).filter(Boolean))].slice(0, 10);
+    if (!body?.trim()) throw badRequest('body is required');
+    if (!opts.length) throw badRequest('At least one button/list option is required');
+    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Interactive to ${contact.waId}`);
+    try {
+      return await this.dispatch(contact, body, 'service', 'interactive', undefined, [],
+        (client) => opts.length <= 3
+          ? client.sendButtons(contact.waId, body, opts)
+          : client.sendList(contact.waId, body, 'Choose', opts.map((title, i) => ({ id: `opt_${i}`, title }))));
+    } catch (e) {
+      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed');
+      throw e;
+    }
+  }
+
+  /** Catalogue / product message inside the 24h window. Needs project catalogId. */
+  async sendCatalogue(contact: Contact, body: string, productRetailerIds: string[] = []) {
+    this.assertServiceSendable(contact);
+    const project = this.store.projects.get(contact.projectId);
+    if (!project?.catalogId && productRetailerIds.length) {
+      throw badRequest('Project has no catalogId configured (set it in onboarding/settings first)');
+    }
+    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Catalogue to ${contact.waId}`);
+    try {
+      return await this.dispatch(contact, body, 'service', 'catalogue', undefined, [],
+        (client) => client.sendCatalogue(contact.waId, body, project?.catalogId || '', productRetailerIds));
+    } catch (e) {
+      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed');
       throw e;
     }
   }

@@ -22,12 +22,15 @@ services:
       WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:-CHANGE_ME}
       META_APP_SECRET: ${META_APP_SECRET:-CHANGE_ME}
       DATABASE_URL: postgres://akspira:${POSTGRES_PASSWORD:-CHANGE_ME}@postgres:5432/akspira_whatsapp
-      # REDIS_URL: set to redis://redis:6379 to enable BullMQ (needs bullmq+ioredis in image).
-      # Default unset = in-memory queue in API process (single-process demo).
+      REDIS_URL: redis://redis:6379
+      META_APP_ID: ${META_APP_ID:-}
+      META_EMBEDDED_SIGNUP_CONFIG_ID: ${META_EMBEDDED_SIGNUP_CONFIG_ID:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:4174}
       META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
     ports: ["4174:4174"]
     depends_on: [postgres, redis]
+    profiles: ["prod", "dev"]
   worker:
     build:
       context: .
@@ -42,12 +45,13 @@ services:
       META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
     depends_on: [postgres, redis]
-    profiles: ["worker"]  # opt-in: docker compose --profile worker up (needs Stage 3 shared store for prod)
+    profiles: ["worker", "prod"]  # docker compose --profile prod up (API+worker share Postgres)
   web:
     build:
       context: ./web
       dockerfile: Dockerfile
     ports: ["5173:80"]
     depends_on: [api]
+    profiles: ["prod", "dev"]
 volumes:
   pgdata:

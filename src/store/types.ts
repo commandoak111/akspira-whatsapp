@@ -11,6 +11,10 @@ export interface Project {
   quality: string; messagingLimit: number; kycStatus: string; createdAt: string;
   /** AES-256-GCM encrypted Meta token (crypto-box). Never plaintext, never returned by API. */
   metaTokenEncrypted?: string | null;
+  /** Stage 3 embedded-signup onboarding lifecycle. */
+  onboardingStatus?: 'not_started' | 'token_exchanged' | 'waba_linked' | 'number_registered' | 'webhook_subscribed' | 'complete' | 'failed';
+  catalogId?: string | null;
+  onboardedAt?: string | null;
 }
 export interface FlowState { step: string; data: Record<string, string> }
 export interface Contact {
@@ -29,6 +33,8 @@ export interface Message {
   direction: 'in' | 'out'; type: string; body: string; category: MessageCategory;
   status: string; metaMessageId: string | null; createdAt: string;
   errorCode?: string | null; errorMessage?: string | null;
+  /** Stage 3 media: Meta media id / public link / mime, for image/document/audio/video. */
+  mediaId?: string | null; mediaUrl?: string | null; mediaMimeType?: string | null;
 }
 export interface Template {
   id: string; tenantId: string; projectId: string; name: string;
@@ -68,4 +74,32 @@ export interface RefreshTokenRecord {
 export interface PasswordResetRecord {
   id: string; userId: string; tokenHash: string;
   expiresAt: string; usedAt: string | null; createdAt: string;
+}
+
+export interface Product {
+  id: string; tenantId: string; projectId: string;
+  retailerId: string; // SKU sent to Meta catalogue as retailer_id
+  name: string; description: string; pricePaise: number; currency: string;
+  imageUrl: string | null; availability: 'in stock' | 'out of stock';
+  active: boolean; createdAt: string; updatedAt: string;
+  catalogSyncStatus?: CatalogSyncStatus;
+  catalogSyncedAt?: string | null;
+  catalogSyncError?: string | null;
+}
+
+/** Stage 4 catalog sync state per product (Meta Catalog API). */
+export type CatalogSyncStatus = 'never' | 'pending' | 'synced' | 'error' | 'missing_on_meta';
+
+/** Stage 4 idempotency record: replay of a mutating request with same key+body. */
+export interface IdempotencyRecord {
+  id: string; tenantId: string; scope: string; key: string;
+  requestHash: string; status: number; responseJson: string; createdAt: string;
+}
+
+/** Stage 4 stored media asset (inbound download / outbound upload metadata). */
+export interface MediaAsset {
+  id: string; tenantId: string; projectId: string;
+  metaMediaId: string | null; direction: 'in' | 'out';
+  mimeType: string; filename: string | null; sizeBytes: number;
+  sha256: string | null; storageKey: string; createdAt: string;
 }
