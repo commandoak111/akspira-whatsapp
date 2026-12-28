@@ -1277,7 +1277,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
         })()}
       </div>
     )}
-    {loading && !data ? <SkeletonCards count={6} /> : (
+    {loading && !data ? <SkeletonCards count={7} /> : (
     <div className="cards">
       <Card label="Contacts" value={extra.contacts ?? data?.contacts} hint="This project" onClick={() => go('contacts')} />
       <Card label="Conversations" value={data?.conversations} hint="Chats so far" onClick={() => go('inbox')} />
@@ -2098,25 +2098,26 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
     (!needle || (c.name || '').toLowerCase().includes(needle)
       || c.waId.includes(needle.replace(/\D/g, '') || needle)
       || c.tags.join(' ').toLowerCase().includes(needle)));
-  return (<><PageHead route="contacts" projectName={projectName} />
+  return (<><PageHead route="contacts" projectName={projectName} actions={
+      <button className="btn-with-icon" onClick={() => document.getElementById('add-contact-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon d={ACTION_ICONS.plus} size={16} />Add contact</button>} />
     <ErrorBanner message={error} onRetry={reload} />
     <div className="panel create-panel">
       <strong>Add one contact</strong>
       <span className="muted"> Counter/walk-in customer — no CSV needed.</span>
       <div className="form-grid">
-        <div className="field"><label htmlFor="add-contact-name">Customer name</label>
+        <div className="field field-4"><label htmlFor="add-contact-name">Customer name</label>
         <input id="add-contact-name" placeholder="e.g. Priya Sharma" autoComplete="name" value={addForm.name}
           onChange={(e) => setAddForm({ ...addForm, name: e.target.value })} /></div>
-        <div className="field"><label htmlFor="add-contact-phone">Mobile number</label>
+        <div className="field field-3"><label htmlFor="add-contact-phone">Mobile number</label>
         <input id="add-contact-phone" placeholder="e.g. 9876543211" inputMode="tel" autoComplete="tel"
           value={addForm.phone} onChange={(e) => setAddForm({ ...addForm, phone: e.target.value })} /></div>
-        <div className="field"><label htmlFor="add-contact-tags">Tags (comma separated)</label>
+        <div className="field field-3"><label htmlFor="add-contact-tags">Tags (comma separated)</label>
         <input id="add-contact-tags" placeholder="e.g. vip, regular" value={addForm.tags}
           onChange={(e) => setAddForm({ ...addForm, tags: e.target.value })} /></div>
-        <label className="check-field"><input type="checkbox" checked={addForm.consent}
+        <label className="check-field field-8"><input type="checkbox" checked={addForm.consent}
           onChange={(e) => setAddForm({ ...addForm, consent: e.target.checked })} />
           They agreed to WhatsApp messages from us</label>
-        <button onClick={addContact} disabled={addBusy || !addForm.phone.trim()}>
+        <button className="field-4" onClick={addContact} disabled={addBusy || !addForm.phone.trim()}>
           {addBusy ? 'Saving…' : 'Add contact'}</button>
       </div>
     </div>
@@ -2373,15 +2374,15 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
       <strong>Start from a preset</strong>
       <span className="muted"> One tap fills services, greeting, hours and slots for your business type.
         Your business name, location and review link stay untouched; edit prices afterwards in Settings.</span>
-      <div className="chip-row">
+      <div className="preset-grid">
         {FLOW_PRESETS.map((preset) => (
-          <button key={preset.id} type="button" className="chip" disabled={!isAdmin || !projectId || busy}
+          <button key={preset.id} type="button" className="preset-card" disabled={!isAdmin || !projectId || busy}
             aria-label={`Apply ${preset.label} preset`}
-            onClick={() => setPresetTarget(preset)}>{preset.label}</button>))}
+            onClick={() => setPresetTarget(preset)}>
+            <strong>{preset.label}</strong><span>{preset.blurb}</span>
+          </button>))}
       </div>
       {!isAdmin && <p className="muted">Presets change business settings, so only the workspace owner/admin can apply them.</p>}
-      {FLOW_PRESETS.map((preset) => (
-        <p className="muted" key={preset.id}><strong>{preset.label}:</strong> {preset.blurb}</p>))}
     </div>
 
     {settings && (
@@ -2474,6 +2475,10 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
   const [labelText, setLabelText] = useState('');
   const [msg, setMsg] = useMsgToast();
   const [busy, setBusy] = useState('');
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const visibleRows = rows.filter((t) => (statusFilter === 'all' || t.status === statusFilter)
+    && (!query.trim() || `${t.name} ${t.category} ${t.body}`.toLowerCase().includes(query.trim().toLowerCase())));
   const nameError = form.name && !/^[a-z0-9_]+$/.test(form.name)
     ? 'Template name: small letters, numbers and _ only (e.g. festive_offer). No spaces or capitals — Meta rejects those.'
     : rows.some((t) => t.name === form.name) ? 'A template with this name already exists in this project.' : '';
@@ -2514,24 +2519,27 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     setForm({ name: `${t.name}_v2`.slice(0, 60), category: t.category, body: t.body, language: t.language || 'en' });
     setLabelText((t.paramLabels || []).join(' | '));
     setMsg(`Copied “${t.name}” into the form as ${t.name}_v2 — fix the wording, then Create and submit again.`);
-    document.getElementById('main-wrap')?.scrollTo({ top: 0, behavior: 'smooth' });
+    document.getElementById('tpl-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
-  return (<><PageHead route="templates" projectName={projectName} />
+  return (<><PageHead route="templates" projectName={projectName} actions={<>
+      <button className="ghost btn-with-icon" onClick={sync} disabled={!!busy}><Icon d={ACTION_ICONS.refresh} size={16} />{busy === 'sync' ? 'Syncing…' : 'Sync from Meta'}</button>
+      {isAdmin && <button className="btn-with-icon" onClick={() => document.getElementById('tpl-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon d={ACTION_ICONS.plus} size={16} />New template</button>}
+    </>} />
     <ErrorBanner message={error} onRetry={reload} />
     {isAdmin && <div className="panel create-panel"><strong>New template</strong>
       <span className="muted"> Status is set by Meta approval — it starts pending, never self-approved.</span>
       <div className="form-grid">
-        <div className="field"><label htmlFor="tpl-name">Template name (lowercase_with_underscores)</label>
+        <div className="field field-4"><label htmlFor="tpl-name">Template name (lowercase_with_underscores)</label>
         <input id="tpl-name" placeholder="name_like_this" value={form.name} aria-invalid={!!nameError}
           aria-describedby={nameError ? 'tpl-name-error' : undefined}
           onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-        <div className="field"><label htmlFor="tpl-category">Template category</label>
+        <div className="field field-4"><label htmlFor="tpl-category">Template category</label>
         <select id="tpl-category" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
           <option value="utility">Utility (reminders, confirmations) — lower Meta rate</option>
           <option value="marketing">Marketing (offers) — higher Meta rate</option>
           <option value="authentication">Authentication (OTP)</option>
         </select></div>
-        <div className="field"><label htmlFor="tpl-language">Template language</label>
+        <div className="field field-4"><label htmlFor="tpl-language">Template language</label>
         <select id="tpl-language" value={form.language} onChange={(e) => setForm({ ...form, language: e.target.value })}>
           <option value="en">English</option>
           <option value="ta">Tamil</option>
@@ -2554,20 +2562,29 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
       <div className="actions"><button onClick={create} disabled={!canCreate}>
         {busy === 'create' ? 'Creating…' : 'Create template'}</button></div>
     </div>}
-    <div className="actions"><button onClick={sync} disabled={!!busy}>{busy === 'sync' ? 'Syncing…' : 'Sync from Meta'}</button>
+    <div className="toolbar">
+      <div className="field toolbar-search"><label htmlFor="tpl-search">Search templates</label>
+        <input id="tpl-search" type="search" placeholder="Name, category or message…" value={query}
+          onChange={(e) => setQuery(e.target.value)} /></div>
+      <div className="segmented" role="group" aria-label="Template status">
+        {['all','approved','pending','draft','rejected'].map((st) => (
+          <button key={st} type="button" className={statusFilter === st ? 'active' : ''}
+            aria-pressed={statusFilter === st} onClick={() => setStatusFilter(st)}>{humanStatus(st)}</button>))}
+      </div>
+      <span className="toolbar-count">{visibleRows.length} of {rows.length} templates</span>
       {isAdmin && <button className="ghost" disabled={!!busy} onClick={async () => {
         try {
           const r = await api<{ created: string[]; note: string }>(`/projects/${projectId}/template-pack/provision`, { method: 'POST', body: {} });
           setMsg(r.created.length ? `Pack created pending: ${r.created.join(', ')}.` : `Pack already exists. ${r.note}`);
           reload();
         } catch (e) { setMsg(e instanceof Error ? e.message : 'Provision failed'); }
-      }}>Provision default pack</button>}</div>
-    <p className="muted">Default pack: appointment_confirmation, appointment_reminder, review_request, festive_offer — provisioned pending, send only after Meta approval.</p>
+      }}>Provision default pack</button>}
+    </div>
     {loading && !data && <SkeletonRows />}
     <div role="list" aria-label="Templates">
-    {rows.map((t) => <div className="row row-template" role="listitem" key={t.id}>
-      <span>{t.name}</span><span>{humanStatus(t.category)}{t.language ? ` · ${t.language}` : ''}</span>
-      <Pill tone={statusTone(t.status)}>{humanStatus(t.status)}{t.status === 'approved' ? ' — ready' : t.status === 'pending' ? ' — waiting for Meta' : ''}</Pill>
+    {visibleRows.map((t) => <div className="row row-template" role="listitem" key={t.id}>
+      <span className="template-name"><strong>{t.name}</strong><small className="cell-sub">{humanStatus(t.category)}{t.language ? ` · ${t.language}` : ''}</small>
+      <Pill tone={statusTone(t.status)}>{humanStatus(t.status)}{t.status === 'approved' ? ' — ready' : t.status === 'pending' ? ' — waiting for Meta' : ''}</Pill></span>
       {t.status === 'rejected' && <span className="error">Meta rejected{t.rejectionReason ? `: ${t.rejectionReason}` : ' (no reason given)'} — clone it below, fix the wording, create and submit again.</span>}
       <TemplateBubble body={t.body} labels={labelsFor(t)} caption={labelsFor(t).length
         ? `Fill-ins: ${labelsFor(t).map((l, i) => `{{${i + 1}}} ${l}`).join(' · ')}` : 'No fill-ins'} />
@@ -2581,7 +2598,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No templates yet for this project">
         {isAdmin
-          ? 'Use “Provision default pack” above for ready-made confirmation, reminder, review and offer templates, then submit each to Meta for approval.'
+          ? 'Use “Provision default pack” for ready-made confirmation, reminder, review and offer templates, then submit each to Meta for approval.'
           : 'Ask your workspace owner/admin to set up the template pack.'}
       </EmptyState>)}
   </>);
@@ -2727,16 +2744,16 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     {isAdmin && <div className="panel create-panel"><strong>New campaign</strong>
       <span className="muted"> Tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
       <div className="form-grid">
-        <div className="field"><label htmlFor="camp-name">Campaign name</label>
+        <div className="field field-4"><label htmlFor="camp-name">Campaign name</label>
         <input id="camp-name" placeholder="e.g. Diwali offer" value={form.name}
           onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-        <div className="field"><label htmlFor="camp-template">Template (required)</label>
-        <select id="camp-template" value={form.templateId} aria-invalid={!form.templateId}
+        <div className="field field-4"><label htmlFor="camp-template">Template (required)</label>
+        <select id="camp-template" value={form.templateId} aria-invalid={!!formError && !form.templateId}
           onChange={(e) => { setForm({ ...form, templateId: e.target.value }); setParams([]); setFormError(''); }}>
           <option value="">Choose template (required)…</option>
           {projectTemplates.map((t) => <option key={t.id} value={t.id}>{t.name} ({humanStatus(t.category)} · {humanStatus(t.status)})</option>)}
         </select></div>
-        <div className="field"><label htmlFor="camp-audience">Audience</label>
+        <div className="field field-4"><label htmlFor="camp-audience">Audience</label>
         <select id="camp-audience" value={form.audienceTag}
           onChange={(e) => setForm({ ...form, audienceTag: e.target.value })}>
           <option value="">All opted-in contacts</option>
@@ -2744,20 +2761,21 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
             <option key={tag} value={tag}>Tag: {tag} ({n} contacts)</option>))}
         </select></div>
       </div>
-      {chosen && chosenLabels.map((label, i) => (
-        <div className="composer" key={i}>
-          <label htmlFor={`camp-param-${i}`}>{`{{${i + 1}}}`} {label}</label>
-          <input id={`camp-param-${i}`} value={params[i] || ''} aria-invalid={!(params[i] || '').trim()}
-            placeholder={label.toLowerCase().includes('name') ? '{{name}}' : label}
-            onChange={(e) => { const next = [...params]; next[i] = e.target.value; setParams(next); setFormError(''); }} />
-        </div>
-      ))}
+      {chosen && chosenLabels.length > 0 && <div className="form-grid">
+        {chosenLabels.map((label, i) => (
+          <div className="field field-4" key={i}>
+            <label htmlFor={`camp-param-${i}`}>{`{{${i + 1}}}`} {label}</label>
+            <input id={`camp-param-${i}`} value={params[i] || ''}
+              aria-invalid={!!formError && !(params[i] || '').trim()}
+              placeholder={label.toLowerCase().includes('name') ? '{{name}}' : label}
+              onChange={(e) => { const next = [...params]; next[i] = e.target.value; setParams(next); setFormError(''); }} />
+          </div>
+        ))}
+      </div>}
       {chosen && <TemplateBubble body={chosen.body}
         labels={chosenLabels} values={chosenLabels.map((_, i) => (params[i] || '').replace(/\{\{name\}\}/g, 'Priya').replace(/\{\{business\}\}/g, 'your business'))} />}
-      <div className="estimate-box" aria-live="polite">
-        {!chosen
-          ? <p>Choose a template and audience to see who receives this and the estimated Meta cost.</p>
-          : contacts === null || contacts === undefined
+      {chosen && <div className="estimate-box" aria-live="polite">
+        {contacts === null || contacts === undefined
             ? <p>Loading contacts to estimate recipients…</p>
             : <>
               <p><strong>{optedIn.length} opted-in recipient{optedIn.length === 1 ? '' : 's'}</strong>
@@ -2772,7 +2790,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
                 : <p>Meta rate for {humanStatus(chosen.category)} is not loaded yet — the draft Preview will show the server-calculated cost before you send.</p>}
               <EstimateNote verified={ratesVerified} warning={ratesWarning} />
             </>}
-      </div>
+      </div>}
       <FieldError id="camp-form-error" message={formError} />
       <div className="actions">
         <button onClick={create} disabled={!form.name.trim() || !form.templateId || !paramsOk || busy === 'create'}>
@@ -2889,6 +2907,8 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const [editing, setEditing] = useState<{ product: Product; name: string; price: string;
     description: string; imageUrl: string; availability: string; active: boolean } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [query, setQuery] = useState('');
+  const visibleProducts = (data || []).filter((x) => !query.trim() || `${x.name} ${x.retailerId} ${x.description || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
   const refreshAll = () => { reload(); reloadReadiness(); };
 
   async function catalogAct(action: 'sync' | 'pull') {
@@ -2952,7 +2972,10 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const editPriceInvalid = !!editing && !(Number(editing.price) >= 0);
   const editImageInvalid = !!editing?.imageUrl.trim() && !/^https:\/\//.test(editing.imageUrl.trim());
 
-  return (<><PageHead route="products" projectName={projectName} />
+  return (<><PageHead route="products" projectName={projectName} actions={isAdmin ? <>
+      <button className="ghost btn-with-icon" onClick={() => void catalogAct('pull')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.download} size={16} />Pull status</button>
+      <button className="btn-with-icon" onClick={() => void catalogAct('sync')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.refresh} size={16} />Sync to Meta</button>
+    </> : undefined} />
     <ErrorBanner message={error} onRetry={reload} />
     {readiness && (
       <div className="panel checklist">
@@ -2963,28 +2986,28 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
           {' '}· WhatsApp {readiness.metaConnected ? 'connected' : 'not connected (mock mode)'}</span>
         {readiness.issues.length === 0
           ? <p className="muted">Everything looks complete — sync to Meta catalogue to publish.</p>
-          : <ol>{readiness.issues.map((issue, i) => (
+          : <details className="readiness-details"><summary>{readiness.issues.length} thing{readiness.issues.length === 1 ? '' : 's'} to fix — show</summary><ol>{readiness.issues.map((issue, i) => (
               <li key={`${issue.code}-${issue.productId || i}`}>
                 <span className="check" aria-hidden="true">{issue.severity === 'error' ? '!' : '○'}</span>
                 <span className="step-text">
                   <strong>{issue.severity === 'error' ? 'Fix first' : 'Improve'}</strong>
                   <span className="muted">{issue.message}</span>
                 </span>
-              </li>))}</ol>}
+              </li>))}</ol></details>}
       </div>)}
     {isAdmin ? (
     <div className="panel create-panel"><strong>Add product</strong>
       <div className="form-grid">
-        <div className="field"><label htmlFor="product-sku">SKU (retailer id)</label>
+        <div className="field field-3"><label htmlFor="product-sku">SKU (retailer id)</label>
         <input id="product-sku" placeholder="e.g. dental-cleaning" value={form.retailerId} onChange={(e) => setForm({ ...form, retailerId: e.target.value })} /></div>
-        <div className="field"><label htmlFor="product-name">Product name</label>
+        <div className="field field-4"><label htmlFor="product-name">Product name</label>
         <input id="product-name" placeholder="e.g. Teeth Cleaning" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-        <div className="field"><label htmlFor="product-price">Price (₹)</label>
+        <div className="field field-2"><label htmlFor="product-price">Price (₹)</label>
         <input id="product-price" placeholder="e.g. 999" inputMode="decimal" value={form.price}
           aria-invalid={priceInvalid} onChange={(e) => setForm({ ...form, price: e.target.value })} /></div>
-        <div className="field"><label htmlFor="product-desc">Description (optional)</label>
+        <div className="field field-3"><label htmlFor="product-desc">Description (optional)</label>
         <input id="product-desc" placeholder="Short customer-facing description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
-        <div className="field field-wide"><label htmlFor="product-image">Image URL (https, optional)</label>
+        <div className="field field-8"><label htmlFor="product-image">Image URL (https, optional)</label>
         <input id="product-image" placeholder="https://…" value={form.imageUrl}
           aria-invalid={imageInvalid} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} /></div>
       </div>
@@ -2995,10 +3018,6 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
       </div>
       {imageInvalid && <p className="field-error" role="alert">Image URL must start with https:// — Meta cannot fetch other links.</p>}
       {priceInvalid && <p className="field-error" role="alert">Price must be ₹0 or more (₹0 works for a free consultation/item).</p>}
-      <div className="actions">
-        <button onClick={() => void catalogAct('sync')} disabled={busy || !projectId}>Sync to Meta catalogue</button>
-        <button onClick={() => void catalogAct('pull')} disabled={busy || !projectId}>Pull status from Meta</button>
-      </div>
       {report && <p className="muted">Sync: {Object.entries(report.byStatus).map(([k, v]) => `${k}=${v}`).join(' · ')}
         {report.lastSyncedAt ? ` · last ${report.lastSyncedAt}` : ''}</p>}
       </div>
@@ -3008,10 +3027,16 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
       <p className="muted">You can view the catalogue and its readiness here. Adding, editing,
         deleting and syncing products needs an owner/admin login.</p>
       </div>)}
+    <div className="toolbar">
+      <div className="field toolbar-search"><label htmlFor="products-search">Search products</label>
+        <input id="products-search" type="search" placeholder="Name, SKU or description…" value={query}
+          onChange={(e) => setQuery(e.target.value)} /></div>
+      <span className="toolbar-count">{visibleProducts.length} of {(data || []).length} products</span>
+    </div>
     {loading && !data && <SkeletonRows />}
-    {(data || []).length > 0 && (
-    <DataTable caption="Products" columns={['Product', 'SKU', 'Price', 'Availability', 'Active', 'Meta sync', 'Actions']}>
-    {(data || []).map((p) => <tr key={p.id}>
+    {visibleProducts.length > 0 && (
+    <DataTable caption="Products" columns={['Product', 'SKU', 'Price', 'Status', 'Meta sync', 'Actions']}>
+    {visibleProducts.map((p) => <tr key={p.id}>
       <td data-label="Product"><span className="cell-main">
         {p.imageUrl ? <img className="thumb" src={p.imageUrl} alt="" loading="lazy" />
           : <span className="thumb thumb-empty" aria-hidden="true">{p.name.slice(0, 1).toUpperCase()}</span>}
@@ -3019,9 +3044,8 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
       </span></td>
       <td data-label="SKU" className="cell-nowrap">{p.retailerId}</td>
       <td data-label="Price" className="cell-amount">{rs(p.pricePaise)}</td>
-      <td data-label="Availability"><Pill tone={statusTone(p.availability)}>{humanStatus(p.availability)}</Pill></td>
-      <td data-label="Active"><Pill tone={p.active ? 'ok' : 'danger'}>{p.active ? 'Active' : 'Inactive'}</Pill></td>
-      <td data-label="Meta sync"><span className="muted">{report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || p.catalogSyncStatus || 'never synced'}</span></td>
+      <td data-label="Status"><Pill tone={p.active ? statusTone(p.availability) : 'danger'}>{p.active ? `Active · ${humanStatus(p.availability)}` : 'Inactive'}</Pill></td>
+      <td data-label="Meta sync"><Pill tone={statusTone(report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || p.catalogSyncStatus || 'never')}>{humanStatus(report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || p.catalogSyncStatus || 'never synced')}</Pill></td>
       <td data-label="Actions">{isAdmin
         ? <span className="table-actions">
             <IconBtn icon="edit" label={`Edit product ${p.name}`}
@@ -3037,7 +3061,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
     {!loading && data && data.length === 0 && (
       <EmptyState title="No products yet">
         {isAdmin
-          ? 'Add your first product above (SKU, name, price), then "Sync to Meta catalogue" so customers can see it in WhatsApp.'
+          ? 'Add your first product below (SKU, name, price), then "Sync to Meta" so customers can see it in WhatsApp.'
           : 'Your owner/admin has not added products yet. Once added and synced, customers can browse them in WhatsApp.'}
       </EmptyState>)}
     {editing && (
@@ -3143,24 +3167,29 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
     </EmptyState></>);
   return (<><PageHead route="reports" projectName={projectName} />
     <ErrorBanner message={error} onRetry={() => void load()} />
-    <div className="actions" role="group" aria-label="Report period">
+    <div className="toolbar" role="group" aria-label="Report period">
+      <div className="segmented">
       {([['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['all', 'All time'], ['custom', 'Custom']] as const).map(([v, label]) => (
-        <button key={v} aria-pressed={preset === v} className={preset === v ? '' : 'ghost'}
+        <button key={v} aria-pressed={preset === v} className={preset === v ? 'active' : ''}
           onClick={() => setPreset(v)}>{label}</button>
       ))}
+      </div>
+      <span className="toolbar-count">{periodLabel}</span>
+      <span className="toolbar-spacer" />
       {isAdmin
-        ? <button className="ghost" onClick={() => downloadReportCsv(projectId, range).catch((e) => setMsg(e.message))}>
-            Export CSV</button>
+        ? <button className="ghost btn-with-icon" onClick={() => downloadReportCsv(projectId, range).catch((e) => setMsg(e.message))}>
+            <Icon d={ACTION_ICONS.download} size={16} />Export CSV</button>
         : <span className="muted">Export is owner/admin only.</span>}
-      <IconBtn icon="refresh" label="Refresh reports" onClick={() => void load()} />
+      <IconBtn icon="refresh" label="Refresh reports" busy={loading} onClick={() => void load()} />
     </div>
-    {preset === 'custom' && <div className="composer">
-      <label htmlFor="report-from">From (IST date)</label>
+    {preset === 'custom' && <div className="toolbar">
+      <div className="field"><label htmlFor="report-from">From (IST date)</label>
       <input id="report-from" type="date" value={custom.from} max={custom.to}
-        onChange={(e) => setCustom({ ...custom, from: e.target.value })} />
-      <label htmlFor="report-to">To (IST date, included)</label>
+        onChange={(e) => setCustom({ ...custom, from: e.target.value })} /></div>
+      <span aria-hidden="true" className="date-sep">→</span>
+      <div className="field"><label htmlFor="report-to">To (IST date, included)</label>
       <input id="report-to" type="date" value={custom.to} min={custom.from} max={istToday()}
-        onChange={(e) => setCustom({ ...custom, to: e.target.value })} />
+        onChange={(e) => setCustom({ ...custom, to: e.target.value })} /></div>
     </div>}
     {data && !loading && (
       <div className="panel owner-summary">
@@ -3179,13 +3208,13 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
     <div className="cards">
       <Card label="Messages received" value={data?.messages.inbound} hint={periodLabel} />
       <Card label="Messages sent" value={data?.messages.outbound} hint="Bot + staff + campaigns" />
-      <Card label="Failed messages" value={data?.messages.failed} hint="Retry below" />
+      <Card label="Failed messages" value={data?.messages.failed} hint="Retry below" tone={data && data.messages.failed > 0 ? 'alert' : undefined} />
       <Card label="Bookings" value={data?.bookings.total} hint={data ? `${data.bookings.confirmed} confirmed · ${data.bookings.completed} completed · ${data.bookings.cancelled} cancelled` : undefined} />
       <Card label="Contacts (all time)" value={data?.contacts.total} hint={data ? `${data.contacts.optedIn} opted in now` : undefined} />
       <Card label="Opt-outs (STOP)" value={data?.contacts.optOutsInRange} hint={periodLabel} />
       <Card label="Wallet top-ups" value={data ? rs(data.wallet.topUpsPaise) : undefined} hint="Money you added in period" />
       <Card label="Meta charges (actual)" value={data ? rs(data.wallet.actualSpendPaise) : undefined} hint="What messages cost in period" />
-      <Card label="Billing check" value={data ? rs(data.reconciliation.differencePaise) : undefined} hint="Should always be ₹0.00" />
+      <Card label="Billing check" value={data ? rs(data.reconciliation.differencePaise) : undefined} hint="Should always be ₹0.00" tone={data && data.reconciliation.differencePaise !== 0 ? 'alert' : undefined} />
     </div>)}
     <p className="muted">Billing check compares wallet debits against expected Meta charges — it must stay ₹0.00. If it is not zero, contact Akspira support before topping up. {data?.reconciliation.note}</p>
     <h3>Daily (IST{preset === 'all' ? ', last 14 days with activity' : `, ${periodLabel.toLowerCase()}`})</h3>
@@ -3772,17 +3801,15 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
             className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
         ))}
       </div>
+      <div className="field toolbar-search booking-search"><label htmlFor="bookings-search">Search bookings</label>
+      <input id="bookings-search" type="search" placeholder="Customer, service or phone…"
+        value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+      <span className="muted toolbar-count">{visible.length} booking{visible.length === 1 ? '' : 's'}</span>
       <span className="booking-toolbar-actions">
         <IconBtn icon="refresh" label="Refresh bookings" onClick={() => void load()} />
         <button className="btn-with-icon" onClick={() => { setCreating(true); setCreateError(''); }}>
           <Icon d={ACTION_ICONS.plus} size={16} /> Add booking</button>
       </span>
-    </div>
-    <div className="toolbar">
-      <div className="field toolbar-search"><label htmlFor="bookings-search">Search bookings</label>
-      <input id="bookings-search" type="search" placeholder="Customer, service or phone…"
-        value={search} onChange={(e) => setSearch(e.target.value)} /></div>
-      <span className="muted toolbar-count">{visible.length} booking{visible.length === 1 ? '' : 's'}</span>
     </div>
     {loading && rows.length === 0 && <SkeletonRows />}
     {groups.map(([label, list]) => list.length > 0 && (
@@ -3944,17 +3971,17 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
     <span className="muted"> Package: {form.package}
       {form.planAllowsBooking ? ' (booking/reminders included)' : ' (reply only — booking/reminders need Growth)'}</span>
     <div className="form-grid">
-      <div className="field"><label htmlFor="settings-business">Business name</label>
+      <div className="field field-4"><label htmlFor="settings-business">Business name</label>
       <input id="settings-business" autoComplete="organization" placeholder="e.g. Sri Dental Care" value={form.businessName} disabled={!isAdmin}
         onChange={(e) => set({ businessName: e.target.value })} /></div>
-      <div className="field"><label htmlFor="settings-language">Chat language</label>
+      <div className="field field-4"><label htmlFor="settings-language">Chat language</label>
       <select id="settings-language" value={form.language} disabled={!isAdmin} onChange={(e) => set({ language: e.target.value as ProjectSettings['language'] })}>
         <option value="tanglish">Tanglish</option><option value="en">English</option><option value="ta">Tamil</option>
       </select></div>
-      <div className="field"><label htmlFor="settings-timezone">Timezone</label>
+      <div className="field field-4"><label htmlFor="settings-timezone">Timezone</label>
       <input id="settings-timezone" placeholder="Asia/Kolkata" value={form.timezone} disabled={!isAdmin}
         onChange={(e) => set({ timezone: e.target.value })} /></div>
-      <div className="field"><label htmlFor="settings-keyword">Human-help keyword</label>
+      <div className="field field-4"><label htmlFor="settings-keyword">Human-help keyword</label>
       <input id="settings-keyword" placeholder="e.g. human" value={form.humanHelpKeyword} disabled={!isAdmin}
         onChange={(e) => set({ humanHelpKeyword: e.target.value })} /></div>
       <div className="field field-wide"><label htmlFor="settings-greeting">Greeting (blank = auto welcome with business name)</label>
@@ -3963,19 +3990,19 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
       <div className="field field-wide"><label htmlFor="settings-services">Services &amp; prices (one per line: Name | Price ₹)</label>
       <textarea id="settings-services" placeholder={'Haircut | 300\nBeard Trim | 150'} rows={5}
         value={servicesText} disabled={!isAdmin} onChange={(e) => setServicesText(e.target.value)} /></div>
-      <div className="field"><label htmlFor="settings-location">Location / address</label>
+      <div className="field field-8"><label htmlFor="settings-location">Location / address</label>
       <input id="settings-location" placeholder="Street, area, city" value={form.location} disabled={!isAdmin}
         onChange={(e) => set({ location: e.target.value })} /></div>
-      <div className="field"><label htmlFor="settings-timings">Timings text (blank = auto from hours)</label>
+      <div className="field field-4"><label htmlFor="settings-timings">Timings text (blank = auto from hours)</label>
       <input id="settings-timings" placeholder="Open Mon–Sat 10 AM–8 PM" value={form.timingsText} disabled={!isAdmin}
         onChange={(e) => set({ timingsText: e.target.value })} /></div>
-      <div className="field field-wide"><label htmlFor="settings-review">Google review link</label>
+      <div className="field field-8"><label htmlFor="settings-review">Google review link</label>
       <input id="settings-review" placeholder="https://…" value={form.reviewLink || ''} disabled={!isAdmin}
         onChange={(e) => set({ reviewLink: e.target.value || null })} /></div>
     </div>
-    <div>
+    <div className="hours-grid">
       {form.hours.map((h) => (
-        <div className="row" key={h.day}><span>{dayNames[h.day]}</span>
+        <div className="row hours-row" key={h.day}><span>{dayNames[h.day]}</span>
           <label><input type="checkbox" checked={!h.closed} disabled={!isAdmin}
             onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, closed: !e.target.checked } : x) })} /> open</label>
           <label className="time-field"><span>Opens</span>
@@ -4054,10 +4081,10 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
       <div className="row" key={u.id}><span>{u.email}</span><span>{u.role}</span></div>
     ))}
     {isAdmin && <div className="form-grid team-invite">
-      <div className="field"><label htmlFor="team-email">Teammate email</label>
+      <div className="field field-4"><label htmlFor="team-email">Teammate email</label>
       <input id="team-email" placeholder="staff@business.in" type="email"
         value={email} onChange={(e) => setEmail(e.target.value)} /></div>
-      <div className="field"><label htmlFor="team-role">Teammate role</label>
+      <div className="field field-3"><label htmlFor="team-role">Teammate role</label>
       <select id="team-role" value={role}
         onChange={(e) => setRole(e.target.value as 'admin' | 'agent')}>
         <option value="agent">Agent</option>
@@ -4158,9 +4185,11 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
       <a href="#settings-team">Team</a>
     </nav>
     <section id="settings-business" aria-label="Business">
-    <div className="row"><span>Business</span><span>{data?.tenant.name || '…'}</span></div>
-    <div className="row"><span>Package</span><span>{data ? humanStatus(data.tenant.plan) : '…'}</span></div>
-    <div className="row"><span>Signed in as</span><span>{data ? `${data.user.email} (${humanStatus(data.user.role)})` : '…'}</span></div>
+    <div className="facts-grid">
+      <div className="fact"><span>Business</span><strong>{data?.tenant.name || '…'}</strong></div>
+      <div className="fact"><span>Package</span><strong>{data ? humanStatus(data.tenant.plan) : '…'}</strong></div>
+      <div className="fact"><span>Signed in as</span><strong>{data ? `${data.user.email} (${humanStatus(data.user.role)})` : '…'}</strong></div>
+    </div>
     {isAdmin && project && !project.metaConnected && (
       <div className="panel next-step">
         <strong>Next step: connect your WhatsApp number</strong>
@@ -4173,11 +4202,13 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
     <section id="settings-connection" aria-label="WhatsApp connection">
     {isAdmin && <h3>WhatsApp connection — {project?.name || 'no project selected'} (embedded signup)</h3>}
     {!isAdmin && <p className="muted">WhatsApp connection, team invites and billing are managed by your workspace owner/admin.</p>}
-    {isAdmin && <div className="row"><span>Connection status</span><span>{humanStatus(state.phase === 'complete' ? 'complete' : onboarding?.onboardingStatus || project?.onboardingStatus || 'not_started')}</span></div>}
-    {isAdmin && <div className="row"><span>Number</span><span>{onboarding?.displayPhone || project?.displayPhone || '—'}</span></div>}
-    {isAdmin && <div className="row"><span>Quality / limit</span><span>{onboarding?.quality || project?.quality} / {onboarding?.messagingLimit ?? project?.messagingLimit} per day</span></div>}
-    {isAdmin && <div className="row"><span>Meta connected</span><span>{(onboarding?.metaConnected ?? project?.metaConnected) ? 'Yes' : 'No (mock mode)'}</span></div>}
-    {isAdmin && <div className="row"><span>Catalogue ID</span><span>{project?.catalogId || '—'}</span></div>}
+    {isAdmin && <div className="facts-grid">
+      <div className="fact"><span>Connection status</span><strong>{humanStatus(state.phase === 'complete' ? 'complete' : onboarding?.onboardingStatus || project?.onboardingStatus || 'not_started')}</strong></div>
+      <div className="fact"><span>Number</span><strong>{onboarding?.displayPhone || project?.displayPhone || '—'}</strong></div>
+      <div className="fact"><span>Quality / limit</span><strong>{onboarding?.quality || project?.quality} / {onboarding?.messagingLimit ?? project?.messagingLimit} per day</strong></div>
+      <div className="fact"><span>Meta connected</span><strong>{(onboarding?.metaConnected ?? project?.metaConnected) ? 'Yes' : 'No (mock mode)'}</strong></div>
+      <div className="fact"><span>Catalogue ID</span><strong>{project?.catalogId || '—'}</strong></div>
+    </div>}
     {isAdmin && <div className="panel">
       <strong>Connect WhatsApp</strong>
       <p className="muted">Opens Meta embedded signup. You keep ownership of your number and data.
