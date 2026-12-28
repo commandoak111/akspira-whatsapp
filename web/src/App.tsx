@@ -443,19 +443,19 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
   }
 
   const demo = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  const go = (m: typeof mode) => { setMode(m); setError(''); setNotice(''); };
+  const heading = mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create your account'
+    : mode === 'forgot' ? 'Forgot password?' : mode === 'reset' ? 'Reset password' : 'Accept invite';
+  const sub = mode === 'login' ? 'Login to Akspira WhatsApp'
+    : mode === 'register' ? 'Reply, booking, reminder and review system for Chennai local businesses.'
+    : mode === 'forgot' ? 'Enter your email, we will send a reset token.'
+    : mode === 'reset' ? 'Paste the reset token and set a new password.'
+    : 'Set your password to join your workspace.';
   return (
     <main className="login">
-      <h1>Akspira WhatsApp</h1>
-      <p>Reply, booking, reminder and review system for Chennai local businesses.</p>
-      <div className="auth-tabs" role="group" aria-label="Account options">
-        {(['login', 'register', 'forgot', 'invite'] as const).map((m) => (
-          <button key={m} type="button" aria-pressed={mode === m || (m === 'forgot' && mode === 'reset')}
-            className={mode === m || (m === 'forgot' && mode === 'reset') ? 'active' : ''}
-            onClick={() => { setMode(m); setError(''); }}>
-            {m === 'login' ? 'Login' : m === 'register' ? 'Create account' : m === 'forgot' ? 'Forgot password' : 'Accept invite'}
-          </button>
-        ))}
-      </div>
+      <img className="login-icon" src="/favicon.svg" alt="" width="56" height="56" />
+      <h1>{heading}</h1>
+      <p>{sub}</p>
       <form className="auth-form" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         {mode === 'register' && <><label htmlFor="auth-business">Business name</label>
           <input id="auth-business" autoComplete="organization" placeholder="e.g. Sri Dental Care" value={form.tenantName} onChange={set('tenantName')} /></>}
@@ -479,7 +479,6 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
         <button type="submit" disabled={busy}>
           {busy ? 'Please wait…' : mode === 'login' ? 'Login' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset token' : mode === 'invite' ? 'Accept invite & login' : 'Reset password'}
         </button>
-        {mode === 'forgot' && <button type="button" className="link" onClick={() => setMode('reset')}>I already have a reset token</button>}
         {demo && mode === 'login' && (
           <button type="button" className="link" onClick={() => setForm((f) => ({ ...f, email: 'demo@akspira.local', password: 'demo-password' }))}>
             Fill local demo login
@@ -488,6 +487,20 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
       </form>
       {notice && <p className="muted" role="status">{notice}</p>}
       {error && <p className="error" role="alert">{error}</p>}
+      <nav className="auth-links" aria-label="Account help">
+        {mode === 'login' && <>
+          <button type="button" className="link" onClick={() => go('forgot')}>Forgot password?</button>
+          <span>New business? <button type="button" className="link strong" onClick={() => go('register')}>Create account</button></span>
+        </>}
+        {mode === 'register' && <span>Already have an account? <button type="button" className="link strong" onClick={() => go('login')}>Login</button></span>}
+        {mode === 'forgot' && <>
+          <button type="button" className="link" onClick={() => go('reset')}>I already have a reset token</button>
+          <button type="button" className="link strong" onClick={() => go('login')}>Back to login</button>
+        </>}
+        {(mode === 'reset' || mode === 'invite') &&
+          <button type="button" className="link strong" onClick={() => go('login')}>Back to login</button>}
+      </nav>
+      {mode === 'login' && <p className="auth-invite-hint">Got a teammate invite? <button type="button" className="link" onClick={() => go('invite')}>Accept invite</button></p>}
     </main>
   );
 }
@@ -588,25 +601,29 @@ function DashboardPage({ project, go, isAdmin, onCreateProject }: {
         <div className="progress" role="progressbar" aria-valuenow={doneCount} aria-valuemin={0}
           aria-valuemax={totalCount} aria-label="Setup completeness">
           <span style={{ width: `${totalCount ? Math.round((doneCount / totalCount) * 100) : 0}%` }} /></div>
-        <ol>
-          {apiSteps ? apiSteps.map((step) => (
+        {(() => {
+          const steps = apiSteps
+            ? apiSteps.map((step) => ({ key: step.key, done: step.done, label: step.label + (!step.required ? ' (optional)' : ''),
+                hint: (step.done ? step.detail : (step.nextAction || step.detail))
+                  .replace(/balance (\d+) paise/, (_m, n) => `balance ₹${(Number(n) / 100).toFixed(2)}`),
+                action: !step.done && stepRoute[step.key]
+                  ? <button className="mini ghost" onClick={() => go(stepRoute[step.key])}>Open</button> : null }))
+            : agentSteps.map((step) => ({ key: step.label, done: step.done, label: step.label, hint: step.hint, action: step.action }));
+          const pending = steps.filter((x) => !x.done);
+          const done = steps.filter((x) => x.done);
+          const render = (step: typeof steps[number]) => (
             <li key={step.key} className={step.done ? 'done' : ''}>
-              <span className="check" aria-hidden="true">{step.done ? '✓' : '○'}</span>
-              <span className="step-text"><strong>{step.label}
-                {!step.required && <span className="muted"> (optional)</span>}</strong>
-                <span className="muted">{step.done ? step.detail : (step.nextAction || step.detail)}</span></span>
-              {!step.done && stepRoute[step.key] && (
-                <button className="mini ghost" onClick={() => go(stepRoute[step.key])}>Open</button>)}
-            </li>
-          )) : agentSteps.map((step) => (
-            <li key={step.label} className={step.done ? 'done' : ''}>
               <span className="check" aria-hidden="true">{step.done ? '✓' : '○'}</span>
               <span className="step-text"><strong>{step.label}</strong>
                 <span className="muted">{step.hint}</span></span>
               {step.action}
-            </li>
-          ))}
-        </ol>
+            </li>);
+          return <>
+            {pending.length > 0 && <ol>{pending.map(render)}</ol>}
+            {done.length > 0 && <details className="done-steps">
+              <summary>{done.length} done — show</summary><ol>{done.map(render)}</ol></details>}
+          </>;
+        })()}
       </div>
     )}
     {loading && !data ? <SkeletonCards count={6} /> : (
@@ -917,7 +934,7 @@ function InboxPage({ projectId, onUnread, meEmail, isAdmin }: { projectId: strin
       <label className="sr-only" htmlFor="inbox-search">Search conversations by name, number or last message</label>
       <input id="inbox-search" type="search" placeholder="Search name, phone number or any message…"
         value={search} onChange={(e) => setSearch(e.target.value)} />
-      <label htmlFor="inbox-triage">Triage
+      <label htmlFor="inbox-triage">Show
         <select id="inbox-triage" value={triage} onChange={(e) => setTriage(e.target.value)}>
           <option value="all">All chats</option>
           <option value="needs-human">Needs human reply</option>
@@ -935,10 +952,10 @@ function InboxPage({ projectId, onUnread, meEmail, isAdmin }: { projectId: strin
       ))}
       <button className="ghost" onClick={() => loadList().catch((e) => setListError(e.message))}>Refresh</button>
       <button className="ghost" aria-pressed={live} onClick={() => setLive(!live)}>
-        {live ? 'Live updates on (5s)' : 'Live updates off'}
+        {live ? '● Live' : 'Live off'}
       </button>
-      {updatedAt && <span className="muted">Updated {updatedAt.toLocaleTimeString('en-IN')}</span>}
-      <span className="muted">{visibleConvs.length} of {convs.length} chats</span>
+      {updatedAt && <span className="muted" title="Last updated">{updatedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</span>}
+      <span className="muted">{visibleConvs.length} chats</span>
     </div>
     <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="inbox">
@@ -1671,7 +1688,7 @@ function TemplatesPage({ projectId, isAdmin }: { projectId: string | null; isAdm
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   return (<><h2>Templates</h2>
-    <p className="muted">Templates are pre-approved messages for reaching customers outside the 24-hour reply window (reminders, offers, review requests). Meta must approve each one before it can be sent. Marketing templates cost more per message than utility — pick the honest category, Meta reclassifies wrong ones.</p>
+    <p className="muted">Pre-approved messages for outside the 24-hour window. Meta approves each template; marketing costs more than utility.</p>
     <ErrorBanner message={error} onRetry={reload} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
     {isAdmin && <div className="panel"><strong>New template</strong>
@@ -1879,7 +1896,7 @@ function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdm
   const confirmPreview = confirming?.preview;
   const confirmCanSend = !!confirmPreview && confirmPreview.canSend && !confirmBusy;
   return (<><h2>Campaigns</h2>
-    <p className="muted">Send an approved template to many opted-in customers at once (festive offers, announcements). The estimate below updates as you choose — always Preview the draft too before sending.</p>
+    <p className="muted">Send an approved template to opted-in customers. Preview the draft and cost before sending.</p>
     <ErrorBanner message={error} onRetry={reload} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
     {isAdmin && <div className="panel"><strong>New campaign</strong>
@@ -2274,7 +2291,7 @@ function ReportsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
       Ask your workspace owner/admin if you need a number from here.
     </EmptyState></>);
   return (<><h2>Reports</h2>
-    <p className="muted">How your WhatsApp is performing: messages in and out, bookings, wallet top-ups versus what Meta actually charged. All dates are IST (Asia/Kolkata).</p>
+    <p className="muted">Messages, bookings and Meta charges. Dates in IST.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="actions" role="group" aria-label="Report period">
@@ -2284,7 +2301,7 @@ function ReportsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
       ))}
       {isAdmin
         ? <button className="ghost" onClick={() => downloadReportCsv(projectId, range).catch((e) => setMsg(e.message))}>
-            Export CSV ({periodLabel})</button>
+            Export CSV</button>
         : <span className="muted">Export is owner/admin only.</span>}
       <button className="ghost" onClick={() => void load()}>Refresh</button>
     </div>
@@ -2423,7 +2440,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       Ask your workspace owner/admin for billing changes.
     </EmptyState></>);
   return (<><h2>Billing</h2>
-    <p className="muted">Two separate things: your monthly Akspira package (our service fee), and your wallet for Meta's per-message charges (Meta actuals, no Akspira markup; GST may apply on Meta's invoice). Pay by UPI/bank — no card needed.</p>
+    <p className="muted">Akspira package = our service fee. Wallet = Meta message charges at actuals, no markup. Pay by UPI/bank.</p>
     <ErrorBanner message={error} onRetry={load} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="panel">
@@ -2815,7 +2832,7 @@ function BookingsPage({ projectId, isAdmin }: { projectId: string | null; isAdmi
     </span>}
   </div>;
   return (<><h2>Bookings</h2>
-    <p className="muted">Appointments from WhatsApp plus phone/walk-in bookings you add here. Times shown in IST. Reminders go out automatically only when the readiness checks below pass; double-booked and outside-hours times are rejected.</p>
+    <p className="muted">WhatsApp + phone/walk-in appointments, IST. Reminders send only when readiness checks pass.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
     {readiness.length > 0
@@ -2823,10 +2840,10 @@ function BookingsPage({ projectId, isAdmin }: { projectId: string | null; isAdmi
           <ul>{readiness.map((r, i) => <li key={i}>{r}</li>)}</ul></div>
       : settings && <p className="muted">✓ Reminder readiness: reminders on, template approved{wallet ? `, wallet ${rs(wallet.balancePaise)}` : ''}.</p>}
     <div className="actions" role="group" aria-label="Booking status filter">
+      <button onClick={() => { setCreating(true); setCreateError(''); }}>+ Add booking</button>
       {(['confirmed', 'cancelled', 'completed', 'all'] as const).map((f) => (
         <button key={f} aria-pressed={filter === f} className={filter === f ? '' : 'ghost'} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
       ))}
-      <button onClick={() => { setCreating(true); setCreateError(''); }}>+ Add booking (phone/walk-in)</button>
       <button className="ghost" onClick={() => void load()}>Refresh</button>
     </div>
     <div className="composer inbox-search">
@@ -3106,7 +3123,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
       <button disabled={!email.includes('@')} onClick={invite}>Invite teammate</button>
     </div>}
     {lastToken && <p className="muted">Invite token (copy now): <code>{lastToken}</code><br />
-      Teammate opens this app → Accept invite → paste token + set password.</p>}
+      Teammate opens invite link (or login screen → Accept invite) → paste token + set password.</p>}
     {invites.map((i) => (
       <div className="row" key={i.id}>
         <span>{i.email}</span><span>{i.role}</span><span>{i.status}</span>

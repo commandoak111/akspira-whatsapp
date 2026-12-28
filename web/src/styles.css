@@ -70,12 +70,6 @@ code{overflow-wrap:anywhere;word-break:break-all;background:var(--brand-soft);
   border-radius:20px;box-shadow:var(--shadow-lg);text-align:center;border:1px solid var(--line)}
 .login h1{margin:0 0 8px;font-size:28px;font-weight:750;color:var(--brand-dark)}
 .login>p{color:var(--muted);margin:0 auto;max-width:36ch}
-.auth-tabs{display:flex;gap:4px;justify-content:center;margin:22px 0 16px;flex-wrap:wrap;
-  background:#f6ede3;padding:4px;border-radius:12px}
-.auth-tabs button{background:transparent;color:var(--ink-2);flex:1;padding:9px 8px;
-  font-size:14px;white-space:nowrap;box-shadow:none}
-.auth-tabs button:hover{background:rgba(255,255,255,.65)}
-.auth-tabs button.active{background:#fff;color:var(--brand-dark);box-shadow:var(--shadow)}
 .auth-form{display:flex;flex-direction:column;gap:11px;text-align:left}
 .auth-form label{font-weight:650;font-size:14px;margin-bottom:-4px}
 .auth-form input{width:100%}
@@ -307,8 +301,7 @@ tbody tr:hover{background:#fdf8f2}
 @keyframes modal-sheet-up{from{transform:translateY(36px)}to{transform:none}}
 @media (max-width:400px){
   .cards{gap:8px}.card{padding:12px}.card strong{font-size:20px}
-  .auth-tabs button{font-size:13px;padding:9px 4px}
-}
+  }
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
 }
@@ -356,10 +349,8 @@ table{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:to
 .checklist li>button{flex:none}
 .modal-sheet{overscroll-behavior:contain;scrollbar-width:thin}
 .modal-overlay{overscroll-behavior:contain}
-/* Auth: even 2x2 tabs at every width, card always leaves side gutter */
+/* Auth card always leaves side gutter */
 .login{width:min(430px,calc(100% - 28px));margin:clamp(20px,8vh,72px) auto}
-.auth-tabs{display:grid;grid-template-columns:1fr 1fr}
-.auth-tabs button{min-height:44px;white-space:normal;line-height:1.25}
 /* Short desktop/tablet heights: compact sidebar chrome, nav absorbs scroll */
 @media (max-height:700px) and (min-width:721px){
   aside{padding:12px 12px 8px}
@@ -513,4 +504,63 @@ input[type="time"]{max-width:100%}
 @media (max-width:720px){
   .saved-reply-manage .row .actions{margin-left:0;width:100%}
   .saved-reply-manage .row .actions button{flex:1}
+}
+
+/* Auth: clean single card, no tabs (Karuna feedback 2026-12-28) */
+.login{text-align:center}
+.login-icon{border-radius:14px;display:block;margin:0 auto 16px}
+.login h1{font-size:26px}
+.login>p{margin-bottom:24px}
+.auth-form input{min-height:48px}
+.auth-form>button[type=submit]{min-height:50px;font-size:16px;font-weight:700;margin-top:8px}
+.auth-links{display:flex;flex-direction:column;align-items:center;gap:6px;margin-top:20px;color:var(--muted);font-size:14.5px}
+.auth-links .link,.auth-invite-hint .link{background:none;border:0;color:var(--brand,#a63a2e);cursor:pointer;font:inherit;padding:10px 6px;min-height:44px;text-decoration:none}
+.auth-links .link:hover,.auth-invite-hint .link:hover{text-decoration:underline}
+.auth-links .link.strong{font-weight:700}
+.auth-links span{display:inline-flex;align-items:center;flex-wrap:wrap;justify-content:center}
+.auth-invite-hint{margin-top:14px;padding-top:14px;border-top:1px solid var(--border,#e7ded2);color:var(--muted);font-size:13px}
+.auth-invite-hint .link{min-height:44px;font-size:13px}
+
+/* ---------- UX review 2026-12-28: less clutter, content first ---------- */
+/* Page intro: one compact note, not a big dashed box pushing content down */
+.page>.muted{background:transparent;border:0;border-left:3px solid var(--marigold);
+  border-radius:0;padding:2px 0 2px 12px;text-align:left;margin:0 0 16px;max-width:72ch}
+.thread-list>.muted{padding:14px}
+/* Filter/action rows: compact chips in one scrollable row on mobile,
+   never huge full-width 2-column buttons */
+.actions,.chip-row{scrollbar-width:none}
+.actions::-webkit-scrollbar,.chip-row::-webkit-scrollbar{display:none}
+.done-steps{margin-top:12px}
+.done-steps summary{cursor:pointer;color:var(--muted);font-weight:650;min-height:44px;
+  display:flex;align-items:center}
+.done-steps ol{margin-top:6px;opacity:.85}
+.checklist ol{gap:10px}
+h2{margin-bottom:12px}
+.panel{margin-bottom:12px}
+.panel>strong{display:block;margin-bottom:4px}
+@media (max-width:720px){
+  .page{padding-top:16px}
+  h2{font-size:20px;margin-bottom:10px}
+  .page>.muted{font-size:13px;margin-bottom:12px}
+  .actions{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px;margin-bottom:10px;
+    -webkit-overflow-scrolling:touch}
+  .actions button{flex:0 0 auto;width:auto;min-height:44px;padding:9px 16px}
+  .actions label{flex:0 0 auto}
+  .row .actions{flex-wrap:wrap;overflow:visible}
+  .row .actions button{flex:1 1 120px}
+  .chip-row{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  .chip-row>*{flex:0 0 auto}
+  .panel{padding:15px 14px}
+  .composer{gap:8px;margin:10px 0}
+  .composer input,.composer select{min-height:48px}
+  aside nav button{padding:9px 11px;font-size:13px}
+  .cards{gap:9px}
+  .card{padding:13px}
+  .checklist li>button{flex:0 0 auto;margin-left:40px;width:auto;padding-inline:22px}
+  .empty-state{padding:20px 16px}
+  .thread-row{padding:11px 13px}
+}
+@media (min-width:721px){
+  .actions button{min-height:42px}
+  .page>.muted{margin-top:-4px}
 }
