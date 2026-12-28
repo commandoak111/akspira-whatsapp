@@ -30,8 +30,9 @@ test('dental booking happy path: hi -> price -> book -> name -> treatment -> dat
     assert.match(r.replies[0].body, /Confirmed nga, Karuna/);
     assert.ok(r.booking?.id);
     const bookings = await app.call('GET', '/bookings', undefined, token);
-    assert.equal(bookings.json.length, 1);
-    assert.equal(bookings.json[0].treatment, 'Cleaning');
+    // Wave3 seed ships 7 mock bookings; this flow adds the 8th.
+    assert.equal(bookings.json.length, 8);
+    assert.ok(bookings.json.some((b: any) => b.customerName === 'Karuna' && b.treatment === 'Cleaning'));
     const jobs = await app.call('GET', '/jobs', undefined, token);
     const names = jobs.json.map((j: any) => j.name);
     assert.ok(names.includes('appointment.reminder'));

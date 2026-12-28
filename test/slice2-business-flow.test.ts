@@ -398,8 +398,8 @@ test('slice2: campaign preview (recipients/params/cost) + test-send-to-self mock
     assert.equal(preview.json.totalContacts, 2);
     assert.equal(preview.json.recipientCount, 1);
     assert.equal(preview.json.excludedOptedOut, 1);
-    assert.equal(preview.json.unitCostPaise, 80); // marketing placeholder rate
-    assert.equal(preview.json.totalCostPaise, 80);
+    assert.equal(preview.json.unitCostPaise, 86); // marketing 86.31p researched, rounded
+    assert.equal(preview.json.totalCostPaise, 86);
     assert.equal(preview.json.walletSufficient, true);
     assert.equal(preview.json.canSend, true);
     assert.deepEqual(preview.json.sample[0].params, ['Priya', 'Camp Salon', '20% off haircut this week']);
@@ -414,7 +414,7 @@ test('slice2: campaign preview (recipients/params/cost) + test-send-to-self mock
     assert.match(testSend.json.renderedBody, /Vanakkam Owner!/);
     assert.match(testSend.json.note, /Mock dispatch/);
     const walletAfter = (await app.call('GET', `/wallet?projectId=${biz.projectId}`, undefined, biz.token)).json.balancePaise;
-    assert.equal(walletBefore - walletAfter, 80);
+    assert.equal(walletBefore - walletAfter, 86);
 
     // Real campaign send stores resolved params per recipient.
     const sent = await app.call('POST', `/campaigns/${campaign.json.id}/send`, {}, biz.token);

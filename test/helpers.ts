@@ -4,7 +4,9 @@ import { loadConfig } from '../src/config.ts';
 import { seedDemo } from '../src/seed.ts';
 
 export async function startTestApp() {
-  const config = loadConfig({ ...process.env, JWT_SECRET: 'test-secret', WEBHOOK_VERIFY_TOKEN: 'test-verify', META_APP_SECRET: 'test-app-secret', PLATFORM_ADMIN_EMAILS: 'demo@akspira.local', PAYMENT_WEBHOOK_SECRET: 'test-payment-secret' });
+  // Explicit minimal env (BUG-12): never inherit shell DATABASE_URL /
+  // REDIS_URL / META_ACCESS_TOKEN, or tests could touch real services.
+  const config = loadConfig({ JWT_SECRET: 'test-secret', WEBHOOK_VERIFY_TOKEN: 'test-verify', META_APP_SECRET: 'test-app-secret', PLATFORM_ADMIN_EMAILS: 'demo@akspira.local', PAYMENT_WEBHOOK_SECRET: 'test-payment-secret' } as NodeJS.ProcessEnv);
   const ctx: AppContext = createContext(config);
   const seeded = seedDemo(ctx)!;
   const server = createServer(createHandler(ctx));

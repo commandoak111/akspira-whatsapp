@@ -100,7 +100,7 @@ test('team-a wallet: sequential double-spend blocked, balance never negative or 
   try {
     const token = await app.login();
     const projectId = app.seeded.project.id;
-    app.ctx.store.walletBalances.set(projectId, 15); // exactly one utility template (15p)
+    app.ctx.store.walletBalances.set(projectId, 12); // exactly one utility template (12p)
     const first = await app.call('POST', '/messages/template',
       { contactId: app.seeded.contact.id, templateId: app.seeded.templates.reminder.id }, token);
     assert.equal(first.status, 201);

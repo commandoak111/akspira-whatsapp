@@ -13,6 +13,7 @@ const MAP_COLLECTIONS = [
   'templates', 'flows', 'campaigns', 'bookings', 'campaignRecipients',
   'refreshTokens', 'passwordResets', 'products', 'idempotencyKeys',
   'mediaAssets', 'projectSettings', 'billingOrders', 'paymentWebhookEvents',
+  'userInvites', 'savedReplies',
 ] as const;
 
 export interface StoreSnapshot {
@@ -51,7 +52,7 @@ export function restoreStoreSnapshot(snapshot: StoreSnapshot, target = new Store
     const map = target[name] as unknown as Map<string, Record<string, unknown>>;
     map.clear();
     for (const row of (snapshot.collections[name] || []) as Array<Record<string, unknown>>) {
-      const key = name === 'refreshTokens' || name === 'passwordResets'
+      const key = name === 'refreshTokens' || name === 'passwordResets' || name === 'userInvites'
         ? String(row.tokenHash)
         : name === 'idempotencyKeys'
           ? `${row.tenantId}|${row.scope}|${row.key}`

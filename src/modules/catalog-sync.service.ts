@@ -48,7 +48,7 @@ export class CatalogSyncService {
 
   private projectProducts(tenantId: string, projectId: string): Product[] {
     return [...this.store.products.values()]
-      .filter((p) => p.tenantId === tenantId && p.projectId === projectId)
+      .filter((p) => p.tenantId === tenantId && p.projectId === projectId && !p.deletedAt)
       .sort((a, b) => a.retailerId.localeCompare(b.retailerId));
   }
 

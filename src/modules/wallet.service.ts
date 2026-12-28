@@ -17,13 +17,65 @@ import { AppError, badRequest, conflict, notFound } from '../core/errors.ts';
  *   a caller-supplied referenceId so a repeated refund for the same send
  *   attempt credits back exactly once.
  */
+export interface WalletOptions {
+  nowFn?: () => number;
+  /** Free service replies per project per IST calendar month (Meta: 1,000/number). */
+  freeServicePerMonth?: number;
+}
+
+/** IST calendar-month key (YYYY-MM) for an instant — Meta free-service window. */
+export function istMonthKey(ms: number): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit',
+  }).format(new Date(ms));
+  return parts; // en-CA gives YYYY-MM
+}
+
 export class WalletService {
   store: Store;
   rates: Record<MessageCategory, number>;
+  nowFn: () => number;
+  freeServicePerMonth: number;
   private locks = new Map<string, Promise<unknown>>();
-  constructor(store: Store, rates: Record<MessageCategory, number>) {
+  constructor(store: Store, rates: Record<MessageCategory, number>, opts: WalletOptions = {}) {
     this.store = store;
     this.rates = rates;
+    this.nowFn = opts.nowFn || (() => Date.now());
+    this.freeServicePerMonth = opts.freeServicePerMonth ?? 1000;
+  }
+
+  /**
+   * Service messages already counted against this month's free allowance
+   * for a project: service debits (paid or Rs.0 free) minus service
+   * refunds, in the current IST month. Ledger-derived, so it survives
+   * Postgres reload with no extra table.
+   */
+  serviceUsedThisMonth(projectId: string): number {
+    // IST has no DST: month window is a fixed UTC+5:30 offset range.
+    const [y, m] = istMonthKey(this.nowFn()).split('-').map(Number);
+    const startMs = Date.UTC(y, m - 1, 1) - 5.5 * 60 * 60 * 1000;
+    const endMs = Date.UTC(y, m, 1) - 5.5 * 60 * 60 * 1000;
+    let used = 0;
+    for (const e of this.store.walletLedger) {
+      if (e.projectId !== projectId) continue;
+      const t = new Date(e.createdAt).getTime();
+      if (t < startMs || t >= endMs) continue;
+      if (e.category === 'service') used += 1;
+      else if (e.category === 'adjustment' && e.reason.startsWith('Refund (service)')) used -= 1;
+    }
+    return Math.max(0, used);
+  }
+
+  serviceAllowance(projectId: string) {
+    const used = this.serviceUsedThisMonth(projectId);
+    return {
+      freePerMonth: this.freeServicePerMonth,
+      usedThisMonth: used,
+      remainingFree: Math.max(0, this.freeServicePerMonth - used),
+      month: istMonthKey(this.nowFn()),
+      timezone: 'Asia/Kolkata',
+      nextServiceCostPaise: used < this.freeServicePerMonth ? 0 : (this.rates.service ?? 0),
+    };
   }
 
   balancePaise(projectId: string): number {
@@ -70,7 +122,14 @@ export class WalletService {
   /** Debit one message. Throws BEFORE any send if balance is insufficient. */
   debitMessage(tenantId: string, projectId: string, category: MessageCategory, reason: string,
     referenceId?: string): number {
-    const cost = this.rates[category];
+    let cost = this.rates[category];
+    // Wave2: first N service replies/month/project are free (Meta rule).
+    // A Rs.0 ledger entry is still written so the count is durable and
+    // auditable; a failed dispatch refunds via a service adjustment entry
+    // (see refundMessage) which restores the free slot.
+    const freeService = category === 'service'
+      && this.serviceUsedThisMonth(projectId) < this.freeServicePerMonth;
+    if (freeService) cost = 0;
     if (!Number.isInteger(cost) || cost < 0) {
       // Misconfigured/missing rate must fail loudly BEFORE touching the
       // balance: undefined/NaN here previously poisoned the wallet to NaN.
@@ -85,7 +144,9 @@ export class WalletService {
     this.store.walletBalances.set(projectId, after);
     this.store.walletLedger.push({
       id: this.store.id(), tenantId, projectId, amountPaise: -cost, category,
-      reason, balanceAfterPaise: after, createdAt: this.store.now(), referenceId: referenceId ?? null,
+      reason: freeService ? `${reason} (free service allowance)` : reason,
+      balanceAfterPaise: after, createdAt: new Date(this.nowFn()).toISOString(),
+      referenceId: referenceId ?? null,
     });
     return cost;
   }
@@ -93,7 +154,20 @@ export class WalletService {
   /** Credit back a debit when Meta dispatch fails, so clients never pay for unsent messages. */
   refundMessage(tenantId: string, projectId: string, category: MessageCategory, costPaise: number, reason: string,
     referenceId?: string): number {
-    if (!Number.isFinite(costPaise) || costPaise <= 0) return this.balancePaise(projectId);
+    if (!Number.isFinite(costPaise) || costPaise < 0) return this.balancePaise(projectId);
+    if (costPaise === 0) {
+      // Free service message that failed to dispatch: record a Rs.0
+      // service refund so the free slot is restored (idempotent by ref).
+      if (category === 'service' && referenceId
+        && !this.store.walletLedger.some((e) => e.referenceId === referenceId && e.category === 'adjustment')) {
+        this.store.walletLedger.push({
+          id: this.store.id(), tenantId, projectId, amountPaise: 0, category: 'adjustment',
+          reason: `Refund (service): ${reason}`, balanceAfterPaise: this.balancePaise(projectId),
+          createdAt: new Date(this.nowFn()).toISOString(), referenceId,
+        });
+      }
+      return this.balancePaise(projectId);
+    }
     if (referenceId) {
       // Idempotent refund: the same failed send attempt refunded twice
       // (double catch / retried error handling) credits back once only.

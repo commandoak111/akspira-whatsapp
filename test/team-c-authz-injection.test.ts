@@ -60,7 +60,7 @@ test('team-c cross-tenant: read/write/delete-ish access to other tenant resource
       ['GET', `/projects/${pid}/settings`],
       ['PATCH', `/projects/${pid}/settings`, { businessName: 'Hacked' }],
       ['POST', `/projects/${pid}/meta`, { wabaId: 'evil' }],
-      ['POST', `/projects/${pid}/media/upload`, { filename: 'x.png', mimeType: 'image/png', base64: 'aGk=' }],
+      ['POST', `/projects/${pid}/media/upload`, { filename: 'x.png', mimeType: 'image/png', base64: 'iVBORw0KGgo=' /* real PNG signature; Wave3 sniffing rejects 'hi' as png */ }],
       ['GET', `/projects/${pid}/onboarding/status`],
       ['GET', `/projects/${pid}/catalog/sync-report`],
       ['GET', `/wallet?projectId=${pid}`],
@@ -249,7 +249,7 @@ test('team-c path traversal: media filename cannot influence the storage key', a
     const a = await app.login();
     const pid = app.seeded.project.id;
     const up = await app.call('POST', `/projects/${pid}/media/upload`, {
-      filename: '../../../../etc/passwd.png', mimeType: 'image/png', base64: 'aGk=',
+      filename: '../../../../etc/passwd.png', mimeType: 'image/png', base64: 'iVBORw0KGgo=' /* real PNG signature; Wave3 sniffing rejects 'hi' as png */,
     }, a);
     assert.equal(up.status, 201);
     const assets = (await app.call('GET', '/media/assets', undefined, a)).json;
@@ -266,7 +266,7 @@ test('team-c BUG: media filename is sanitised before storage/audit/Meta upload',
     const a = await app.login();
     const pid = app.seeded.project.id;
     await app.call('POST', `/projects/${pid}/media/upload`, {
-      filename: '../../../../etc/passwd.png', mimeType: 'image/png', base64: 'aGk=',
+      filename: '../../../../etc/passwd.png', mimeType: 'image/png', base64: 'iVBORw0KGgo=' /* real PNG signature; Wave3 sniffing rejects 'hi' as png */,
     }, a);
     const assets = (await app.call('GET', '/media/assets', undefined, a)).json;
     assert.ok(!String(assets[0].filename).includes('/'),

@@ -204,10 +204,15 @@ export class BusinessSettingsService {
   view(tenantId: string, projectId: string) {
     const project = this.contacts.getProject(tenantId, projectId);
     const settings = this.ensure(project);
+    const allows = planAllowsBooking(project.package);
     return {
       ...settings,
       package: project.package,
-      planAllowsBooking: planAllowsBooking(project.package),
+      planAllowsBooking: allows,
+      // Wave4 BUG-QA2: package includes booking but the toggle is off
+      // (legacy upgrade / deliberate off) — UI prompts instead of the
+      // paid feature looking broken.
+      bookingNeedsEnable: allows && !settings.bookingEnabled,
     };
   }
 }

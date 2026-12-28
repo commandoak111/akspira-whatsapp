@@ -189,6 +189,26 @@ export interface Product {
   catalogSyncStatus?: CatalogSyncStatus;
   catalogSyncedAt?: string | null;
   catalogSyncError?: string | null;
+  /** Wave5 soft delete: pg-sync upserts rows, it cannot propagate a hard
+   *  delete, so deleted rows stay with deletedAt set and every read path
+   *  filters them out. The SKU can then be re-created (partial unique
+   *  index in migration 011). */
+  deletedAt?: string | null;
+}
+
+/**
+ * Wave5: team-shared saved reply (canned response) for the operator inbox.
+ * Tenant + project scoped; previously these lived only in one browser's
+ * localStorage, so teammates never saw each other's replies. Soft-deleted
+ * for the same pg-sync reason as Product.deletedAt.
+ */
+export interface SavedReply {
+  id: string; tenantId: string; projectId: string;
+  label: string; body: string;
+  sortOrder: number;
+  createdBy: string; // actor email; creator-or-admin may edit/delete
+  createdAt: string; updatedAt: string;
+  deletedAt?: string | null;
 }
 
 /** Stage 4 catalog sync state per product (Meta Catalog API). */
@@ -198,6 +218,8 @@ export type CatalogSyncStatus = 'never' | 'pending' | 'synced' | 'error' | 'miss
 export interface IdempotencyRecord {
   id: string; tenantId: string; scope: string; key: string;
   requestHash: string; status: number; responseJson: string; createdAt: string;
+  /** Wave3 TTL: replay window end. Null/absent on pre-009 rows = createdAt + TTL. */
+  expiresAt?: string | null;
 }
 
 /** Stage 4 stored media asset (inbound download / outbound upload metadata). */

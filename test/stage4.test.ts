@@ -54,7 +54,7 @@ test('embedded signup: extract code + login options + state machine', () => {
 // ---------- helpers for live-client fakes ----------
 function liveContext(fetchFn: FetchLike) {
   const config = loadConfig({
-    ...process.env, JWT_SECRET: 'test-secret', META_ACCESS_TOKEN: 'test-token',
+    ...process.env, JWT_SECRET: 'test-secret', META_ACCESS_TOKEN: 'test-token', META_PLATFORM_PHONE_NUMBER_ID: 'phone-123', META_PLATFORM_WABA_ID: 'waba-123',
     TOKEN_ENCRYPTION_KEY: 'test-encryption-key-123456', META_APP_ID: 'app-123',
     META_EMBEDDED_SIGNUP_CONFIG_ID: 'cfg-1',
   });
@@ -97,15 +97,15 @@ test('catalog sync: push marks synced + handles; pull flags missing/extra; repor
   };
   const { ctx, seeded } = liveContext(fetchFn);
   const pushed = await ctx.catalogSync.pushToMeta(seeded.tenant.id, seeded.project.id, 'owner@test.in');
-  assert.equal(pushed.pushed, 2);
+  assert.equal(pushed.pushed, 3); // Wave3 seed dental catalogue
   assert.deepEqual(pushed.handles, ['h1']);
   assert.equal(calls[0].body.requests[0].retailer_id, 'DENTAL-CLEANING');
-  assert.equal(pushed.report.byStatus.synced, 2);
+  assert.equal(pushed.report.byStatus.synced, 3);
 
   const pulled = await ctx.catalogSync.pullFromMeta(seeded.tenant.id, seeded.project.id, 'owner@test.in');
   assert.equal(pulled.remoteCount, 2);
   assert.deepEqual(pulled.extraOnMeta, ['META-ONLY']);
-  assert.equal(pulled.report.byStatus.missing_on_meta, 1, 'DENTAL-CONSULT not on Meta');
+  assert.equal(pulled.report.byStatus.missing_on_meta, 2, 'DENTAL-CONSULT + DENTAL-WHITENING not on Meta');
   assert.equal(pulled.report.byStatus.synced, 1);
 });
 
@@ -118,7 +118,7 @@ test('catalog sync: mock project fails clearly, no fake synced state', async () 
     assert.equal(r.status, 400); // no catalogId on demo project
     const report = await app.call('GET', `/projects/${projects.json[0].id}/catalog/sync-report`, undefined, token);
     assert.equal(report.status, 200);
-    assert.equal(report.json.byStatus.never, 2);
+    assert.equal(report.json.byStatus.never, 3);
   } finally { app.close(); }
 });
 
@@ -164,7 +164,7 @@ test('media service: mock upload labelled, inbound download dedupes + limits', a
     const token = await app.login();
     const projects = await app.call('GET', '/projects', undefined, token);
     const pid = projects.json[0].id;
-    const png = Buffer.from([137, 80, 78, 71]).toString('base64');
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]).toString('base64'); // real PNG signature (Wave3 sniffing)
     const up = await app.call('POST', `/projects/${pid}/media/upload`,
       { filename: 'a.png', mimeType: 'image/png', base64: png }, token);
     assert.equal(up.status, 201);
@@ -180,11 +180,11 @@ test('media service: mock upload labelled, inbound download dedupes + limits', a
   // Inbound download with fake Meta
   const fetchFn: FetchLike = async (url) => {
     if (url.endsWith('/media-in-1')) {
-      return { status: 200, json: async () => ({ url: 'https://lookaside.example/dl', mime_type: 'image/jpeg', file_size: 4 }) };
+      return { status: 200, json: async () => ({ url: 'https://lookaside.fbsbx.com/dl', mime_type: 'image/jpeg', file_size: 4 }) };
     }
     return {
       status: 200, json: async () => ({}),
-      arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer,
+      arrayBuffer: async () => new Uint8Array([0xff, 0xd8, 0xff, 0xe0]).buffer, // JPEG magic (Wave3 sniffing)
       headers: { get: () => 'image/jpeg' },
     };
   };
@@ -248,7 +248,9 @@ test('hardening: security headers, CORS allowlist, body size 413', async () => {
     const res = await fetch(`${app.base}/health`, { headers: { origin: 'https://app.akspira.in' } });
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(res.headers.get('x-frame-options'), 'DENY');
-    assert.equal((await res.json()).stage, 4);
+    const healthJson = await res.json();
+    assert.equal(healthJson.stage, 5);
+    assert.equal(healthJson.version, '0.6.0');
     const big = await app.call('POST', '/auth/login', 'x'.repeat(1_100_000));
     assert.equal(big.status, 413);
   } finally { app.close(); }

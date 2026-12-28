@@ -1,10 +1,13 @@
 export class AppError extends Error {
   status: number;
   code: string;
-  constructor(status: number, code: string, message: string) {
+  /** Extra response headers (e.g. Retry-After on 429). */
+  headers?: Record<string, string>;
+  constructor(status: number, code: string, message: string, headers?: Record<string, string>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.headers = headers;
   }
 }
 export const badRequest = (m: string) => new AppError(400, 'bad_request', m);

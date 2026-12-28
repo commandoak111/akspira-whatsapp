@@ -17,8 +17,10 @@ import { createHash } from 'node:crypto';
  * cross-process transaction/locking, full-collection upsert per mutation
  * (fine at MVP scale: hundreds of clients, small collections; optimise with
  * dirty-tracking or a true async repository before high write volume).
- * Deletions are not propagated (no hard-delete features exist yet; opt-out /
- * cancel are status updates). Wallet balance is derived from the ledger.
+ * Deletions are not propagated, so delete features are SOFT deletes
+ * (deletedAt timestamp upserted like any other field; reads filter it
+ * out — saved replies + products, Wave5). Wallet balance is derived
+ * from the ledger.
  */
 
 interface EntityDef {
@@ -54,6 +56,7 @@ export const ENTITY_DEFS: EntityDef[] = [
   { table: 'billing_orders', collection: 'billingOrders', kind: 'map' },
   { table: 'payment_webhook_events', collection: 'paymentWebhookEvents', kind: 'map', keyBy: 'eventKey' },
   { table: 'user_invites', collection: 'userInvites', kind: 'map', keyBy: 'tokenHash' },
+  { table: 'saved_replies', collection: 'savedReplies', kind: 'map' },
 ];
 
 const camelToSnake = (s: string) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);

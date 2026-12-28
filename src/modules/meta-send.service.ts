@@ -16,6 +16,9 @@ export function isWithinServiceWindow(contact: Contact, now = new Date()): boole
 export interface MetaSendOptions {
   /** Global fallback token (env META_ACCESS_TOKEN). Null => mock mode. */
   accessToken?: string | null;
+  /** Wave2: env token usable ONLY for this platform-owned phoneNumberId. */
+  platformPhoneNumberId?: string | null;
+  platformWabaId?: string | null;
   graphVersion?: string;
   baseUrl?: string;
   tokenEncryptionKey?: string | null;
@@ -55,8 +58,14 @@ export class MetaSendService {
         throw new AppError(500, 'token_key_missing', 'Meta connection is misconfigured for this project; contact Akspira support');
       }
       token = decryptSecret(project.metaTokenEncrypted, this.opts.tokenEncryptionKey);
-    } else {
-      token = this.opts.accessToken ?? null;
+    } else if (this.opts.accessToken
+      && this.opts.platformPhoneNumberId
+      && project.phoneNumberId === this.opts.platformPhoneNumberId
+      && (!this.opts.platformWabaId || project.wabaId === this.opts.platformWabaId)) {
+      // Env token is bound to the platform-owned number only. A tenant
+      // typing someone else's phoneNumberId gets mock mode, never a live
+      // client with the platform token (BUG-2).
+      token = this.opts.accessToken;
     }
     if (!token) return null;
     return new MetaClient({
@@ -65,7 +74,10 @@ export class MetaSendService {
     });
   }
 
-  get liveMode(): boolean { return Boolean(this.opts.accessToken || this.opts.clientFactory); }
+  get liveMode(): boolean {
+    return Boolean(this.opts.clientFactory
+      || (this.opts.accessToken && this.opts.platformPhoneNumberId));
+  }
 
   private async dispatch(
     contact: Contact, body: string, category: MessageCategory, type: string,

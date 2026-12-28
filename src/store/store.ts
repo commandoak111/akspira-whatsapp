@@ -3,7 +3,7 @@ import type {
   AuditEntry, Booking, Campaign, Contact, Conversation, Flow, Message,
   CampaignRecipient, PasswordResetRecord, Project, RefreshTokenRecord,
   Product, Template, Tenant, User, WalletLedgerEntry, IdempotencyRecord, MediaAsset,
-  ProjectSettings, BillingOrder, PaymentWebhookEvent, UserInvite,
+  ProjectSettings, BillingOrder, PaymentWebhookEvent, UserInvite, SavedReply,
 } from './types.ts';
 
 /**
@@ -39,6 +39,7 @@ export class Store {
   billingOrders = new Map<string, BillingOrder>();
   paymentWebhookEvents = new Map<string, PaymentWebhookEvent>(); // key: provider|eventId
   userInvites = new Map<string, UserInvite>(); // key: tokenHash
+  savedReplies = new Map<string, SavedReply>();
 
   id(): string { return randomUUID(); }
   now(): string { return new Date().toISOString(); }

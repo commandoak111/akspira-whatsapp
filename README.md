@@ -1,4 +1,4 @@
-# Akspira WhatsApp — TypeScript platform (v0.5.0, pilot hardening)
+# Akspira WhatsApp — TypeScript platform (v0.6.0, pilot hardening)
 
 Stack approved by Karuna 2026-12-26: **TypeScript everywhere — Node API + PostgreSQL + Redis/BullMQ + React.**
 This supersedes the Angular/.NET skeleton (`akspira-whatsapp-app-dotnet/`, reference only) and the
@@ -32,12 +32,45 @@ QA security/load report). Not deployed; external gates: free staging signups, Me
 verification/display-name/templates, live Postgres/Redis/Meta smoke, payment provider,
 verified Meta rates. See docs/qa-security-load-2026-12-28.md.
 
+### v0.6.0 overnight waves 2–4 (2026-12-28)
+Wave2: cross-tenant Meta-id claim protection (phone/WABA, Wave4 adds
+catalogId — format + uniqueness 409, DB unique indexes migrations 009/010),
+env token bound to `META_PLATFORM_PHONE_NUMBER_ID`/`META_PLATFORM_WABA_ID`,
+milli-paise rate truth (marketing 86.31p, utility/auth/service 11.5p ex-GST,
++18% GST exposed not debited, 1,000 free service/month — all UNVERIFIED until
+Karuna confirms Meta pricing), onboarding completeness, campaign draft truth.
+Wave3: general + auth rate limits, `TRUST_PROXY` hop handling, bounded
+idempotency, media sniffing/host allowlist, final public legal pages
+(privacy/terms/data-deletion, effective 2026-12-28), rich demo seed,
+`/health` version identity. Wave4: Starter→Growth auto-enables
+booking/reminder/review defaults (+ completeness/settings prompt if off),
+Cloudflare Pages `web/public/_headers` (CSP allowing Facebook embedded-signup
+domains, frame/HSTS/referrer/permissions), Venue apple-touch-icon + manifest.
+**172/172 tests**, typecheck + web build + backup smoke pass; final UI
+harness (`screenshots-overnight/final-*`, 12 routes desktop 1440 + mobile 390,
+320/1920 spot checks, legal pages) shows no horizontal overflow.
+Wave5 (extra depth, local only — not pushed/deployed): team-shared saved
+replies API (`GET/POST/PATCH/DELETE /saved-replies`, tenant+project scoped,
+creator-or-admin edit/delete, soft delete, migration 011) with inbox UI,
+one-time localStorage migration + offline browser fallback; Products
+edit/delete (soft delete, SKU re-create) + catalogue readiness checklist
+(`GET /projects/:id/catalog/readiness`); Audit facet dropdowns + IST date
+range + load-more; Flows dental/boutique/salon presets, plain-language
+flow-check validation, simulator quick taps + tappable bot buttons +
+contact picker; Settings service-line validation. Agent gating kept
+(readiness/saved-replies read for agents; manage/sync/simulate/presets
+owner-admin or creator). **177/177 tests**, typecheck + web build pass;
+`screenshots-wave5/` desktop 1440 + mobile 390, overflow 0.
+Free staging is deployed (Pages + Render + Neon + Upstash, mock Meta sends);
+production client onboarding still waits Meta business verification /
+app review, verified rates + GST decision, and a real payment provider.
+
 ## Run locally
 
 ```bash
 cd akspira-whatsapp-ts
 npm install        # devDeps only: typescript + @types/node (~8 s)
-npm test           # node:test suite (139 tests)
+npm test           # node:test suite (see Status above for current count)
 npm run typecheck  # tsc --noEmit
 npm start          # API on http://localhost:4174, demo seeded
 ```
@@ -81,7 +114,7 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
   status callbacks
 - Mock Meta send enforcing: opt-out block, 24-hour service window (free-form blocked outside,
   template required), approved-template-only, wallet debit before send
-- Wallet ledger: per-category debit (placeholder rates in `src/config.ts` — verify Meta pricing),
+- Wallet ledger: per-category debit (researched milli-paise rates in `src/config.ts`, ex-GST, UNVERIFIED — verify Meta pricing before billing),
   insufficient-balance block before send, top-up, balance-after on every entry
 - Campaigns: opted-in audience by tag, total-cost wallet check before first send
 - Queue abstraction (`JobQueue`) with in-memory adapter; reminder (T-2h) and review (T+2h)
@@ -127,7 +160,7 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
   send/pause/resume/cancel, products, onboarding status in Settings; build verified
 - **Deploy prep**: prod/dev compose profiles, non-root Dockerfile + healthcheck,
   `/health` + `/ready`, graceful shutdown (API + worker), structured JSON logging
-  with secret redaction, privacy/terms drafts (`docs/`, served at `/privacy` `/terms`),
+  with secret redaction, privacy/terms/data-deletion pages (final, effective 2026-12-28; `web/public/*.html` + API `/privacy` `/terms` `/data-deletion`, markdown mirrors in `docs/`),
   staging runbook (`docs/staging-runbook.md`) — **nothing deployed**
 - **Stage 4 embedded signup UI** (`web/src/embedded-signup.ts`): Meta JS SDK
   loaded dynamically, FB.login with config_id, WA_EMBEDDED_SIGNUP sessionInfo
@@ -146,7 +179,7 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
 - **Stage 4 audit + email**: `GET /audit` (actor/action/date filters,
   owner/admin) + Audit UI page; password-reset email provider abstraction
   (console/none; real SES/SMTP after sender approval, no real sending yet);
-  legal pages marked DRAFT FOR OWNER REVIEW with support-email placeholder
+  legal pages finalised in Wave3 (no draft marking; WhatsApp contact +91 91235 40915)
 - **Stage 4 hardening**: security headers, CORS allowlist (`CORS_ORIGINS`),
   body-size limit 413 (`MAX_BODY_BYTES`), webhook replay window
   (`WEBHOOK_MAX_EVENT_AGE_SECONDS`, default 7d), Idempotency-Key replay on
@@ -224,12 +257,23 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
   (same `alerts()` source), fed by `phone_number_quality_update` /
   `account_update` webhooks. Original Akspira theme + in-app modals kept.
 
-## Env vars (Stage 2 + 3 + 4 additions)
+## Env vars (v0.6.0)
 
-`META_ACCESS_TOKEN` (unset = mock), `META_GRAPH_VERSION` (default v21.0),
-`META_API_BASE_URL`, `TOKEN_ENCRYPTION_KEY` (>=16 chars, required to store project tokens),
+Full table with required/secret/failure mode: `docs/env-checklist.md`;
+placeholders for all of them: `.env.example`. Highlights:
+`META_ACCESS_TOKEN` (unset = mock; if set, bound to
+`META_PLATFORM_PHONE_NUMBER_ID`, optional `META_PLATFORM_WABA_ID` must also
+match), `META_GRAPH_VERSION` (default v21.0), `META_API_BASE_URL`,
+`TOKEN_ENCRYPTION_KEY` (>=16 chars, required to store project tokens),
 `DEV_MODE` (never true in prod), `BROADCAST_RATE_PER_MINUTE` (default 60),
-`DATABASE_URL`, `REDIS_URL` (unset = in-memory queue).
+`DATABASE_URL`, `REDIS_URL` (unset = in-memory store/queue), `TRUST_PROXY`
+(trusted proxy hops: 1 = Render, 2 = Cloudflare+Render),
+`RATE_LIMIT_PER_MINUTE` (3000) + `AUTH_RATE_LIMIT_PER_MINUTE` (120),
+`MEDIA_MAX_BODY_BYTES`, `IDEMPOTENCY_TTL_HOURS`/`IDEMPOTENCY_MAX_RECORDS`,
+rates `META_RATE_<CAT>_MILLI_PAISE` (marketing 86310, others 11500, ex-GST,
+UNVERIFIED) + `META_GST_RATE_PERCENT` (18, exposed not debited) +
+`META_FREE_SERVICE_PER_MONTH` (1000) + `META_RATES_VERIFIED` (false until
+owner-verified). Web build only: `VITE_API_BASE` (Pages, public).
 
 ## Remaining gaps (not done, not faked)
 
@@ -245,11 +289,14 @@ Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run 
    after KYC. S3 + HTTP/SES email adapters built (Slice 3) but need real
    bucket/provider credentials + sender domain to go live; WhatsApp Flows
    not built.
-5. Deploy itself: host account, domain/HTTPS, Meta business verification /
-   display-name / app review, privacy/terms owner review + support email,
-   CI workflow file still needs GitHub App workflow permission to push.
-6. Verify Meta per-message rates for India, set `META_RATE_*_PAISE` +
-   `META_RATES_VERIFIED=true` before billing clients.
+5. Production gates: owned domain/HTTPS, Meta business verification /
+   display-name / app review (legal pages are final; support contact is the
+   WhatsApp Business number), CI workflow file still needs GitHub App
+   workflow permission to push. Free staging is live but pre-v0.6.0 until
+   the coordinator deploys this build (verify `_headers` + apple-touch-icon
+   content-type after deploy, not just status).
+6. Verify Meta per-message rates for India, set `META_RATE_*_MILLI_PAISE` +
+   `META_RATES_VERIFIED=true` and decide GST recovery before billing clients.
 7. No real payment provider chosen yet: manual approval + generic webhook
    abstraction only. Provider payload mapping + GST invoicing pending owner
    decision. Restore drill against live Postgres pending staging host.

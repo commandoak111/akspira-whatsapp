@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { api, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage } from './api';
+import { api, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT } from './api';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
   pollDelayMs, readyToExchange, signupReducer,
@@ -137,10 +137,97 @@ const fmtWhen = (iso?: string | null) =>
 const humanStatus = (v?: string | null) =>
   v ? v.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : '—';
 
+
+/* ---- Wave 2 helpers: template params, IST ranges, honest cost estimates ---- */
+const paramCount = (body: string) => {
+  const nums = [...body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));
+  return nums.length ? Math.max(...nums) : 0;
+};
+const labelsFor = (t: { body: string; paramLabels?: string[] } | null | undefined) =>
+  Array.from({ length: paramCount(t?.body || '') }, (_, i) => t?.paramLabels?.[i] || `value ${i + 1}`);
+const SAMPLE_VALUES = ['Priya', 'your business', 'Haircut', 'tomorrow 11 AM', 'Anna Nagar', '20% off today'];
+const sampleFor = (label: string, i: number) => {
+  const l = label.toLowerCase();
+  if (l.includes('name') && !l.includes('business')) return 'Priya';
+  if (l.includes('business')) return 'your business';
+  if (l.includes('offer')) return '20% off today';
+  if (l.includes('link') || l.includes('review')) return 'https://g.page/r/example';
+  if (l.includes('service')) return 'Haircut';
+  if (l.includes('date') || l.includes('time')) return 'tomorrow 11 AM';
+  if (l.includes('location') || l.includes('address')) return 'Anna Nagar';
+  if (l.includes('price') || l.includes('amount')) return '₹999';
+  return SAMPLE_VALUES[i] || `value ${i + 1}`;
+};
+const renderTemplate = (body: string, values: string[], labels: string[] = []) =>
+  body.replace(/\{\{(\d+)\}\}/g, (_, n) => values[Number(n) - 1]?.trim()
+    || sampleFor(labels[Number(n) - 1] || '', Number(n) - 1));
+function templateBodyError(body: string): string {
+  const nums = [...body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));
+  if (/\{\{[^}]*\}\}/.test(body.replace(/\{\{\d+\}\}/g, ''))) return 'Fill-ins must look like {{1}}, {{2}} — numbers only inside the braces.';
+  const uniq = [...new Set(nums)].sort((a, b) => a - b);
+  for (let i = 0; i < uniq.length; i++) if (uniq[i] !== i + 1)
+    return `Fill-ins must start at {{1}} and go in order — {{${i + 1}}} is missing. Meta rejects gaps.`;
+  if (uniq.length > 10) return 'Keep it to 10 fill-ins or fewer.';
+  return '';
+}
+/** WhatsApp-style preview bubble with sample/entered values. */
+function TemplateBubble({ body, values, caption, labels }: { body: string; values?: string[]; caption?: string; labels?: string[] }) {
+  if (!body.trim()) return null;
+  return (<div className="wa-bubble" aria-label="Message preview as the customer sees it">
+    <p>{renderTemplate(body, values || [], labels || [])}</p>
+    <small>{caption || 'Preview with sample values — customer sees their own details'}</small>
+  </div>);
+}
+/** Honest money wording used wherever a campaign/message cost is estimated. */
+function EstimateNote({ verified, warning }: { verified?: boolean; warning?: string }) {
+  return <p className="estimate-note">Estimate only. Rates are <strong>ex-GST</strong> —
+    <strong> +18% GST extra</strong> (GST is not in the wallet debit yet). Meta charges at its
+    actual per-message rate; Akspira adds <strong>no markup</strong> on Meta charges.
+    {verified === false && <> <strong>Rates not yet verified</strong> against Meta —
+    confirm current Meta India pricing before billing clients.</>}
+    {warning && <> {warning}</>}</p>;
+}
+/** Exact milli-paise rate as paise, e.g. 86310 -> "86.31p". */
+const milliP = (milli: number) => `${(milli / 1000).toFixed(2).replace(/\.?0+$/, '')}p`;
+const gstEstimatePaise = (paise: number) => Math.round(paise * 0.18);
+/** IST calendar helpers (Asia/Kolkata, no DST). */
+const istToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+const istDayStartIso = (yyyyMmDd: string) => {
+  const [y, m, d] = yyyyMmDd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d) - 5.5 * 3600_000).toISOString();
+};
+const istAddDays = (yyyyMmDd: string, days: number) => {
+  const [y, m, d] = yyyyMmDd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+};
+const istDateKey = (iso: string) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(iso));
+const fmtIst = (iso?: string | null) => iso ? new Date(iso).toLocaleString('en-IN',
+  { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—';
+function TagChips({ tags, active, onPick, allLabel }: {
+  tags: Array<[string, number]>; active: string; onPick: (t: string) => void; allLabel: string;
+}) {
+  if (!tags.length) return null;
+  return (<div className="chip-row" role="group" aria-label="Filter by tag">
+    <button type="button" className={`chip ${active === '' ? 'chip-active' : ''}`}
+      aria-pressed={active === ''} onClick={() => onPick('')}>{allLabel}</button>
+    {tags.map(([tag, n]) => (
+      <button key={tag} type="button" className={`chip ${active === tag ? 'chip-active' : ''}`}
+        aria-pressed={active === tag} onClick={() => onPick(active === tag ? '' : tag)}>
+        {tag} ({n})</button>))}
+  </div>);
+}
+const tagCounts = (contacts: Contact[]): Array<[string, number]> => {
+  const m = new Map<string, number>();
+  for (const c of contacts) for (const t of c.tags) m.set(t, (m.get(t) || 0) + 1);
+  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+};
+
 export default function App() {
   const [route, go] = useHashRoute();
   const [token, setToken] = useState(getAccessToken());
-  const [me, setMe] = useState<{ user: User; tenant: { name: string; plan: string } } | null>(null);
+  const [me, setMe] = useState<{ user: User; tenant: TenantInfo } | null>(null);
+  const [suspendedMsg, setSuspendedMsg] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProject] = useState<string | null>(getProjectId());
   const [unread, setUnread] = useState(0);
@@ -155,11 +242,15 @@ export default function App() {
     setShellLoading(true); setShellError('');
     try {
       const [meRes, projRes, dash] = await Promise.all([
-        api<{ user: User; tenant: { name: string; plan: string } }>('/me'),
+        api<{ user: User; tenant: TenantInfo }>('/me'),
         api<Project[]>('/projects'),
         api<Dashboard>('/dashboard').catch(() => null),
       ]);
       setMe(meRes); setProjects(projRes);
+      if (meRes.tenant?.subscriptionStatus === 'suspended') {
+        setSuspendedMsg(`Account is suspended (${meRes.tenant.suspendedReason || 'unpaid'}). `
+          + 'You can still view everything; changes are blocked until the subscription is renewed in Billing.');
+      }
       setUnread(dash?.unreadConversations ?? 0);
       const stored = getProjectId();
       const chosen = projRes.find((x) => x.id === stored)?.id || projRes[0]?.id || null;
@@ -173,11 +264,24 @@ export default function App() {
     } finally { setShellLoading(false); }
   }
   useEffect(() => { if (token) void loadShell(); }, [token]); // eslint-disable-line
+  // Any mutation that hits 402 subscription_suspended banners here.
+  useEffect(() => {
+    const on = (e: Event) => setSuspendedMsg(
+      (e as CustomEvent<{ message?: string }>).detail?.message
+      || 'Account is suspended. Renew in Billing to resume changes.');
+    window.addEventListener(SUSPENDED_EVENT, on);
+    return () => window.removeEventListener(SUSPENDED_EVENT, on);
+  }, []);
 
   if (!token) return <AuthScreen onAuthed={() => setToken(getAccessToken())} />;
 
   const project = projects.find((x) => x.id === projectId) || projects[0] || null;
   const isAdmin = me?.user.role === 'owner' || me?.user.role === 'admin';
+  const isAgent = me?.user.role === 'agent';
+  // Wave2 BUG-13: billing/wallet/users/reports/jobs/connect are 403 for
+  // agents — hide those surfaces instead of showing broken screens.
+  const visibleRoutes = ROUTES.filter((r) =>
+    isAdmin || !['reports', 'billing', 'audit'].includes(r));
 
   function openCreateProject() {
     setProjectName(''); setProjectError(''); setProjectModal(true);
@@ -196,8 +300,10 @@ export default function App() {
     } finally { setProjectBusy(false); }
   }
 
+  const effectiveRoute: Route = visibleRoutes.includes(route) ? route : 'dashboard';
   return (
     <div className="shell">
+      <a className="skip-link" href="#main-content">Skip to content</a>
       <aside>
         <h1>Akspira<span>WhatsApp</span></h1>
         <div className="project-switcher">
@@ -210,8 +316,8 @@ export default function App() {
           {project && <p className="side-muted">{project.displayPhone || 'Number not connected'} · {project.metaConnected ? 'Meta connected' : 'Mock mode'}</p>}
         </div>
         <nav aria-label="Main">
-        {ROUTES.map((r) => (
-          <button key={r} type="button" aria-current={route === r ? 'page' : undefined} className={route === r ? 'active' : ''} onClick={() => go(r)}>
+        {visibleRoutes.map((r) => (
+          <button key={r} type="button" aria-current={effectiveRoute === r ? 'page' : undefined} className={effectiveRoute === r ? 'active' : ''} onClick={() => go(r)}>
             {r[0].toUpperCase() + r.slice(1)}{r === 'inbox' && unread > 0 ? ` (${unread})` : ''}
           </button>
         ))}
@@ -219,10 +325,18 @@ export default function App() {
         <p className="side-muted">{me?.user.email} ({me?.user.role})</p>
         <button className="logout" onClick={async () => { await logout(); setToken(null); setMe(null); }}>Logout</button>
       </aside>
-      <main className="page" key={project?.id || 'none'}>
+      <main className="page" id="main-content" tabIndex={-1} key={project?.id || 'none'}>
         <ErrorBanner message={shellError} onRetry={() => void loadShell()} />
+        {suspendedMsg && (
+          <div className="error error-banner suspended-banner" role="alert">
+            <span>⚠ {suspendedMsg}</span>
+            {isAdmin
+              ? <button type="button" className="mini" onClick={() => go('billing')}>Open Billing to renew</button>
+              : <span>Ask your workspace owner/admin to renew in Billing.</span>}
+          </div>
+        )}
         {shellLoading && !me && <SkeletonCards count={4} />}
-        {!shellLoading && projects.length === 0 && route !== 'dashboard' && (
+        {!shellLoading && projects.length === 0 && effectiveRoute !== 'dashboard' && (
           <EmptyState title="Create your first project to get started"
             action={isAdmin
               ? <button onClick={openCreateProject}>+ New project</button>
@@ -231,18 +345,18 @@ export default function App() {
             bookings and campaigns all live inside a project.
           </EmptyState>
         )}
-        {route === 'dashboard' && <DashboardPage project={project} go={go} onCreateProject={isAdmin ? openCreateProject : undefined} />}
-        {route === 'inbox' && <InboxPage projectId={project?.id || null} onUnread={setUnread} />}
-        {route === 'contacts' && <ContactsPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {route === 'flows' && <FlowsPage projectId={project?.id || null} />}
-        {route === 'bookings' && <BookingsPage projectId={project?.id || null} />}
-        {route === 'templates' && <TemplatesPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {route === 'campaigns' && <CampaignsPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {route === 'products' && <ProductsPage projectId={project?.id || null} />}
-        {route === 'reports' && <ReportsPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {route === 'billing' && <BillingPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {route === 'audit' && <AuditPage />}
-        {route === 'settings' && <SettingsPage project={project} isAdmin={isAdmin} />}
+        {effectiveRoute === 'dashboard' && <DashboardPage project={project} go={go} isAdmin={isAdmin} onCreateProject={isAdmin ? openCreateProject : undefined} />}
+        {effectiveRoute === 'inbox' && <InboxPage projectId={project?.id || null} onUnread={setUnread} meEmail={me?.user.email || ''} isAdmin={isAdmin} />}
+        {effectiveRoute === 'contacts' && <ContactsPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'flows' && <FlowsPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'bookings' && <BookingsPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'templates' && <TemplatesPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'campaigns' && <CampaignsPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'products' && <ProductsPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'reports' && <ReportsPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'billing' && <BillingPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'audit' && <AuditPage />}
+        {effectiveRoute === 'settings' && <SettingsPage project={project} isAdmin={isAdmin} go={go} />}
       </main>
       {projectModal && (
         <Modal title="New project" busy={projectBusy}
@@ -378,13 +492,14 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
   );
 }
 
-function useData<T>(path: string, deps: unknown[] = []) {
+function useData<T>(path: string | null, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     let cancelled = false;
+    if (!path) { setData(null); setError(''); setLoading(false); return; }
     setLoading(true);
     api<T>(path)
       .then((d) => { if (!cancelled) { setData(d); setError(''); } })
@@ -395,38 +510,95 @@ function useData<T>(path: string, deps: unknown[] = []) {
   return { data, error, loading, reload: () => setNonce((n) => n + 1) };
 }
 
-function DashboardPage({ project, go, onCreateProject }: {
-  project: Project | null; go: (r: Route) => void; onCreateProject?: () => void;
+function DashboardPage({ project, go, isAdmin, onCreateProject }: {
+  project: Project | null; go: (r: Route) => void; isAdmin: boolean; onCreateProject?: () => void;
 }) {
   const { data, error, loading, reload } = useData<Dashboard>('/dashboard');
-  const steps = [
-    { done: !!project, label: 'Create a project for your business',
-      hint: 'One project = one business and one WhatsApp number.',
-      action: onCreateProject ? <button className="mini" onClick={onCreateProject}>+ New project</button> : null },
-    { done: !!project?.metaConnected, label: 'Connect your WhatsApp number',
-      hint: project?.metaConnected
-        ? `Connected${project.displayPhone ? ` — ${project.displayPhone}` : ''}.`
-        : 'Until this is done the app runs in mock mode and no real messages go out.',
-      action: project && !project.metaConnected
-        ? <button className="mini ghost" onClick={() => go('settings')}>Connect in Settings</button> : null },
-    { done: (data?.contacts ?? 0) > 0, label: 'Add your customers',
-      hint: 'Import a CSV of opted-in customers, or they appear automatically when they message you.',
-      action: (data?.contacts ?? 0) === 0
-        ? <button className="mini ghost" onClick={() => go('contacts')}>Import contacts</button> : null },
+  // Wave3: onboarding completeness.steps from the API (owner/admin only —
+  // it contains wallet balance). Agents never call wallet/completeness.
+  const [completeness, setCompleteness] = useState<OnboardingCompleteness | null>(null);
+  const [extra, setExtra] = useState<{ contacts: number | null;
+    approvedTemplates: number | null; walletPaise: number | null; freeServiceLeft: number | null }>(
+    { contacts: null, approvedTemplates: null, walletPaise: null, freeServiceLeft: null });
+  useEffect(() => {
+    if (!project) return;
+    let live = true;
+    Promise.all([
+      api<Contact[]>(`/contacts?projectId=${project.id}`).catch(() => null),
+      api<Template[]>('/templates').catch(() => null),
+      isAdmin ? api<WalletView>(`/wallet?projectId=${project.id}`).catch(() => null) : Promise.resolve(null),
+      isAdmin ? api<OnboardingCompleteness>(`/projects/${project.id}/onboarding/completeness`).catch(() => null)
+        : Promise.resolve(null),
+    ]).then(([contacts, templates, wallet, comp]) => {
+      if (!live) return;
+      setCompleteness(comp);
+      setExtra({
+        contacts: contacts ? contacts.length : null,
+        approvedTemplates: templates
+          ? templates.filter((t) => t.projectId === project.id && t.status === 'approved').length : null,
+        walletPaise: wallet ? wallet.balancePaise : null,
+        freeServiceLeft: wallet?.serviceAllowance ? wallet.serviceAllowance.remainingFree : null,
+      });
+    });
+    return () => { live = false; };
+  }, [project?.id, isAdmin]); // eslint-disable-line
+  const stepRoute: Record<string, Route> = {
+    business_settings: 'settings', meta_connected: 'settings',
+    template_approved: 'templates', contacts_added: 'contacts',
+    wallet_funded: 'billing', team_invited: 'settings', test_message_sent: 'flows',
+    booking_enabled: 'settings',
+  };
+  // Agent-safe fallback steps (no wallet/connect/billing surfaces).
+  const agentSteps = [
+    { done: !!project, label: 'Project for your business', hint: 'One project = one business and one WhatsApp number.', action: null as ReactNode },
+    { done: (extra.contacts ?? data?.contacts ?? 0) > 0, label: 'Customers added',
+      hint: 'Customers appear here when they message you, or the team imports them.',
+      action: (extra.contacts ?? 0) === 0 ? <button className="mini ghost" onClick={() => go('contacts')}>Open contacts</button> : null },
+    { done: (extra.approvedTemplates ?? 0) > 0, label: 'Approved template ready',
+      hint: 'Needed for messages outside the 24-hour window.',
+      action: (extra.approvedTemplates ?? 0) === 0 ? <button className="mini ghost" onClick={() => go('templates')}>Open templates</button> : null },
     { done: (data?.conversations ?? 0) > 0, label: 'Reply from the inbox',
-      hint: 'Customer messages, bot handoff and template sends all happen in Inbox.',
+      hint: 'Real customer chats land in Inbox.',
       action: <button className="mini ghost" onClick={() => go('inbox')}>Open inbox</button> },
   ];
-  const showChecklist = !loading && steps.some((x) => !x.done);
+  const apiSteps = completeness?.steps;
+  const doneCount = apiSteps ? completeness!.requiredDone : agentSteps.filter((x) => x.done).length;
+  const totalCount = apiSteps ? completeness!.requiredTotal : agentSteps.length;
+  const bookingOff = !!apiSteps?.some((x) => x.key === 'booking_enabled' && !x.done);
+  const showChecklist = !loading && (!apiSteps || doneCount < totalCount || !completeness!.readyToSend || bookingOff)
+    && (isAdmin ? !!apiSteps || !project : doneCount < totalCount);
+  const walletValue = !isAdmin ? undefined
+    : extra.walletPaise !== null ? rs(extra.walletPaise)
+    : data && data.walletBalancePaise !== null ? rs(data.walletBalancePaise) : undefined;
   return (<>
-    <h2>Dashboard</h2>
+    <h2>Dashboard{project ? ` — ${project.name}` : ''}</h2>
     <ErrorBanner message={error} onRetry={reload} />
+    {!project && isAdmin && (
+      <EmptyState title="Create your first project to get started"
+        action={onCreateProject ? <button onClick={onCreateProject}>+ New project</button> : undefined}>
+        One project = one business and one WhatsApp number.
+      </EmptyState>)}
     {showChecklist && (
       <div className="panel checklist">
-        <strong>Getting started</strong>
-        <span className="muted"> Finish these steps and your WhatsApp system is live.</span>
+        <strong>Getting started — {doneCount} of {totalCount} required done</strong>
+        {apiSteps
+          ? <span className="muted"> {completeness!.percentComplete}% complete
+              {completeness!.readyToSend ? ' · ready to send ✓' : ''}. Next: {completeness!.nextStep}</span>
+          : <span className="muted"> Finish these and your WhatsApp system is ready.</span>}
+        <div className="progress" role="progressbar" aria-valuenow={doneCount} aria-valuemin={0}
+          aria-valuemax={totalCount} aria-label="Setup completeness">
+          <span style={{ width: `${totalCount ? Math.round((doneCount / totalCount) * 100) : 0}%` }} /></div>
         <ol>
-          {steps.map((step) => (
+          {apiSteps ? apiSteps.map((step) => (
+            <li key={step.key} className={step.done ? 'done' : ''}>
+              <span className="check" aria-hidden="true">{step.done ? '✓' : '○'}</span>
+              <span className="step-text"><strong>{step.label}
+                {!step.required && <span className="muted"> (optional)</span>}</strong>
+                <span className="muted">{step.done ? step.detail : (step.nextAction || step.detail)}</span></span>
+              {!step.done && stepRoute[step.key] && (
+                <button className="mini ghost" onClick={() => go(stepRoute[step.key])}>Open</button>)}
+            </li>
+          )) : agentSteps.map((step) => (
             <li key={step.label} className={step.done ? 'done' : ''}>
               <span className="check" aria-hidden="true">{step.done ? '✓' : '○'}</span>
               <span className="step-text"><strong>{step.label}</strong>
@@ -439,52 +611,101 @@ function DashboardPage({ project, go, onCreateProject }: {
     )}
     {loading && !data ? <SkeletonCards count={6} /> : (
     <div className="cards">
-      <Card label="Contacts" value={data?.contacts} hint="Customers saved" />
-      <Card label="Conversations" value={data?.conversations} hint="Chats so far" />
-      <Card label="Unread chats" value={data?.unreadConversations} hint="Waiting for a reply" />
-      <Card label="Bookings" value={data?.bookings} hint="Appointments taken" />
-      <Card label="Wallet balance" value={data ? rs(data.walletBalancePaise) : undefined} hint="For Meta message charges" />
-      <Card label="Messages waiting" value={data?.queuedJobs} hint="Queued to send" />
-      <Card label="Failed messages" value={data?.failedMessages} hint="See Reports to retry" />
+      <Card label="Contacts" value={extra.contacts ?? data?.contacts} hint="This project" onClick={() => go('contacts')} />
+      <Card label="Conversations" value={data?.conversations} hint="Chats so far" onClick={() => go('inbox')} />
+      <Card label="Unread chats" value={data?.unreadConversations} hint="Waiting for a reply" onClick={() => go('inbox')} />
+      <Card label="Bookings" value={data?.bookings} hint="Appointments taken" onClick={() => go('bookings')} />
+      {isAdmin && <Card label="Wallet balance" value={walletValue}
+        hint={extra.freeServiceLeft !== null
+          ? `${extra.freeServiceLeft} free service replies left this month`
+          : extra.walletPaise !== null ? 'This project — Meta charges' : 'All projects — Meta charges'}
+        onClick={() => go('billing')} />}
+      {isAdmin && <Card label="Messages waiting" value={data?.queuedJobs} hint="Queued to send" />}
+      {isAdmin && <Card label="Failed messages" value={data?.failedMessages} hint="See Reports to retry" onClick={() => go('reports')} />}
     </div>)}
-    {(data?.billingAlerts || []).map((a, i) => (
+    {isAdmin && (data?.billingAlerts || []).map((a, i) => (
       <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</p>
     ))}
-    <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate and come from your wallet.</p>
+    {isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
   </>);
 }
-function Card({ label, value, hint }: { label: string; value?: number | string; hint?: string }) {
-  return <div className="card"><span>{label}</span><strong>{value ?? '…'}</strong>{hint && <small className="card-hint">{hint}</small>}</div>;
+function Card({ label, value, hint, onClick }: { label: string; value?: number | string; hint?: string; onClick?: () => void }) {
+  const inner = <><span>{label}</span><strong>{value ?? '…'}</strong>{hint && <small className="card-hint">{hint}</small>}</>;
+  return onClick
+    ? <button type="button" className="card card-button" onClick={onClick} aria-label={`${label}: ${value ?? ''}. ${hint || ''}`}>{inner}</button>
+    : <div className="card">{inner}</div>;
 }
 
-function InboxPage({ projectId, onUnread }: { projectId: string | null; onUnread: (n: number) => void }) {
+const SAVED_REPLIES_KEY = 'akspira_saved_replies';
+function InboxPage({ projectId, onUnread, meEmail, isAdmin }: { projectId: string | null; onUnread: (n: number) => void; meEmail: string; isAdmin: boolean }) {
   const [convs, setConvs] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [thread, setThread] = useState<{ conversation: Conversation; messages: Message[] } | null>(null);
   const [users, setUsers] = useState<User[]>([]);
-  const [reply, setReply] = useState('');
+  // Per-conversation drafts: text typed for one customer can never appear
+  // (or be sent) in another customer's thread.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [tplDrafts, setTplDrafts] = useState<Record<string, { templateId: string; params: string[] }>>({});
   const [filter, setFilter] = useState<'open' | 'closed' | 'all'>('open');
+  const [triage, setTriage] = useState('all');
   const [msg, setMsg] = useState('');
   const [live, setLive] = useState(true);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
-  const [templateId, setTemplateId] = useState('');
-  const [templateParams, setTemplateParams] = useState('');
+  const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [search, setSearch] = useState('');
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  // Debounce server search so typing does not fire a request per keystroke.
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 350);
+    return () => clearTimeout(t);
+  }, [search]);
+  const listSeq = useRef(0);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
+  const [busy, setBusy] = useState(false);
+  // Wave5 saved replies: server rows (team-shared) are the source of truth.
+  // Legacy browser-only replies (localStorage) are migrated up once, and
+  // kept as a visible fallback if the API cannot be reached — never lost.
+  const [customReplies, setCustomReplies] = useState<Array<{ label: string; text: string }>>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SAVED_REPLIES_KEY) || '[]');
+      return Array.isArray(raw) ? raw.filter((r) => r?.label && r?.text) : [];
+    } catch { return []; }
+  });
+  const [serverReplies, setServerReplies] = useState<SavedReply[] | null>(null);
+  const [repliesOffline, setRepliesOffline] = useState(false);
+  const [newReply, setNewReply] = useState({ label: '', text: '' });
+  const [editingReply, setEditingReply] = useState<SavedReply | null>(null);
+  const [deleteReplyTarget, setDeleteReplyTarget] = useState<SavedReply | null>(null);
+  const [replyBusy, setReplyBusy] = useState(false);
   const paneRef = useRef<HTMLDivElement>(null);
+  const replyRef = useRef<HTMLTextAreaElement>(null);
 
   async function loadList() {
-    const q = new URLSearchParams();
+    // Wave3: search/filter on the server (search matches name, number, or
+    // ANY message body). Client triage below stays as a safety net, and
+    // 'needs-human' (botPaused OR unread) has no single server param.
+    const q = new URLSearchParams({ limit: '100' });
     if (projectId) q.set('projectId', projectId);
     if (filter !== 'all') q.set('status', filter);
+    if (debouncedSearch) q.set('search', debouncedSearch);
+    if (triage === 'unread') q.set('unreadOnly', 'true');
+    else if (triage === 'mine') q.set('assignedTo', 'me');
+    else if (triage === 'unassigned') q.set('assignedTo', 'unassigned');
+    else if (triage === 'bot-paused') q.set('botPaused', 'true');
+    else if (triage === 'window-closed') q.set('windowOpen', 'false');
+    else if (triage === 'opted-out') q.set('optedOut', 'true');
+    const seq = ++listSeq.current;
     const rows = await api<Conversation[]>(`/conversations?${q.toString()}`);
+    if (seq !== listSeq.current) return rows; // stale response, newer load wins
     setConvs(rows);
     setListError('');
     setUpdatedAt(new Date());
-    onUnread(rows.reduce((n, c) => n + c.unreadCount, 0));
+    // Filtered rows must not shrink the global unread badge.
+    if (!debouncedSearch && triage === 'all') {
+      onUnread(rows.reduce((n, c) => n + c.unreadCount, 0));
+    }
     return rows;
   }
   useEffect(() => {
@@ -492,16 +713,56 @@ function InboxPage({ projectId, onUnread }: { projectId: string | null; onUnread
     loadList()
       .catch((e) => setListError(e instanceof Error ? e.message : 'Could not load conversations.'))
       .finally(() => setListLoading(false));
-  }, [projectId, filter]); // eslint-disable-line
-  useEffect(() => { api<User[]>('/users').then(setUsers).catch(() => {}); }, []);
+  }, [projectId, filter, debouncedSearch, triage]); // eslint-disable-line
+  // /users is owner/admin only (403 for agents) — agents assign to self/unassigned.
+  useEffect(() => { if (isAdmin) api<User[]>('/users').then(setUsers).catch(() => {}); }, [isAdmin]);
   useEffect(() => {
     api<Template[]>('/templates')
       .then((rows) => setTemplates(rows.filter((t) =>
         t.status === 'approved' && (!projectId || t.projectId === projectId))))
       .catch(() => {});
+    if (projectId) api<ProjectSettings>(`/projects/${projectId}/settings`).then(setSettings).catch(() => setSettings(null));
   }, [projectId]);
-  // Near-realtime inbox: poll list + open thread every 5s while visible.
-  // Reply draft state is separate, so polling never eats typed text.
+  useEffect(() => {
+    if (!projectId) { setServerReplies(null); return; }
+    let cancelled = false;
+    (async () => {
+      try {
+        let rows = await api<SavedReply[]>(`/saved-replies?projectId=${projectId}`);
+        // One-time migration of browser-only replies from before Wave5.
+        let legacy: Array<{ label: string; text: string }> = [];
+        try {
+          const raw = JSON.parse(localStorage.getItem(SAVED_REPLIES_KEY) || '[]');
+          if (Array.isArray(raw)) legacy = raw.filter((r) => r?.label?.trim() && r?.text?.trim());
+        } catch { legacy = []; }
+        if (legacy.length) {
+          const known = new Set(rows.map((r) => r.label.toLowerCase()));
+          let migrated = 0; let failed = 0;
+          for (const item of legacy) {
+            if (known.has(item.label.trim().toLowerCase())) { migrated += 1; continue; }
+            try {
+              const created = await api<SavedReply>('/saved-replies', { method: 'POST', body: {
+                projectId, label: item.label.trim().slice(0, 40), body: item.text.trim().slice(0, 2000),
+              } });
+              rows = [...rows, created]; migrated += 1;
+            } catch { failed += 1; }
+          }
+          if (!failed) {
+            localStorage.removeItem(SAVED_REPLIES_KEY);
+            if (!cancelled) setCustomReplies([]);
+          }
+          if (!cancelled && migrated > 0) {
+            setMsg(`${migrated} saved ${migrated === 1 ? 'reply' : 'replies'} from this browser moved to your team list — everyone can use them now.`);
+          }
+        }
+        if (!cancelled) { setServerReplies(rows); setRepliesOffline(false); }
+      } catch {
+        // Offline/API down: keep showing browser replies, labelled as such.
+        if (!cancelled) { setServerReplies(null); setRepliesOffline(true); }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [projectId]);
   useEffect(() => {
     if (!live) return;
     const timer = setInterval(() => {
@@ -513,14 +774,13 @@ function InboxPage({ projectId, onUnread }: { projectId: string | null; onUnread
       }
     }, 5000);
     return () => clearInterval(timer);
-  }, [live, selected, projectId, filter]); // eslint-disable-line
+  }, [live, selected, projectId, filter, debouncedSearch, triage]); // eslint-disable-line
 
   async function open(id: string) {
     setSelected(id);
     try {
       const t = await api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${id}`);
       setThread(t);
-      // On mobile the thread sits below the list — bring it into view.
       if (window.innerWidth <= 860) paneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       if (t.conversation.unreadCount > 0) {
         await api(`/conversations/${id}/read`, { method: 'POST', body: {} });
@@ -533,25 +793,141 @@ function InboxPage({ projectId, onUnread }: { projectId: string | null; onUnread
     await loadList();
   }
   async function act(fn: () => Promise<unknown>, ok: string) {
+    if (busy) return;
+    setBusy(true);
     try { await fn(); setMsg(ok); await refreshThread(); }
     catch (e) { setMsg(e instanceof Error ? e.message : 'Action failed'); }
+    finally { setBusy(false); }
   }
   const conv = thread?.conversation;
-  const needle = search.trim().toLowerCase();
-  const visibleConvs = convs.filter((c) =>
-    (!unreadOnly || c.unreadCount > 0) &&
-    (!needle || (c.contactName || '').toLowerCase().includes(needle)
-      || (c.contactWaId || '').includes(needle.replace(/\D/g, '') || needle)
-      || (c.lastMessagePreview || '').toLowerCase().includes(needle)));
+  const reply = selected ? (drafts[selected] || '') : '';
+  const setReply = (v: string) => { if (selected) setDrafts((d) => ({ ...d, [selected]: v })); };
+  const tpl = selected ? (tplDrafts[selected] || { templateId: '', params: [] }) : { templateId: '', params: [] as string[] };
+  const setTpl = (patch: Partial<{ templateId: string; params: string[] }>) => {
+    if (selected) setTplDrafts((d) => ({ ...d, [selected]: { ...tpl, ...patch } }));
+  };
+  const chosenTpl = templates.find((t) => t.id === tpl.templateId);
+  const tplLabels = labelsFor(chosenTpl);
+  const tplParamsOk = !!chosenTpl && tplLabels.every((_, i) => (tpl.params[i] || '').trim().length > 0);
+
+  // Tanglish saved replies built from this project's own settings.
+  const biz = settings?.businessName || 'enga business';
+  const priceText = settings?.services.length
+    ? settings.services.map((s) => `${s.name} — ₹${(s.pricePaise / 100).toLocaleString('en-IN')}`).join('\n')
+    : 'Price details seekiram solren nga.';
+  const savedReplies = [
+    { label: 'Booking', text: `Vanakkam nga! ${biz} la appointment book panna, unga peru + entha service + entha date/time nu sollunga, naan confirm panren.` },
+    { label: 'Price', text: `Vanakkam nga! Enga price list:\n${priceText}\nVera doubt irundha kelunga.` },
+    { label: 'Timing', text: `Vanakkam nga! Enga timings: ${settings?.timingsText || 'seekiram update panren'}. Andha nerathula vaanga, service ready-a irukkum.` },
+    { label: 'Location', text: `Vanakkam nga! Enga address: ${settings?.location || '(address update panren)'}. Vandhuttu call pannunga, guide panren.` },
+    { label: 'Review', text: `Romba thanks nga! Unga experience nalla irundha, oru Google review podunga${settings?.reviewLink ? `: ${settings.reviewLink}` : ''}. Unga support dhaan enga strength.` },
+    { label: 'Thank you', text: 'Romba thanks nga! Vera edhavadhu help venumna indha number-ke message pannunga.' },
+    // Team replies from the server; browser-only ones only as fallback.
+    ...(serverReplies
+      ? serverReplies.map((r) => ({ label: r.label, text: r.body }))
+      : customReplies),
+  ];
+  const canManageReply = (r: SavedReply) =>
+    isAdmin || (!!meEmail && r.createdBy.toLowerCase() === meEmail.toLowerCase());
+  function insertSaved(text: string) {
+    // Insert into the draft for editing — never auto-sends.
+    setReply(reply.trim() ? `${reply.replace(/\s+$/, '')}\n${text}` : text);
+    setMsg('Saved reply added to your draft — edit pannittu Reply press pannunga. (Not sent yet.)');
+    replyRef.current?.focus();
+  }
+  async function saveCustom() {
+    if (!newReply.label.trim() || !newReply.text.trim() || replyBusy) return;
+    const label = newReply.label.trim().slice(0, 40);
+    const text = newReply.text.trim();
+    // Server first (team-shared). Only if the API is unreachable do we
+    // fall back to this browser, and we say so plainly.
+    if (projectId && !repliesOffline) {
+      setReplyBusy(true);
+      try {
+        const created = await api<SavedReply>('/saved-replies', { method: 'POST',
+          body: { projectId, label, body: text } });
+        setServerReplies((rows) => [...(rows || []), created]);
+        setNewReply({ label: '', text: '' });
+        setMsg('Saved reply added for your whole team.');
+        return;
+      } catch (e) {
+        // A validation/conflict answer is final — do not silently stash
+        // a rejected reply in the browser instead.
+        const status = (e as { status?: number })?.status;
+        if (status && status >= 400 && status < 500) {
+          setMsg(e instanceof Error ? e.message : 'Could not save that reply.');
+          return;
+        }
+        setRepliesOffline(true);
+      } finally { setReplyBusy(false); }
+    }
+    const next = [...customReplies, { label, text }];
+    setCustomReplies(next);
+    localStorage.setItem(SAVED_REPLIES_KEY, JSON.stringify(next));
+    setNewReply({ label: '', text: '' });
+    setMsg('Server unreachable — saved reply kept in this browser only. It will move to your team list when the connection is back.');
+  }
+  async function saveEditedReply() {
+    if (!editingReply || replyBusy) return;
+    setReplyBusy(true);
+    try {
+      const updated = await api<SavedReply>(`/saved-replies/${editingReply.id}`, {
+        method: 'PATCH', body: { label: editingReply.label.trim(), body: editingReply.body.trim() },
+      });
+      setServerReplies((rows) => (rows || []).map((r) => (r.id === updated.id ? updated : r)));
+      setEditingReply(null);
+      setMsg('Saved reply updated for your whole team.');
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not update that reply.'); }
+    finally { setReplyBusy(false); }
+  }
+  async function confirmDeleteReply() {
+    if (!deleteReplyTarget || replyBusy) return;
+    setReplyBusy(true);
+    try {
+      await api(`/saved-replies/${deleteReplyTarget.id}`, { method: 'DELETE' });
+      setServerReplies((rows) => (rows || []).filter((r) => r.id !== deleteReplyTarget.id));
+      setMsg(`Saved reply "${deleteReplyTarget.label}" deleted for your whole team.`);
+      setDeleteReplyTarget(null);
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not delete that reply.'); }
+    finally { setReplyBusy(false); }
+  }
+  const needle = debouncedSearch.toLowerCase();
+  const triageOk = (c: Conversation) => {
+    switch (triage) {
+      case 'unread': return c.unreadCount > 0;
+      case 'mine': return !!meEmail && c.assignedTo === meEmail;
+      case 'unassigned': return !c.assignedTo;
+      case 'needs-human': return c.botPaused || c.unreadCount > 0;
+      case 'bot-paused': return c.botPaused;
+      case 'window-closed': return !c.windowOpen;
+      case 'opted-out': return !c.contactOptedIn;
+      default: return true;
+    }
+  };
+  void needle;
+  const visibleConvs = convs.filter((c) => triageOk(c));
+  const sendReply = () => conv && reply.trim() && act(async () => {
+    await api(`/conversations/${conv.id}/reply`, { method: 'POST', body: { body: reply } });
+    setDrafts((d) => ({ ...d, [conv.id]: '' }));
+  }, 'Reply sent. Bot paused for this thread.');
 
   return (<><h2>Inbox</h2>
     <ErrorBanner message={listError} onRetry={() => void loadList().catch(() => {})} />
     <div className="composer inbox-search">
-      <input type="search" aria-label="Search conversations by name, number or message"
-        placeholder="Search name, phone number or message…" value={search}
-        onChange={(e) => setSearch(e.target.value)} />
-      <button type="button" className={unreadOnly ? '' : 'ghost'} aria-pressed={unreadOnly}
-        onClick={() => setUnreadOnly(!unreadOnly)}>Unread only</button>
+      <label className="sr-only" htmlFor="inbox-search">Search conversations by name, number or last message</label>
+      <input id="inbox-search" type="search" placeholder="Search name, phone number or any message…"
+        value={search} onChange={(e) => setSearch(e.target.value)} />
+      <label htmlFor="inbox-triage">Triage
+        <select id="inbox-triage" value={triage} onChange={(e) => setTriage(e.target.value)}>
+          <option value="all">All chats</option>
+          <option value="needs-human">Needs human reply</option>
+          <option value="unread">Unread</option>
+          <option value="mine">Assigned to me</option>
+          <option value="unassigned">Unassigned</option>
+          <option value="bot-paused">Bot paused</option>
+          <option value="window-closed">24h window closed</option>
+          <option value="opted-out">Opted out (STOP)</option>
+        </select></label>
     </div>
     <div className="actions" role="group" aria-label="Conversation status filter">
       {(['open', 'closed', 'all'] as const).map((f) => (
@@ -562,39 +938,43 @@ function InboxPage({ projectId, onUnread }: { projectId: string | null; onUnread
         {live ? 'Live updates on (5s)' : 'Live updates off'}
       </button>
       {updatedAt && <span className="muted">Updated {updatedAt.toLocaleTimeString('en-IN')}</span>}
-      {msg && <span className="muted" role="status">{msg}</span>}
+      <span className="muted">{visibleConvs.length} of {convs.length} chats</span>
     </div>
+    <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="inbox">
-      <div className="thread-list">
+      <div className="thread-list" role="list" aria-label="Conversations">
         {listLoading && convs.length === 0 && <SkeletonRows count={4} />}
         {visibleConvs.map((c) => (
-          <button key={c.id} aria-current={selected === c.id || undefined}
-            aria-label={`${c.contactName || `+${c.contactWaId || ''}`}${c.unreadCount > 0 ? `, ${c.unreadCount} unread` : ''}`}
+          <button key={c.id} role="listitem" aria-current={selected === c.id || undefined}
+            aria-label={`${c.contactName || `+${c.contactWaId || ''}`}${c.unreadCount > 0 ? `, ${c.unreadCount} unread` : ''}${drafts[c.id]?.trim() ? ', draft saved' : ''}`}
             className={`thread-row ${selected === c.id ? 'active' : ''}`} onClick={() => open(c.id)}>
             <span className="thread-head">
               <strong>{c.contactName || `+${c.contactWaId || ''}`}</strong>
               {c.unreadCount > 0 && <span className="badge" aria-hidden="true">{c.unreadCount}</span>}
+              {drafts[c.id]?.trim() && <span className="badge badge-draft">draft</span>}
               <span className="thread-time">{fmtWhen(c.lastMessageAt)}</span>
             </span>
             <span className="muted">{c.lastMessageDirection === 'out' ? 'You: ' : ''}{c.lastMessagePreview || 'No messages yet'}</span>
-            <span className="muted">{humanStatus(c.status)}{c.botPaused ? ' · bot paused (you are handling)' : ' · bot replying'}{c.assignedTo ? ` · ${c.assignedTo}` : ' · unassigned'}</span>
+            <span className="muted">{humanStatus(c.status)}{c.botPaused ? ' · bot paused (you are handling)' : ' · bot replying'}{c.assignedTo ? ` · ${c.assignedTo}` : ' · unassigned'}{c.windowOpen ? '' : ' · window closed'}{c.contactOptedIn ? '' : ' · STOP'}</span>
           </button>
         ))}
-        {!listLoading && convs.length === 0 && (
+        {!listLoading && convs.length === 0 && !debouncedSearch && triage === 'all' && (
           <EmptyState title={`No ${filter} conversations yet`}>
             When a customer messages your WhatsApp number, the chat appears here.
             Make sure the number is connected in Settings.
           </EmptyState>)}
-        {!listLoading && convs.length > 0 && visibleConvs.length === 0 && (
-          <EmptyState title="No chats match your search"
-            action={<button className="ghost mini" onClick={() => { setSearch(''); setUnreadOnly(false); }}>Clear search</button>}>
-            Try a different name or number, or turn off “Unread only”.
+        {!listLoading && visibleConvs.length === 0 && (debouncedSearch || triage !== 'all') && (
+          <EmptyState title="No chats match this filter"
+            action={<button className="ghost mini" onClick={() => { setSearch(''); setTriage('all'); }}>Clear search & filter</button>}>
+            Try a different name, number or word from the chat, or choose
+            “All chats”. Search covers name, number and every message.
           </EmptyState>)}
       </div>
       <div className="thread-pane" ref={paneRef}>
         {!conv && <EmptyState title="Select a conversation">
           Pick a chat on the left to read and reply. Replying pauses the bot
-          for that customer so you can handle them personally.
+          for that customer so you can handle them personally. Drafts are kept
+          separately for each customer.
         </EmptyState>}
         {conv && <>
           <div className="actions">
@@ -603,25 +983,28 @@ function InboxPage({ projectId, onUnread }: { projectId: string | null; onUnread
           </div>
           <div className="actions">
             <label>Assign
-              <select value={conv.assignedTo || ''} onChange={(e) => act(
+              <select value={conv.assignedTo || ''} disabled={busy} onChange={(e) => act(
                 () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { assignedTo: e.target.value || null } }),
                 'Assignment updated.')}>
                 <option value="">Unassigned</option>
                 {users.map((u) => <option key={u.id} value={u.email}>{u.email} ({u.role})</option>)}
+                {!isAdmin && meEmail && <option value={meEmail}>{meEmail} (me)</option>}
+                {!isAdmin && conv.assignedTo && conv.assignedTo !== meEmail &&
+                  <option value={conv.assignedTo}>{conv.assignedTo}</option>}
               </select>
             </label>
-            <button className="ghost" onClick={() => act(
+            <button className="ghost" disabled={busy} onClick={() => act(
               () => api(`/conversations/${conv.id}/handoff`, { method: 'POST', body: { paused: !conv.botPaused } }),
               conv.botPaused ? 'Bot resumed.' : 'Bot paused — human handoff.')}>
               {conv.botPaused ? 'Resume bot' : 'Pause bot (handoff)'}
             </button>
-            <button className="ghost" onClick={() => act(
+            <button className="ghost" disabled={busy} onClick={() => act(
               () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { status: conv.status === 'open' ? 'closed' : 'open' } }),
               conv.status === 'open' ? 'Conversation closed.' : 'Conversation reopened.')}>
               {conv.status === 'open' ? 'Close' : 'Reopen'}
             </button>
           </div>
-          <div className="chat">
+          <div className="chat" aria-label="Message history">
             {(thread?.messages || []).map((m) => (
               <p key={m.id} className={m.direction === 'out' ? 'msg-out' : 'msg-in'}>
                 <span>{m.body || `(${m.type})`}</span>
@@ -631,47 +1014,144 @@ function InboxPage({ projectId, onUnread }: { projectId: string | null; onUnread
             ))}
             {thread?.messages.length === 0 && <p className="muted">No messages yet.</p>}
           </div>
-          <div className="composer">
-            <input aria-label="Reply message" placeholder={conv.contactOptedIn ? 'Reply as staff (pauses bot)…' : 'Contact opted out — replies blocked'}
-              value={reply} disabled={!conv.contactOptedIn}
+          <div className="saved-replies" aria-label="Saved replies — tap to insert into draft, not auto-send">
+            <span className="muted">Saved replies (tap = insert into draft, edit, then send):</span>
+            <div className="chip-row">
+              {savedReplies.map((r, i) => (
+                <button key={`${r.label}-${i}`} type="button" className="chip" disabled={!conv.contactOptedIn}
+                  onClick={() => insertSaved(r.text)}>{r.label}</button>
+              ))}
+            </div>
+            <details>
+              <summary>{serverReplies
+                ? 'Add / manage team saved replies'
+                : 'Add your own saved reply (this browser)'}</summary>
+              {repliesOffline && (
+                <p className="muted" role="status">Team saved replies could not be loaded —
+                  showing this browser's replies. New ones stay in this browser until the
+                  connection is back, then move to the team list automatically.</p>)}
+              <div className="composer">
+                <input aria-label="Saved reply label" placeholder="Label e.g. Offer" maxLength={40}
+                  value={newReply.label}
+                  onChange={(e) => setNewReply({ ...newReply, label: e.target.value })} />
+                <input aria-label="Saved reply text" placeholder="Tanglish text…" maxLength={2000}
+                  value={newReply.text}
+                  onChange={(e) => setNewReply({ ...newReply, text: e.target.value })} />
+                <button type="button" className="ghost"
+                  disabled={!newReply.label.trim() || !newReply.text.trim() || replyBusy}
+                  onClick={() => void saveCustom()}>{replyBusy ? 'Saving…' : 'Save reply'}</button>
+              </div>
+              {serverReplies && serverReplies.length > 0 && (
+                <div className="saved-reply-manage">
+                  {serverReplies.map((r) => (
+                    <div className="row" key={r.id}>
+                      <span>{r.label}</span>
+                      <span className="muted">{r.body.length > 60 ? `${r.body.slice(0, 60)}…` : r.body}</span>
+                      <span className="muted">by {r.createdBy}</span>
+                      {canManageReply(r) && (
+                        <span className="actions">
+                          <button type="button" className="ghost mini"
+                            aria-label={`Edit saved reply ${r.label}`}
+                            onClick={() => setEditingReply({ ...r })}>Edit</button>
+                          <button type="button" className="ghost mini"
+                            aria-label={`Delete saved reply ${r.label}`}
+                            onClick={() => setDeleteReplyTarget(r)}>Delete</button>
+                        </span>)}
+                    </div>))}
+                </div>)}
+              {serverReplies && serverReplies.length === 0 && (
+                <p className="muted">No team saved replies yet — add the first one above and
+                  every teammate can tap it into a draft.</p>)}
+              {!serverReplies && customReplies.length > 0 && <div className="chip-row">
+                {customReplies.map((r, i) => (
+                  <button key={i} type="button" className="chip" aria-label={`Delete saved reply ${r.label}`}
+                    onClick={() => {
+                      const next = customReplies.filter((_, j) => j !== i);
+                      setCustomReplies(next);
+                      localStorage.setItem(SAVED_REPLIES_KEY, JSON.stringify(next));
+                    }}>✕ {r.label}</button>))}
+              </div>}
+            </details>
+            {editingReply && (
+              <Modal title={`Edit saved reply — ${editingReply.label}`} busy={replyBusy}
+                description="This changes the reply for your whole team. It is only inserted into drafts — never auto-sent."
+                onClose={() => setEditingReply(null)}>
+                <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEditedReply(); }}>
+                  <label htmlFor="edit-reply-label">Label</label>
+                  <input id="edit-reply-label" maxLength={40} value={editingReply.label}
+                    onChange={(e) => setEditingReply({ ...editingReply, label: e.target.value })} />
+                  <label htmlFor="edit-reply-body">Reply text</label>
+                  <textarea id="edit-reply-body" rows={4} maxLength={2000} value={editingReply.body}
+                    onChange={(e) => setEditingReply({ ...editingReply, body: e.target.value })} />
+                  <div className="modal-actions">
+                    <button type="button" className="ghost" disabled={replyBusy}
+                      onClick={() => setEditingReply(null)}>Cancel</button>
+                    <button type="submit"
+                      disabled={replyBusy || !editingReply.label.trim() || !editingReply.body.trim()}>
+                      {replyBusy ? 'Saving…' : 'Save for team'}</button>
+                  </div>
+                </form>
+              </Modal>)}
+            {deleteReplyTarget && (
+              <Modal title={`Delete saved reply — ${deleteReplyTarget.label}?`} busy={replyBusy}
+                description="This removes it for your whole team. Messages already sent are not affected."
+                onClose={() => setDeleteReplyTarget(null)}>
+                <p className="muted">{deleteReplyTarget.body}</p>
+                <div className="modal-actions">
+                  <button type="button" className="ghost" disabled={replyBusy}
+                    onClick={() => setDeleteReplyTarget(null)}>Keep it</button>
+                  <button type="button" disabled={replyBusy} onClick={() => void confirmDeleteReply()}>
+                    {replyBusy ? 'Deleting…' : 'Delete for team'}</button>
+                </div>
+              </Modal>)}
+          </div>
+          <div className="composer composer-reply">
+            <label className="sr-only" htmlFor="inbox-reply">Reply message</label>
+            <textarea id="inbox-reply" ref={replyRef} rows={3}
+              placeholder={conv.contactOptedIn ? 'Reply as staff (pauses bot)… Ctrl+Enter to send' : 'Contact opted out — replies blocked'}
+              value={reply} disabled={!conv.contactOptedIn || busy}
               onChange={(e) => setReply(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && reply.trim() && act(async () => {
-                await api(`/conversations/${conv.id}/reply`, { method: 'POST', body: { body: reply } });
-                setReply('');
-              }, 'Reply sent. Bot paused for this thread.')} />
-            <button disabled={!reply.trim() || !conv.contactOptedIn} onClick={() => act(async () => {
-              await api(`/conversations/${conv.id}/reply`, { method: 'POST', body: { body: reply } });
-              setReply('');
-            }, 'Reply sent. Bot paused for this thread.')}>Reply</button>
+              onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendReply(); } }} />
+            <button disabled={!reply.trim() || !conv.contactOptedIn || busy} onClick={sendReply}>
+              {busy ? 'Sending…' : 'Reply'}</button>
           </div>
           <p className="muted">{conv.windowOpen
             ? `24-hour window open${conv.windowExpiresAt ? ` until ${new Date(conv.windowExpiresAt).toLocaleString('en-IN')}` : ''} — free-form reply allowed.`
             : '24-hour window closed — free-form reply blocked by WhatsApp. Send an approved template below.'}</p>
           <div className="panel">
             <strong>Send approved template</strong>
-            <span className="muted"> Works outside the 24-hour window. Params separated by |.</span>
+            <span className="muted"> Works outside the 24-hour window. Fill each value — preview shows exactly what the customer gets.</span>
             <div className="composer">
-              <select aria-label="Approved template" value={templateId}
-                onChange={(e) => setTemplateId(e.target.value)}>
+              <label className="sr-only" htmlFor="inbox-template">Approved template</label>
+              <select id="inbox-template" value={tpl.templateId}
+                onChange={(e) => setTpl({ templateId: e.target.value, params: [] })}>
                 <option value="">Choose approved template…</option>
                 {templates.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.category})</option>)}
               </select>
-              <input aria-label="Template params separated by |"
-                placeholder={(templates.find((t) => t.id === templateId)?.paramLabels || []).join(' | ') || 'Params e.g. Priya | Akspira Dental | tomorrow 11 AM'}
-                value={templateParams} onChange={(e) => setTemplateParams(e.target.value)} />
-              <button disabled={!templateId || !conv.contactOptedIn} onClick={() => act(async () => {
+            </div>
+            {chosenTpl && <>
+              {tplLabels.map((label, i) => (
+                <div className="composer" key={i}>
+                  <label htmlFor={`inbox-tpl-param-${i}`}>{`{{${i + 1}}}`} {label}</label>
+                  <input id={`inbox-tpl-param-${i}`} value={tpl.params[i] || ''}
+                    aria-invalid={!(tpl.params[i] || '').trim()}
+                    placeholder={label} onChange={(e) => {
+                      const params = [...tpl.params]; params[i] = e.target.value; setTpl({ params });
+                    }} />
+                </div>
+              ))}
+              <TemplateBubble body={chosenTpl.body} values={tpl.params} labels={tplLabels} />
+              {!tplParamsOk && tplLabels.length > 0 && <p className="field-error" role="alert">Fill every value above before sending — empty values reach the customer as blanks.</p>}
+            </>}
+            <div className="actions">
+              <button disabled={!tplParamsOk || !conv.contactOptedIn || busy} onClick={() => act(async () => {
                 await api(`/conversations/${conv.id}/template`, {
-                  method: 'POST',
-                  body: {
-                    templateId,
-                    params: templateParams ? templateParams.split('|').map((x) => x.trim()) : [],
-                  },
+                  method: 'POST', body: { templateId: tpl.templateId, params: tplLabels.map((_, i) => (tpl.params[i] || '').trim()) },
                 });
-                setTemplateParams('');
+                setTplDrafts((d) => ({ ...d, [conv.id]: { templateId: '', params: [] } }));
               }, 'Template sent. Bot paused for this thread.')}>Send template</button>
             </div>
             {templates.length === 0 && <p className="muted">No approved templates for this project yet — submit the template pack in Templates and wait for Meta approval.</p>}
-            {templateId && <p className="muted">{templates.find((t) => t.id === templateId)?.body}</p>}
           </div>
         </>}
       </div>
@@ -684,157 +1164,576 @@ function ContactsPage({ projectId, isAdmin }: { projectId: string | null; isAdmi
   const [csv, setCsv] = useState('name,phone,tags\nPriya,9876543211,vip');
   const [msg, setMsg] = useState('');
   const [search, setSearch] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
   const [importing, setImporting] = useState(false);
+  const [report, setReport] = useState<ContactImportReport | null>(null);
+  // Dry-run preview snapshot: confirm is only valid for the exact CSV previewed.
+  const [preview, setPreview] = useState<{ csv: string; report: ContactImportReport } | null>(null);
+  const [addForm, setAddForm] = useState({ name: '', phone: '', tags: '', consent: false });
+  const [addBusy, setAddBusy] = useState(false);
+  const [editing, setEditing] = useState<Contact | null>(null);
+  const [editForm, setEditForm] = useState({ name: '', tags: '' });
+  const [editBusy, setEditBusy] = useState(false);
+  const [rowBusy, setRowBusy] = useState('');
+  async function previewImport() {
+    setImporting(true); setReport(null);
+    try {
+      const r = await api<ContactImportReport>('/contacts/import', {
+        method: 'POST', body: { projectId, csv, optInSource: 'manual-import', dryRun: true },
+      });
+      setPreview({ csv, report: r });
+      setMsg('Preview ready — nothing imported yet. Check the numbers, then confirm.');
+    } catch (e) { setPreview(null); setMsg(e instanceof Error ? e.message : 'Import preview failed'); }
+    finally { setImporting(false); }
+  }
   async function importCsv() {
+    if (!preview || preview.csv !== csv) {
+      setMsg('Preview this exact list first — the CSV changed since the last preview.');
+      return;
+    }
     setImporting(true);
     try {
-      const r = await api<{ created: number; skipped: number; errors: unknown[] }>('/contacts/import', {
+      const r = await api<ContactImportReport>('/contacts/import', {
         method: 'POST', body: { projectId, csv, optInSource: 'manual-import' },
       });
-      setMsg(`Imported ${r.created} new contact${r.created === 1 ? '' : 's'}, skipped ${r.skipped} (already saved or invalid), ${r.errors.length} errors.`);
+      setReport(r); setPreview(null);
+      setMsg(`Imported ${r.created} new contact${r.created === 1 ? '' : 's'}, skipped ${r.skippedDuplicates} duplicate${r.skippedDuplicates === 1 ? '' : 's'} (already saved), ${r.errors.length} row error${r.errors.length === 1 ? '' : 's'}${r.errors.length ? ' — details below' : ''}.`);
       reload();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Import failed'); }
     finally { setImporting(false); }
   }
+  const importErrors = (r: ContactImportReport, heading: string) => r.errors.length > 0 && (
+    <div className="import-errors" role="alert">
+      <strong>{r.errors.length} row{r.errors.length === 1 ? '' : 's'} {heading}:</strong>
+      <ul>{r.errors.slice(0, 50).map((err, i) => (
+        <li key={i}>Row {err.row}: {err.value || '(blank)'} — {err.reason}</li>))}</ul>
+      {r.errors.length > 50 && <p className="muted">…and {r.errors.length - 50} more.</p>}
+    </div>);
+  async function addContact() {
+    const phone = addForm.phone.replace(/\D/g, '');
+    if (phone.length < 10) { setMsg('Enter a valid 10-digit Indian mobile number.'); return; }
+    if (!addForm.consent) { setMsg('Tick the consent box — only add people who agreed to WhatsApp messages from your business.'); return; }
+    setAddBusy(true);
+    try {
+      await api('/contacts', { method: 'POST', body: {
+        projectId, waId: phone, name: addForm.name.trim() || undefined,
+        tags: addForm.tags.split(',').map((x) => x.trim()).filter(Boolean),
+        optInSource: 'manual-add',
+      } });
+      setMsg('Contact saved.');
+      setAddForm({ name: '', phone: '', tags: '', consent: false });
+      reload();
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not add contact'); }
+    finally { setAddBusy(false); }
+  }
+  async function saveEdit() {
+    if (!editing) return;
+    setEditBusy(true);
+    try {
+      await api(`/contacts/${editing.id}`, { method: 'PATCH', body: {
+        name: editForm.name.trim(),
+        tags: editForm.tags.split(',').map((x) => x.trim()).filter(Boolean),
+      } });
+      setMsg('Contact updated.'); setEditing(null); reload();
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Update failed'); }
+    finally { setEditBusy(false); }
+  }
+  async function setOptIn(c: Contact, optedIn: boolean) {
+    setRowBusy(c.id);
+    try {
+      await api(`/contacts/${c.id}/${optedIn ? 'opt-in' : 'opt-out'}`, { method: 'POST', body: {} });
+      setMsg(optedIn ? `${c.name || c.waId} opted back in.` : `${c.name || c.waId} opted out — campaigns will skip them.`);
+      reload();
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not update opt-in'); }
+    finally { setRowBusy(''); }
+  }
   const needle = search.trim().toLowerCase();
-  const rows = (data || []).filter((c) => !needle
-    || (c.name || '').toLowerCase().includes(needle)
-    || c.waId.includes(needle.replace(/\D/g, '') || needle)
-    || c.tags.join(' ').toLowerCase().includes(needle));
+  const rows = (data || []).filter((c) =>
+    (!tagFilter || c.tags.includes(tagFilter)) &&
+    (!needle || (c.name || '').toLowerCase().includes(needle)
+      || c.waId.includes(needle.replace(/\D/g, '') || needle)
+      || c.tags.join(' ').toLowerCase().includes(needle)));
   return (<><h2>Contacts</h2>
     <ErrorBanner message={error} onRetry={reload} />
+    <p className="toast" role="status" aria-live="polite">{msg}</p>
+    <div className="panel">
+      <strong>Add one contact</strong>
+      <span className="muted"> Counter/walk-in customer — no CSV needed.</span>
+      <div className="composer">
+        <label className="sr-only" htmlFor="add-contact-name">Name</label>
+        <input id="add-contact-name" placeholder="Name" autoComplete="name" value={addForm.name}
+          onChange={(e) => setAddForm({ ...addForm, name: e.target.value })} />
+        <label className="sr-only" htmlFor="add-contact-phone">Mobile number</label>
+        <input id="add-contact-phone" placeholder="Mobile e.g. 9876543211" inputMode="tel" autoComplete="tel"
+          value={addForm.phone} onChange={(e) => setAddForm({ ...addForm, phone: e.target.value })} />
+        <label className="sr-only" htmlFor="add-contact-tags">Tags, comma separated</label>
+        <input id="add-contact-tags" placeholder="Tags e.g. vip, regular" value={addForm.tags}
+          onChange={(e) => setAddForm({ ...addForm, tags: e.target.value })} />
+        <label><input type="checkbox" checked={addForm.consent}
+          onChange={(e) => setAddForm({ ...addForm, consent: e.target.checked })} />
+          They agreed to WhatsApp messages from us</label>
+        <button onClick={addContact} disabled={addBusy || !addForm.phone.trim()}>
+          {addBusy ? 'Saving…' : 'Add contact'}</button>
+      </div>
+    </div>
     <div className="panel">
       <strong>Import contacts (CSV)</strong>
       <span className="muted"> One customer per line: name, phone, tags. Only import people who agreed to receive WhatsApp messages from your business — anyone who replies STOP is opted out automatically.</span>
+      {!isAdmin && <p className="muted">Bulk import is owner/admin only. You can still add one contact above.</p>}
       <label htmlFor="contacts-csv" className="field-label">CSV data</label>
-      <textarea id="contacts-csv" value={csv} onChange={(e) => setCsv(e.target.value)} rows={4} />
-      <div className="actions"><button onClick={importCsv} disabled={importing || !csv.trim()}>
-        {importing ? 'Importing…' : 'Import contacts'}</button>
-      {isAdmin
-        ? <button className="ghost" onClick={() => downloadContactsCsv(projectId).catch((e) => setMsg(e.message))}>Export CSV</button>
-        : <span className="muted">Export is owner/admin only.</span>}</div>
-      {msg && <p className="muted" role="status">{msg}</p>}
+      <textarea id="contacts-csv" value={csv} disabled={!isAdmin}
+        onChange={(e) => { setCsv(e.target.value); setPreview(null); }} rows={4} />
+      <div className="actions">
+        <label htmlFor="contacts-file">Or choose a .csv file
+          <input id="contacts-file" type="file" accept=".csv,text/csv,text/plain" onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void f.text().then((t) => { setCsv(t); setPreview(null); setMsg(`Loaded ${f.name} — check it, then Preview import.`); });
+          }} /></label>
+        <button onClick={previewImport} disabled={!isAdmin || importing || !csv.trim()}>
+          {importing ? 'Checking…' : '1. Preview import (dry run)'}</button>
+        <button onClick={importCsv}
+          disabled={!isAdmin || importing || !preview || preview.csv !== csv || (preview.report.wouldCreate ?? 0) === 0}>
+          {importing ? 'Importing…' : `2. Confirm import${preview ? ` (${preview.report.wouldCreate ?? 0} new)` : ''}`}</button>
+        {isAdmin
+          ? <button className="ghost" onClick={() => downloadContactsCsv(projectId).catch((e) => setMsg(e.message))}>Export CSV</button>
+          : <span className="muted">Export is owner/admin only.</span>}
+      </div>
+      {preview && preview.csv === csv && (
+        <div className="import-preview" role="status">
+          <strong>Preview — nothing imported yet.</strong>
+          <p>{preview.report.wouldCreate ?? 0} new contact{(preview.report.wouldCreate ?? 0) === 1 ? '' : 's'} will be created
+            {' '}· {preview.report.skippedDuplicates} duplicate{preview.report.skippedDuplicates === 1 ? '' : 's'} skipped (already saved)
+            {typeof preview.report.totalRows === 'number' ? ` · ${preview.report.totalRows} rows checked` : ''}
+            {' '}· {preview.report.errors.length} row error{preview.report.errors.length === 1 ? '' : 's'}.
+            {(preview.report.wouldCreate ?? 0) === 0
+              ? ' Nothing new to import — fix the rows below or check duplicates.'
+              : ' Press “Confirm import” to save exactly these.'}</p>
+          {importErrors(preview.report, 'will not be imported — fix them, then preview again')}
+        </div>)}
+      {report && importErrors(report, 'not imported — fix and re-import only these')}
     </div>
     <div className="composer inbox-search">
-      <input type="search" aria-label="Search contacts by name, number or tag"
-        placeholder="Search name, phone number or tag…" value={search}
-        onChange={(e) => setSearch(e.target.value)} />
-      {data && <span className="muted">{rows.length} of {data.length} contacts</span>}
+      <label className="sr-only" htmlFor="contacts-search">Search contacts by name, number or tag</label>
+      <input id="contacts-search" type="search" placeholder="Search name, phone number or tag…"
+        value={search} onChange={(e) => setSearch(e.target.value)} />
+      {data && <span className="muted">{rows.length} of {data.length} contacts · {data.filter((c) => c.optedIn).length} opted in</span>}
     </div>
+    <TagChips tags={tagCounts(data || [])} active={tagFilter} onPick={setTagFilter} allLabel="All tags" />
     {loading && !data && <SkeletonRows />}
+    <div role="list" aria-label="Contacts">
     {rows.map((c) => (
-      <div className="row" key={c.id}>
+      <div className="row" role="listitem" key={c.id}>
         <span>{c.name || 'No name'}</span><span>+{c.waId}</span>
-        <span>{c.tags.length ? c.tags.join(', ') : 'No tags'}</span>
+        <span>{c.tags.length
+          ? c.tags.map((t) => <button key={t} type="button" className="chip chip-small"
+              onClick={() => setTagFilter(t)} aria-label={`Filter by tag ${t}`}>{t}</button>)
+          : 'No tags'}</span>
         <span>{c.optedIn ? 'Opted in — can receive campaigns' : 'STOP — opted out'}</span>
+        <span className="actions">
+          <button className="ghost mini" disabled={rowBusy === c.id}
+            onClick={() => { setEditing(c); setEditForm({ name: c.name || '', tags: c.tags.join(', ') }); }}>Edit</button>
+          {c.optedIn
+            ? <button className="ghost mini" disabled={rowBusy === c.id} onClick={() => setOptIn(c, false)}>Opt out</button>
+            : isAdmin
+              ? <button className="ghost mini" disabled={rowBusy === c.id} onClick={() => setOptIn(c, true)}>Opt back in</button>
+              : <span className="muted">Re-opt-in: admin only</span>}
+        </span>
       </div>))}
+    </div>
     {!loading && data && data.length === 0 && (
       <EmptyState title="No contacts yet">
-        Import your customer list above, or wait — anyone who messages your
-        WhatsApp number is saved here automatically.
+        Add one above, import your customer list, or wait — anyone who
+        messages your WhatsApp number is saved here automatically.
       </EmptyState>)}
     {!loading && data && data.length > 0 && rows.length === 0 && (
-      <EmptyState title="No contacts match your search"
-        action={<button className="ghost mini" onClick={() => setSearch('')}>Clear search</button>} />)}
+      <EmptyState title="No contacts match"
+        action={<button className="ghost mini" onClick={() => { setSearch(''); setTagFilter(''); }}>Clear search & tag</button>} />)}
+    {editing && (
+      <Modal title={`Edit ${editing.name || `+${editing.waId}`}`} busy={editBusy}
+        description="Name and tags only — the WhatsApp number cannot change. Tags decide campaign audiences."
+        onClose={() => setEditing(null)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEdit(); }}>
+          <label htmlFor="edit-contact-name">Name</label>
+          <input id="edit-contact-name" value={editForm.name} disabled={editBusy}
+            onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} />
+          <label htmlFor="edit-contact-tags">Tags (comma separated)</label>
+          <input id="edit-contact-tags" value={editForm.tags} disabled={editBusy} placeholder="vip, regular"
+            onChange={(e) => setEditForm({ ...editForm, tags: e.target.value })} />
+          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={editBusy} onClick={() => setEditing(null)}>Cancel</button>
+            <button type="submit" disabled={editBusy}>{editBusy ? 'Saving…' : 'Save contact'}</button>
+          </div>
+        </form>
+      </Modal>
+    )}
   </>);
 }
 
-function FlowsPage({ projectId }: { projectId: string | null }) {
+/** Wave5 flow presets: one-tap starting settings per vertical. Applying a
+ *  preset replaces services/greeting/hours/timings/slot settings only —
+ *  business name, location, review link and language are kept. Prices are
+ *  sample starting points the owner edits in Settings. */
+const FLOW_PRESETS = [
+  {
+    id: 'dental', label: 'Dental clinic',
+    blurb: 'Cleaning, filling, root canal, free braces consult. Mon–Sat 10–8, Sunday holiday.',
+    greeting: 'Vanakkam! Enga dental clinic ku welcome nga. Eppadi help pannanum?',
+    services: [
+      { name: 'Cleaning', pricePaise: 99_900, durationMinutes: 30 },
+      { name: 'Filling', pricePaise: 150_000, durationMinutes: 45 },
+      { name: 'Root Canal', pricePaise: 450_000, durationMinutes: 60 },
+      { name: 'Braces Consultation', pricePaise: 0, durationMinutes: 30 },
+      { name: 'Teeth Whitening', pricePaise: 799_900, durationMinutes: 60 },
+    ],
+    timingsText: 'Open Mon-Sat 10 AM-8 PM, Sunday holiday.',
+    hours: [0, 1, 2, 3, 4, 5, 6].map((day) => ({ day, open: '10:00', close: '20:00', closed: day === 0 })),
+    slotDurationMinutes: 30, slotCapacity: 1,
+  },
+  {
+    id: 'boutique', label: 'Boutique / tailoring',
+    blurb: 'Stitching, free trial session, alteration. All days 10–9.',
+    greeting: 'Vanakkam! Enga boutique ku welcome nga. New collection paakalaama, illa stitching/trial booking venuma?',
+    services: [
+      { name: 'Blouse Stitching', pricePaise: 60_000, durationMinutes: 30 },
+      { name: 'Churidar Stitching', pricePaise: 90_000, durationMinutes: 30 },
+      { name: 'Saree Trial Session', pricePaise: 0, durationMinutes: 45 },
+      { name: 'Alteration', pricePaise: 20_000, durationMinutes: 15 },
+    ],
+    timingsText: 'Open all days 10 AM-9 PM.',
+    hours: [0, 1, 2, 3, 4, 5, 6].map((day) => ({ day, open: '10:00', close: '21:00', closed: false })),
+    slotDurationMinutes: 30, slotCapacity: 2,
+  },
+  {
+    id: 'salon', label: 'Salon / spa',
+    blurb: 'Haircut, beard trim, facial, bridal package. All days 9–9.',
+    greeting: 'Vanakkam! Enga salon ku welcome nga. Haircut, facial, illa vera service venuma?',
+    services: [
+      { name: 'Haircut', pricePaise: 30_000, durationMinutes: 30 },
+      { name: 'Beard Trim', pricePaise: 15_000, durationMinutes: 15 },
+      { name: 'Facial', pricePaise: 99_900, durationMinutes: 60 },
+      { name: 'Hair Colour', pricePaise: 149_900, durationMinutes: 90 },
+      { name: 'Bridal Package', pricePaise: 999_900, durationMinutes: 180 },
+    ],
+    timingsText: 'Open all days 9 AM-9 PM.',
+    hours: [0, 1, 2, 3, 4, 5, 6].map((day) => ({ day, open: '09:00', close: '21:00', closed: false })),
+    slotDurationMinutes: 30, slotCapacity: 3,
+  },
+] as const;
+
+function FlowsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
   const { data: contacts, error, loading, reload } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
+  const [settings, setSettings] = useState<ProjectSettings | null>(null);
+  const [settingsError, setSettingsError] = useState('');
+  const [contactId, setContactId] = useState('');
   const [text, setText] = useState('hi');
-  const [log, setLog] = useState<string[]>([]);
+  const [log, setLog] = useState<Array<{ from: 'you' | 'akspira'; body: string; buttons?: string[] }>>([]);
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
-  async function simulate() {
-    const contact = contacts?.[0];
-    if (!contact || !text.trim()) return;
+  const [presetTarget, setPresetTarget] = useState<(typeof FLOW_PRESETS)[number] | null>(null);
+
+  const loadSettings = () => {
+    if (!projectId) return;
+    api<ProjectSettings>(`/projects/${projectId}/settings`)
+      .then((st) => { setSettings(st); setSettingsError(''); })
+      .catch((e) => setSettingsError(e instanceof Error ? e.message : 'Could not load business settings.'));
+  };
+  useEffect(loadSettings, [projectId]); // eslint-disable-line
+  useEffect(() => {
+    if (contacts?.length && !contacts.some((c) => c.id === contactId)) {
+      setContactId(contacts.find((c) => c.optedIn)?.id || contacts[0].id);
+    }
+  }, [contacts]); // eslint-disable-line
+  const contact = contacts?.find((c) => c.id === contactId) || contacts?.[0];
+
+  async function simulate(raw?: string) {
+    const value = (raw ?? text).trim();
+    if (!contact || !value || busy) return;
+    if (!isAdmin) { setMsg('The simulator is owner/admin only — agents cannot fabricate customer messages.'); return; }
     setBusy(true); setMsg('');
     try {
-      const r = await api<{ replies: Array<{ body: string }> }>('/flows/simulate', {
-        method: 'POST', body: { contactId: contact.id, text },
+      const r = await api<{ replies: Array<{ body: string; buttons?: string[] }> }>('/flows/simulate', {
+        method: 'POST', body: { contactId: contact.id, text: value },
       });
-      setLog((l) => [...l, `You: ${text}`, ...r.replies.map((x) => `Akspira: ${x.body}`)]);
+      setLog((l) => [...l, { from: 'you', body: value },
+        ...r.replies.map((x) => ({ from: 'akspira' as const, body: x.body, buttons: x.buttons }))]);
+      if (r.replies.length === 0) {
+        setMsg('No reply — the bot is paused for this contact (human handoff) or they opted out with STOP. Resume the bot in Inbox, or pick another contact.');
+      }
       setText('');
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Simulator failed. It is disabled in production.'); }
     finally { setBusy(false); }
   }
+
+  async function applyPreset() {
+    if (!presetTarget || !projectId || busy) return;
+    setBusy(true);
+    try {
+      const saved = await api<ProjectSettings>(`/projects/${projectId}/settings`, {
+        method: 'PATCH',
+        body: {
+          greeting: presetTarget.greeting,
+          services: presetTarget.services,
+          timingsText: presetTarget.timingsText,
+          hours: presetTarget.hours,
+          slotDurationMinutes: presetTarget.slotDurationMinutes,
+          slotCapacity: presetTarget.slotCapacity,
+          // Booking switches on only when the package includes it; the
+          // server plan-gates Starter, so never force it there.
+          ...(settings?.planAllowsBooking
+            ? { bookingEnabled: true, remindersEnabled: true, reviewEnabled: true } : {}),
+        },
+      });
+      setSettings(saved);
+      setMsg(`${presetTarget.label} preset applied — services, greeting, hours and slots updated. `
+        + 'Edit prices in Settings, then try the simulator below.'
+        + (saved.planAllowsBooking ? '' : ' Your Starter package is reply-only, so booking stays off until Growth.'));
+      setPresetTarget(null);
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not apply that preset.'); }
+    finally { setBusy(false); }
+  }
+
+  // Plain-language flow validation: what a customer would hit, and the fix.
+  const checks: Array<{ ok: boolean; warn?: boolean; label: string; fix: string }> = settings ? [
+    { ok: !!settings.businessName.trim(), label: 'Business name set',
+      fix: 'Add your business name in Settings — the welcome message uses it.' },
+    { ok: settings.services.length > 0, label: `Services & prices (${settings.services.length})`,
+      fix: 'No services yet — "Price List" will say prices are coming soon. Add services in Settings or apply a preset above.' },
+    { ok: settings.services.length > 0 && settings.services.every((x) => x.pricePaise > 0), warn: true,
+      label: 'Service prices look right',
+      fix: 'A ₹0 service shows as free — correct for a free consultation, wrong if you meant to charge. Check Settings.' },
+    { ok: !!settings.location.trim(), label: 'Location / address set',
+      fix: '"Location & Timings" has no address yet. Add it in Settings.' },
+    { ok: settings.hours.some((h) => !h.closed), label: 'At least one open day',
+      fix: 'Every day is marked closed — bookings will always be refused. Fix hours in Settings.' },
+    { ok: !!settings.greeting.trim(), warn: true, label: 'Custom greeting',
+      fix: 'Blank is fine — an auto welcome with your business name is used. Add a Tanglish greeting in Settings for a personal touch.' },
+    { ok: !settings.planAllowsBooking || settings.bookingEnabled,
+      label: settings.planAllowsBooking ? 'Booking switched on' : 'Reply-only package (Starter)',
+      fix: 'Your package includes booking but it is OFF — customers cannot book. Tick Booking in Settings and save.' },
+    { ok: !!settings.humanHelpKeyword.trim(), label: `Human-help keyword "${settings.humanHelpKeyword || '—'}"`,
+      fix: 'Set a keyword (e.g. human) in Settings so customers can reach staff.' },
+    { ok: !settings.reviewEnabled || !!settings.reviewLink, warn: true, label: 'Review link',
+      fix: 'Review requests are on but no Google review link is set — add it in Settings.' },
+  ] : [];
+  const blockers = checks.filter((c) => !c.ok && !c.warn);
+  const humanKw = settings?.humanHelpKeyword || 'human';
+  const quickButtons = ['hi', 'Price List', 'Book Appointment', 'Location & Timings', humanKw];
+
   return (<><h2>Flows — booking simulator</h2>
     <p className="muted">Try your customer chat flow here before going live (demo only — disabled in production). It uses this project's business settings from the Settings page. Try: hi → Price List → Book Appointment → your name → 1 → a future date/time inside opening hours. The human-help keyword hands off to staff. STOP opts out.</p>
-    <ErrorBanner message={error} onRetry={reload} />
+    <ErrorBanner message={error || settingsError} onRetry={() => { reload(); loadSettings(); }} />
+
+    <div className="panel">
+      <strong>Start from a preset</strong>
+      <span className="muted"> One tap fills services, greeting, hours and slots for your business type.
+        Your business name, location and review link stay untouched; edit prices afterwards in Settings.</span>
+      <div className="chip-row">
+        {FLOW_PRESETS.map((preset) => (
+          <button key={preset.id} type="button" className="chip" disabled={!isAdmin || !projectId || busy}
+            aria-label={`Apply ${preset.label} preset`}
+            onClick={() => setPresetTarget(preset)}>{preset.label}</button>))}
+      </div>
+      {!isAdmin && <p className="muted">Presets change business settings, so only the workspace owner/admin can apply them.</p>}
+      {FLOW_PRESETS.map((preset) => (
+        <p className="muted" key={preset.id}><strong>{preset.label}:</strong> {preset.blurb}</p>))}
+    </div>
+
+    {settings && (
+      <div className="panel checklist">
+        <strong>Flow check — {blockers.length === 0 ? 'ready for customers ✓' : `${blockers.length} thing${blockers.length === 1 ? '' : 's'} to fix first`}</strong>
+        <ol>{checks.map((c) => (
+          <li key={c.label} className={c.ok ? 'done' : ''}>
+            <span className="check" aria-hidden="true">{c.ok ? '✓' : c.warn ? '○' : '!'}</span>
+            <span className="step-text"><strong>{c.label}</strong>
+              {!c.ok && <span className="muted">{c.fix}</span>}</span>
+          </li>))}</ol>
+      </div>)}
+
     {!loading && contacts && contacts.length === 0 && (
       <EmptyState title="Add a contact first">
-        The simulator chats as your first saved contact. Import one sample
+        The simulator chats as one of your saved contacts. Import one sample
         contact on the Contacts page, then come back here.
       </EmptyState>)}
-    <div className="chat" aria-live="polite">
-      {log.length === 0 && <p className="muted">No test messages yet — send “hi” below to start.</p>}
-      {log.map((line, i) => <p key={i}>{line}</p>)}
+    {contacts && contacts.length > 0 && (
+      <div className="composer">
+        <label>Chat as
+          <select aria-label="Simulate as contact" value={contact?.id || ''}
+            onChange={(e) => { setContactId(e.target.value); setLog([]); }}>
+            {contacts.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name || `+${c.waId}`}{c.optedIn ? '' : ' (STOP — opted out)'}
+              </option>))}
+          </select></label>
+        {contact && !contact.optedIn && (
+          <span className="muted">This contact opted out — the bot stays silent until they send START.</span>)}
+      </div>)}
+    <div className="chip-row" aria-label="Quick test messages">
+      <span className="muted">Quick taps:</span>
+      {quickButtons.map((q) => (
+        <button key={q} type="button" className="chip" disabled={busy || !contact || !isAdmin}
+          onClick={() => void simulate(q)}>{q}</button>))}
+      {log.length > 0 && (
+        <button type="button" className="chip" onClick={() => setLog([])}>Clear chat</button>)}
     </div>
-    {msg && <p className="error" role="alert">{msg}</p>}
+    {!isAdmin && <p className="muted">The simulator is owner/admin only — agents cannot fabricate customer messages. You can still read the preset and flow-check panels above.</p>}
+    <div className="chat" aria-live="polite">
+      {log.length === 0 && <p className="muted">No test messages yet — tap “hi” above to start.</p>}
+      {log.map((line, i) => (
+        <div key={i}>
+          <p className={line.from === 'you' ? 'msg-out' : 'msg-in'}>
+            <span>{line.body}</span>
+            <small>{line.from === 'you' ? 'You (as customer)' : 'Akspira bot'}</small>
+          </p>
+          {line.buttons && line.buttons.length > 0 && (
+            <div className="chip-row">
+              {line.buttons.map((b) => (
+                <button key={b} type="button" className="chip" disabled={busy || !isAdmin}
+                  onClick={() => void simulate(b)}>{b}</button>))}
+            </div>)}
+        </div>))}
+    </div>
+    {msg && <p className="muted" role="status">{msg}</p>}
     <div className="composer">
       <input aria-label="Test message as customer" placeholder="Type as the customer, e.g. hi"
-        value={text} disabled={!contacts?.length}
-        onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && simulate()} />
-      <button onClick={simulate} disabled={busy || !contacts?.length || !text.trim()}>
+        value={text} disabled={!contacts?.length || !isAdmin}
+        onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void simulate()} />
+      <button onClick={() => void simulate()} disabled={busy || !contacts?.length || !text.trim() || !isAdmin}>
         {busy ? 'Sending…' : 'Send'}</button>
     </div>
+    {presetTarget && (
+      <Modal title={`Apply ${presetTarget.label} preset?`} busy={busy}
+        description="This replaces services & prices, greeting, timings, opening hours and slot settings for this project. Business name, location, review link and language are kept."
+        onClose={() => setPresetTarget(null)}>
+        <p className="muted">{presetTarget.blurb}</p>
+        <ul className="preset-services">
+          {presetTarget.services.map((svc) => (
+            <li key={svc.name}>{svc.name} — {svc.pricePaise === 0 ? 'Free' : rs(svc.pricePaise)}</li>))}
+        </ul>
+        <p className="muted">Sample prices — edit them in Settings after applying.
+          {settings && !settings.planAllowsBooking
+            ? ' Your Starter package is reply-only: booking stays off until Growth.' : ''}</p>
+        <div className="modal-actions">
+          <button type="button" className="ghost" disabled={busy} onClick={() => setPresetTarget(null)}>Cancel</button>
+          <button type="button" disabled={busy} onClick={() => void applyPreset()}>
+            {busy ? 'Applying…' : 'Apply preset'}</button>
+        </div>
+      </Modal>)}
   </>);
 }
 
 function TemplatesPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Template[]>('/templates');
   const rows = (data || []).filter((t) => !projectId || t.projectId === projectId);
-  const [form, setForm] = useState({ name: '', category: 'utility', body: '' });
+  const [form, setForm] = useState({ name: '', category: 'utility', body: '', language: 'en' });
+  const [labelText, setLabelText] = useState('');
   const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState('');
+  const nameError = form.name && !/^[a-z0-9_]+$/.test(form.name)
+    ? 'Template name: small letters, numbers and _ only (e.g. festive_offer). No spaces or capitals — Meta rejects those.'
+    : rows.some((t) => t.name === form.name) ? 'A template with this name already exists in this project.' : '';
+  const bodyError = form.body ? templateBodyError(form.body) : '';
+  const formLabels = labelsFor({ body: form.body, paramLabels: labelText.split('|').map((x) => x.trim()) });
+  const canCreate = !!form.name.trim() && !!form.body.trim() && !nameError && !bodyError && !busy;
   async function sync() {
+    setBusy('sync');
     try {
       const r = await api<{ synced: number }>('/templates/sync', { method: 'POST', body: { projectId } });
       setMsg(`Synced ${r.synced} templates from Meta.`);
       reload();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Sync failed (Meta not connected?)'); }
+    finally { setBusy(''); }
   }
   async function submit(id: string) {
+    setBusy(id);
     try { await api(`/templates/${id}/submit`, { method: 'POST', body: {} }); setMsg('Submitted to Meta for approval — approval usually takes a few minutes to a day.'); reload(); }
     catch (e) { setMsg(e instanceof Error ? e.message : 'Submit failed'); }
+    finally { setBusy(''); }
   }
   async function create() {
+    if (!canCreate) return;
+    setBusy('create');
     try {
-      await api('/templates', { method: 'POST', body: { projectId, ...form } });
+      await api('/templates', { method: 'POST', body: {
+        projectId, name: form.name.trim(), category: form.category, body: form.body.trim(),
+        language: form.language,
+        paramLabels: formLabels.map((l, i) => labelText.split('|')[i]?.trim() || l),
+      } });
       setMsg('Template created as pending — submit it to Meta for approval before sending.');
-      setForm({ name: '', category: 'utility', body: '' });
+      setForm({ name: '', category: 'utility', body: '', language: 'en' }); setLabelText('');
       reload();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Create failed'); }
+    finally { setBusy(''); }
+  }
+  function clone(t: Template) {
+    setForm({ name: `${t.name}_v2`.slice(0, 60), category: t.category, body: t.body, language: t.language || 'en' });
+    setLabelText((t.paramLabels || []).join(' | '));
+    setMsg(`Copied “${t.name}” into the form as ${t.name}_v2 — fix the wording, then Create and submit again.`);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   return (<><h2>Templates</h2>
-    <p className="muted">Templates are pre-approved messages for reaching customers outside the 24-hour reply window (reminders, offers, review requests). Meta must approve each one before it can be sent.</p>
+    <p className="muted">Templates are pre-approved messages for reaching customers outside the 24-hour reply window (reminders, offers, review requests). Meta must approve each one before it can be sent. Marketing templates cost more per message than utility — pick the honest category, Meta reclassifies wrong ones.</p>
     <ErrorBanner message={error} onRetry={reload} />
+    <p className="toast" role="status" aria-live="polite">{msg}</p>
     {isAdmin && <div className="panel"><strong>New template</strong>
       <span className="muted"> Status is set by Meta approval — it starts pending, never self-approved.</span>
       <div className="composer">
-        <input aria-label="Template name, lowercase with underscores" placeholder="name_like_this" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        <select aria-label="Template category" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
-          <option value="utility">Utility (reminders, confirmations)</option>
-          <option value="marketing">Marketing (offers)</option>
+        <label className="sr-only" htmlFor="tpl-name">Template name, lowercase with underscores</label>
+        <input id="tpl-name" placeholder="name_like_this" value={form.name} aria-invalid={!!nameError}
+          aria-describedby={nameError ? 'tpl-name-error' : undefined}
+          onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <label className="sr-only" htmlFor="tpl-category">Template category</label>
+        <select id="tpl-category" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+          <option value="utility">Utility (reminders, confirmations) — lower Meta rate</option>
+          <option value="marketing">Marketing (offers) — higher Meta rate</option>
           <option value="authentication">Authentication (OTP)</option>
         </select>
-        <input aria-label="Template body, use {{1}} for fill-in values" placeholder="Body, e.g. Vanakkam {{1}}, reminder…" value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} />
-        <button onClick={create} disabled={!form.name.trim() || !form.body.trim()}>Create</button>
-      </div></div>}
-    <div className="actions"><button onClick={sync}>Sync from Meta</button>
-      {isAdmin && <button className="ghost" onClick={async () => {
+        <label className="sr-only" htmlFor="tpl-language">Template language</label>
+        <select id="tpl-language" value={form.language} onChange={(e) => setForm({ ...form, language: e.target.value })}>
+          <option value="en">English</option>
+          <option value="ta">Tamil</option>
+        </select>
+      </div>
+      <FieldError id="tpl-name-error" message={nameError} />
+      <label htmlFor="tpl-body" className="field-label">Message body — use {'{{1}}'}, {'{{2}}'} for fill-in values</label>
+      <textarea id="tpl-body" rows={3} placeholder="Vanakkam {{1}}, unga {{2}} appointment {{3}} ku confirm aayiduchu."
+        value={form.body} aria-invalid={!!bodyError} aria-describedby={bodyError ? 'tpl-body-error' : undefined}
+        onChange={(e) => setForm({ ...form, body: e.target.value })} />
+      <FieldError id="tpl-body-error" message={bodyError} />
+      {paramCount(form.body) > 0 && <>
+        <label htmlFor="tpl-labels" className="field-label">
+          What each fill-in means (separated by |) — staff see these labels when sending</label>
+        <input id="tpl-labels" placeholder={formLabels.join(' | ')} value={labelText}
+          onChange={(e) => setLabelText(e.target.value)} />
+        <p className="muted">{formLabels.map((l, i) => `{{${i + 1}}} = ${labelText.split('|')[i]?.trim() || l}`).join(' · ')}</p>
+      </>}
+      <TemplateBubble body={form.body} labels={formLabels} />
+      <div className="actions"><button onClick={create} disabled={!canCreate}>
+        {busy === 'create' ? 'Creating…' : 'Create template'}</button></div>
+    </div>}
+    <div className="actions"><button onClick={sync} disabled={!!busy}>{busy === 'sync' ? 'Syncing…' : 'Sync from Meta'}</button>
+      {isAdmin && <button className="ghost" disabled={!!busy} onClick={async () => {
         try {
           const r = await api<{ created: string[]; note: string }>(`/projects/${projectId}/template-pack/provision`, { method: 'POST', body: {} });
           setMsg(r.created.length ? `Pack created pending: ${r.created.join(', ')}.` : `Pack already exists. ${r.note}`);
           reload();
         } catch (e) { setMsg(e instanceof Error ? e.message : 'Provision failed'); }
-      }}>Provision default pack</button>}
-      {msg && <span className="muted">{msg}</span>}</div>
+      }}>Provision default pack</button>}</div>
     <p className="muted">Default pack: appointment_confirmation, appointment_reminder, review_request, festive_offer — provisioned pending, send only after Meta approval.</p>
     {loading && !data && <SkeletonRows />}
-    {rows.map((t) => <div className="row" key={t.id}><span>{t.name}</span><span>{humanStatus(t.category)}</span>
-      <span>{humanStatus(t.status)}{t.status === 'approved' ? ' — ready to send' : t.status === 'pending' ? ' — waiting for Meta' : ''}</span><span>{t.body}</span>
-      {(t.status === 'draft' || t.status === 'pending') && isAdmin &&
-        <span className="actions"><button onClick={() => submit(t.id)}>Submit to Meta</button></span>}</div>)}
+    <div role="list" aria-label="Templates">
+    {rows.map((t) => <div className="row row-template" role="listitem" key={t.id}>
+      <span>{t.name}</span><span>{humanStatus(t.category)}{t.language ? ` · ${t.language}` : ''}</span>
+      <span>{humanStatus(t.status)}{t.status === 'approved' ? ' — ready to send' : t.status === 'pending' ? ' — waiting for Meta' : t.status === 'rejected' ? ' — fix and resubmit' : ''}</span>
+      {t.status === 'rejected' && <span className="error">Meta rejected{t.rejectionReason ? `: ${t.rejectionReason}` : ' (no reason given)'} — clone it below, fix the wording, create and submit again.</span>}
+      <TemplateBubble body={t.body} labels={labelsFor(t)} caption={labelsFor(t).length
+        ? `Fill-ins: ${labelsFor(t).map((l, i) => `{{${i + 1}}} ${l}`).join(' · ')}` : 'No fill-ins'} />
+      <span className="actions">
+        {(t.status === 'draft' || t.status === 'pending') && isAdmin &&
+          <button disabled={!!busy} onClick={() => submit(t.id)}>{busy === t.id ? 'Submitting…' : 'Submit to Meta'}</button>}
+        {t.status === 'rejected' && isAdmin &&
+          <button className="ghost" onClick={() => clone(t)}>Clone & fix</button>}
+      </span></div>)}
+    </div>
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No templates yet for this project">
         {isAdmin
@@ -847,15 +1746,45 @@ function TemplatesPage({ projectId, isAdmin }: { projectId: string | null; isAdm
 function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Campaign[]>('/campaigns');
   const { data: templates } = useData<Template[]>('/templates');
+  const { data: contacts } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
+  const { data: billing } = useData<BillingView>(isAdmin ? '/billing' : null, [isAdmin]);
+  const { data: wallet } = useData<WalletView>(
+    isAdmin ? (projectId ? `/wallet?projectId=${projectId}` : '/wallet') : null, [projectId, isAdmin]);
   const rows = (data || []).filter((c) => !projectId || c.projectId === projectId);
   const projectTemplates = (templates || []).filter((t) => !projectId || t.projectId === projectId);
-  const [form, setForm] = useState({ name: '', templateId: '', audienceTag: '', params: '' });
+  const [form, setForm] = useState({ name: '', templateId: '', audienceTag: '' });
+  const [params, setParams] = useState<string[]>([]);
+  const [formError, setFormError] = useState('');
   const [preview, setPreview] = useState<CampaignPreview | null>(null);
   const [testWaId, setTestWaId] = useState('');
   const [msg, setMsg] = useState('');
-  const [confirming, setConfirming] = useState<{ campaign: Campaign; action: 'send' | 'cancel' } | null>(null);
+  const [busy, setBusy] = useState('');
+  const [confirming, setConfirming] = useState<{ campaign: Campaign; action: 'send' | 'cancel';
+    preview: CampaignPreview | null; previewError: string; loadingPreview: boolean } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+
+  const chosen = projectTemplates.find((t) => t.id === form.templateId);
+  const chosenLabels = labelsFor(chosen);
+  const paramsOk = chosenLabels.every((_, i) => (params[i] || '').trim().length > 0);
+  // Live audience + cost estimate BEFORE creating the draft, from real
+  // contacts and the configured Meta category rate. Never 0/₹0 by default:
+  // if data has not loaded, we say so instead of inventing numbers.
+  const audience = (contacts || []).filter((c) => !form.audienceTag || c.tags.includes(form.audienceTag));
+  const optedIn = audience.filter((c) => c.optedIn);
+  const rates = billing?.metaRatesPaise || wallet?.metaRatesPaise;
+  const ratesMilli = billing?.metaRatesMilliPaise || wallet?.metaRatesMilliPaise;
+  const gstPercent = billing?.metaGstRatePercent ?? wallet?.metaGstRatePercent ?? 18;
+  const unitPaise = chosen && rates ? (rates[chosen.category] ?? null) : null;
+  const unitMilli = chosen && ratesMilli ? (ratesMilli[chosen.category] ?? null) : null;
+  const estPaise = unitPaise !== null ? unitPaise * optedIn.length : null;
+  const estWithGstPaise = unitMilli !== null
+    ? Math.round(optedIn.length * unitMilli * (1 + gstPercent / 100) / 1000)
+    : estPaise !== null ? estPaise + gstEstimatePaise(estPaise) : null;
+  const ratesVerified = billing ? billing.metaRatesVerified : wallet?.metaRatesVerified;
+  const ratesWarning = billing?.metaRatesWarning;
+
   async function act(id: string, action: string) {
+    setBusy(`${id}-${action}`);
     try {
       await api(`/campaigns/${id}/${action}`, { method: 'POST', body: {} });
       setMsg(action === 'send' ? 'Campaign sending — watch the status below.'
@@ -863,6 +1792,25 @@ function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdm
         : `${humanStatus(action)} done.`);
       reload();
     } catch (e) { setMsg(e instanceof Error ? e.message : `${action} failed`); }
+    finally { setBusy(''); }
+  }
+  async function openConfirm(campaign: Campaign, action: 'send' | 'cancel') {
+    if (action === 'cancel') {
+      setConfirming({ campaign, action, preview: null, previewError: '', loadingPreview: false });
+      return;
+    }
+    // Send confirm is backed by a FRESH server preview — a draft row stores
+    // 0 recipients/₹0 until send, and the owner must never approve that.
+    setConfirming({ campaign, action, preview: null, previewError: '', loadingPreview: true });
+    try {
+      const p = await api<CampaignPreview>(`/campaigns/${campaign.id}/preview?sample=3`);
+      setPreview(p);
+      setConfirming((c) => c && c.campaign.id === campaign.id
+        ? { ...c, preview: p, loadingPreview: false } : c);
+    } catch (e) {
+      setConfirming((c) => c && c.campaign.id === campaign.id
+        ? { ...c, previewError: e instanceof Error ? e.message : 'Preview failed', loadingPreview: false } : c);
+    }
   }
   async function runConfirmed() {
     if (!confirming) return;
@@ -871,73 +1819,169 @@ function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdm
     finally { setConfirmBusy(false); }
   }
   async function create() {
+    // Explicit template choice is mandatory — never silently pick the first.
+    if (!form.templateId || !chosen) { setFormError('Choose a template first — the campaign will use exactly that one.'); return; }
+    if (!paramsOk) { setFormError('Fill every template value below ({{name}} and {{business}} tokens are allowed). Empty values reach customers as blanks.'); return; }
+    if (contacts && optedIn.length === 0) {
+      setFormError(form.audienceTag
+        ? `No opted-in contacts have the tag “${form.audienceTag}” — this campaign would reach nobody. Pick another audience.`
+        : 'No opted-in contacts yet — import contacts first, this campaign would reach nobody.');
+      return;
+    }
+    setBusy('create'); setFormError('');
     try {
       await api('/campaigns', { method: 'POST', body: {
-        projectId, name: form.name, templateId: form.templateId || projectTemplates[0]?.id,
+        projectId, name: form.name.trim(), templateId: form.templateId,
         audienceTag: form.audienceTag || undefined,
-        params: form.params.split('|').map((x) => x.trim()),
+        params: chosenLabels.map((_, i) => (params[i] || '').trim()),
       } });
       setMsg('Campaign created as draft — use Preview to check recipients and cost before sending.');
-      setForm({ name: '', templateId: '', audienceTag: '', params: '' });
+      setForm({ name: '', templateId: '', audienceTag: '' }); setParams([]);
       reload();
-    } catch (e) { setMsg(e instanceof Error ? e.message : 'Create failed'); }
+    } catch (e) { setFormError(e instanceof Error ? e.message : 'Create failed'); }
+    finally { setBusy(''); }
   }
   async function showPreview(id: string) {
+    setBusy(`${id}-preview`);
     try { setPreview(await api<CampaignPreview>(`/campaigns/${id}/preview?sample=5`)); }
     catch (e) { setMsg(e instanceof Error ? e.message : 'Preview failed'); }
+    finally { setBusy(''); }
   }
   async function testSend(id: string) {
+    setBusy(`${id}-test`);
     try {
       const r = await api<{ mock: boolean; renderedBody: string; note: string }>(
         `/campaigns/${id}/test-send`, { method: 'POST', body: { waId: testWaId } });
       setMsg(`Test ${r.mock ? '(mock) ' : ''}sent: "${r.renderedBody}" — ${r.note}`);
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Test send failed'); }
+    finally { setBusy(''); }
   }
+  const costBlock = (p: CampaignPreview) => {
+    const withGst = p.totalCostWithGstPaise ?? p.totalWithGstPaise
+      ?? p.totalCostPaise + (p.gstPaise ?? gstEstimatePaise(p.totalCostPaise));
+    return (<>
+    <p><strong>{p.recipientCount} opted-in recipient{p.recipientCount === 1 ? '' : 's'}</strong>
+      {p.audienceTag ? ` with tag “${p.audienceTag}”` : ' (all opted-in contacts)'}
+      {' '}· {p.excludedOptedOut} opted-out excluded
+      {(p.alreadyQueuedCount ?? 0) > 0 ? ` · ${p.alreadyQueuedCount} already queued/sent (not charged again)` : ''}
+      {' '}· template “{p.template.name}” ({humanStatus(p.template.status)})</p>
+    <p>Estimated Meta charge (ex-GST): {p.unitCostMilliPaise ? `${milliP(p.unitCostMilliPaise)}/message` : `${rs(p.unitCostPaise)}/message`}
+      {' '}× {p.recipientCount} = <strong>{rs(p.totalCostPaise)}</strong> wallet debit
+      {' '}· +{p.gstRatePercent ?? 18}% GST extra = <strong>{rs(withGst)} with GST</strong>
+      {' '}(GST not in wallet debit yet)</p>
+    <p>Wallet balance {rs(p.walletBalancePaise)}
+      {p.walletSufficient ? ' — sufficient for the estimated charge.' : ` — SHORT by ${rs(p.shortfallPaise)}. Top up in Billing before sending.`}
+      {!p.templateApproved && ' Template is not Meta-approved yet — it cannot send.'}
+      {p.recipientCount === 0 && ' No opted-in recipients — nothing would be sent.'}</p>
+    <EstimateNote verified={p.metaRatesVerified ?? ratesVerified} warning={p.metaRatesWarning} />
+    {p.estimateNote && <p className="muted">{p.estimateNote}</p>}
+  </>); };
+  const confirmPreview = confirming?.preview;
+  const confirmCanSend = !!confirmPreview && confirmPreview.canSend && !confirmBusy;
   return (<><h2>Campaigns</h2>
-    <p className="muted">Send an approved template to many opted-in customers at once (festive offers, announcements). Always Preview first — it shows who receives it and what Meta will charge your wallet.</p>
+    <p className="muted">Send an approved template to many opted-in customers at once (festive offers, announcements). The estimate below updates as you choose — always Preview the draft too before sending.</p>
     <ErrorBanner message={error} onRetry={reload} />
-    {msg && <p className="muted" role="status">{msg}</p>}
+    <p className="toast" role="status" aria-live="polite">{msg}</p>
     {isAdmin && <div className="panel"><strong>New campaign</strong>
-      <span className="muted"> Params separated by | — tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
+      <span className="muted"> Tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
       <div className="composer">
-        <input aria-label="Campaign name" placeholder="Campaign name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        <select aria-label="Template for this campaign" value={form.templateId} onChange={(e) => setForm({ ...form, templateId: e.target.value })}>
-          <option value="">Choose template…</option>
-          {projectTemplates.map((t) => <option key={t.id} value={t.id}>{t.name} ({humanStatus(t.status)})</option>)}
+        <label className="sr-only" htmlFor="camp-name">Campaign name</label>
+        <input id="camp-name" placeholder="Campaign name e.g. Diwali offer" value={form.name}
+          onChange={(e) => setForm({ ...form, name: e.target.value })} />
+        <label className="sr-only" htmlFor="camp-template">Template for this campaign (required)</label>
+        <select id="camp-template" value={form.templateId} aria-invalid={!form.templateId}
+          onChange={(e) => { setForm({ ...form, templateId: e.target.value }); setParams([]); setFormError(''); }}>
+          <option value="">Choose template (required)…</option>
+          {projectTemplates.map((t) => <option key={t.id} value={t.id}>{t.name} ({humanStatus(t.category)} · {humanStatus(t.status)})</option>)}
         </select>
-        <input aria-label="Audience tag (blank = all opted-in)" placeholder="Audience tag (blank = all opted-in)" value={form.audienceTag} onChange={(e) => setForm({ ...form, audienceTag: e.target.value })} />
-        <input aria-label="Params e.g. {{name}}|{{business}}|20% off today" placeholder="Params e.g. {{name}}|{{business}}|20% off today" value={form.params} onChange={(e) => setForm({ ...form, params: e.target.value })} />
-        <button onClick={create} disabled={!form.name.trim() || projectTemplates.length === 0}>Create draft</button>
+        <label className="sr-only" htmlFor="camp-audience">Audience</label>
+        <select id="camp-audience" value={form.audienceTag}
+          onChange={(e) => setForm({ ...form, audienceTag: e.target.value })}>
+          <option value="">All opted-in contacts</option>
+          {tagCounts(contacts || []).map(([tag, n]) => (
+            <option key={tag} value={tag}>Tag: {tag} ({n} contacts)</option>))}
+        </select>
+      </div>
+      {chosen && chosenLabels.map((label, i) => (
+        <div className="composer" key={i}>
+          <label htmlFor={`camp-param-${i}`}>{`{{${i + 1}}}`} {label}</label>
+          <input id={`camp-param-${i}`} value={params[i] || ''} aria-invalid={!(params[i] || '').trim()}
+            placeholder={label.toLowerCase().includes('name') ? '{{name}}' : label}
+            onChange={(e) => { const next = [...params]; next[i] = e.target.value; setParams(next); setFormError(''); }} />
+        </div>
+      ))}
+      {chosen && <TemplateBubble body={chosen.body}
+        labels={chosenLabels} values={chosenLabels.map((_, i) => (params[i] || '').replace(/\{\{name\}\}/g, 'Priya').replace(/\{\{business\}\}/g, 'your business'))} />}
+      <div className="estimate-box" aria-live="polite">
+        {!chosen
+          ? <p>Choose a template and audience to see who receives this and the estimated Meta cost.</p>
+          : contacts === null || contacts === undefined
+            ? <p>Loading contacts to estimate recipients…</p>
+            : <>
+              <p><strong>{optedIn.length} opted-in recipient{optedIn.length === 1 ? '' : 's'}</strong>
+                {form.audienceTag ? ` with tag “${form.audienceTag}”` : ' (all opted-in contacts)'}
+                {' '}· {audience.length - optedIn.length} opted-out excluded
+                {chosen.status !== 'approved' && <> · <strong>template not approved yet ({humanStatus(chosen.status)}) — draft can be created, sending waits for Meta</strong></>}</p>
+              {estPaise !== null
+                ? <p>Estimated Meta charge (ex-GST): {unitMilli !== null ? milliP(unitMilli) : rs(unitPaise!)}/message ({humanStatus(chosen.category)}) × {optedIn.length}
+                    {' '}= <strong>{rs(estPaise)}</strong> wallet debit · +{gstPercent}% GST extra
+                    {' '}= <strong>{rs(estWithGstPaise!)} with GST</strong> (GST not in wallet debit yet)
+                    {wallet && <> · wallet {rs(wallet.balancePaise)}{wallet.balancePaise >= estPaise ? ' (sufficient)' : ` (short by ${rs(estPaise - wallet.balancePaise)})`}</>}</p>
+                : <p>Meta rate for {humanStatus(chosen.category)} is not loaded yet — the draft Preview will show the server-calculated cost before you send.</p>}
+              <EstimateNote verified={ratesVerified} warning={ratesWarning} />
+            </>}
+      </div>
+      <FieldError id="camp-form-error" message={formError} />
+      <div className="actions">
+        <button onClick={create} disabled={!form.name.trim() || !form.templateId || !paramsOk || busy === 'create'}>
+          {busy === 'create' ? 'Creating…' : 'Create draft'}</button>
       </div>
       {projectTemplates.length === 0 && <p className="muted">No templates yet — create and get one approved on the Templates page first.</p>}
       <div className="composer">
-        <input aria-label="Your own WhatsApp number for test-send (91)" placeholder="Your own WhatsApp number for test-send (91…)" inputMode="tel" value={testWaId} onChange={(e) => setTestWaId(e.target.value)} />
+        <label className="sr-only" htmlFor="camp-test-number">Your own WhatsApp number for test-send</label>
+        <input id="camp-test-number" placeholder="Your own WhatsApp number for test-send (91…)" inputMode="tel" value={testWaId} onChange={(e) => setTestWaId(e.target.value)} />
       </div>
       <p className="muted">Tip: use “Test to my number” on a campaign to see the exact message on your own phone before sending to customers.</p></div>}
-    {preview && <div className="panel"><strong>Preview — {preview.template.name} ({preview.template.status})</strong>
-      <p className="muted">{preview.recipientCount} recipients · {preview.excludedOptedOut} opted-out excluded ·
-        ₹{(preview.unitCostPaise / 100).toFixed(2)}/message · total ₹{(preview.totalCostPaise / 100).toFixed(2)} ·
-        wallet ₹{(preview.walletBalancePaise / 100).toFixed(2)}
-        {preview.walletSufficient ? ' (sufficient)' : ` (short by ₹${(preview.shortfallPaise / 100).toFixed(2)})`}
-        {preview.templateApproved ? '' : ' · template not approved yet'}
-        {preview.canSend ? ' · ready to send' : ' · cannot send yet'}</p>
-      {preview.sample.map((x) => <div className="row" key={x.contactId}><span>{x.name || `+${x.waId}`}</span><span>{x.renderedBody}</span></div>)}
+    {preview && <div className="panel"><strong>Preview — {preview.template.name} ({humanStatus(preview.template.status)})</strong>
+      {costBlock(preview)}
+      {preview.sample.map((x) => <div className="row" key={x.contactId}><span>{x.name || `+${x.waId}`}</span>
+        <TemplateBubble body={x.renderedBody} caption="As this customer receives it" /></div>)}
       {preview.sample.length === 0 && <p className="muted">No opted-in recipients in this audience.</p>}
     </div>}
     {loading && !data && <SkeletonRows />}
-    {rows.map((c) => <div className="row" key={c.id}><span>{c.name}</span><span>{humanStatus(c.status)}</span><span>{c.recipientCount} recipients</span><span>{rs(c.costPaise)}</span>
+    <div role="list" aria-label="Campaigns">
+    {rows.map((c) => {
+      const draftLike = ['draft', 'scheduled', 'paused'].includes(c.status);
+      const sendable = ['draft', 'scheduled'].includes(c.status);
+      const previewRecipients = c.previewRecipientCount ?? c.recipientCount;
+      const previewCost = c.previewCostPaise ?? c.costPaise;
+      return <div className="row" role="listitem" key={c.id}><span>{c.name}</span><span>{humanStatus(c.status)}</span>
+      {!isAdmin
+        ? <span>{c.audienceTag ? `Audience tag “${c.audienceTag}”` : 'All opted-in contacts'} · cost details are owner/admin only</span>
+        : draftLike
+        ? <span><strong>{previewRecipients} opted-in recipient{previewRecipients === 1 ? '' : 's'}</strong>
+            {' '}· est. <strong>{rs(previewCost)}</strong> ex-GST (+18% GST extra)
+            {c.previewUnitCostPaise ? ` · ${rs(c.previewUnitCostPaise)}/message` : ''}
+            {(c.previewExcludedOptedOut ?? 0) > 0 ? ` · ${c.previewExcludedOptedOut} opted-out excluded` : ''}
+            {c.walletSufficient === false ? ` · ⚠ wallet ${rs(c.walletBalancePaise ?? 0)} is short — top up in Billing` : ''}
+            {c.metaRatesVerified === false ? ' · ⚠ rates not yet verified' : ''}
+            {c.audienceTag ? ` · tag “${c.audienceTag}”` : ''}</span>
+        : <span>{previewRecipients} recipients · {rs(previewCost)} charged/estimated (ex-GST)</span>}
       <span className="actions">
-        <button className="ghost" onClick={() => showPreview(c.id)}>Preview</button>
-        {isAdmin && <button className="ghost" disabled={!testWaId.trim()}
+        {isAdmin && <button className="ghost" disabled={busy === `${c.id}-preview`} onClick={() => showPreview(c.id)}>
+          {busy === `${c.id}-preview` ? 'Loading…' : 'Preview'}</button>}
+        {isAdmin && <button className="ghost" disabled={!testWaId.trim() || busy === `${c.id}-test`}
           title={testWaId.trim() ? undefined : 'Enter your own WhatsApp number above first'}
           onClick={() => testSend(c.id)}>Test to my number</button>}
-        {(c.status === 'draft' || c.status === 'scheduled') &&
-          <button onClick={() => setConfirming({ campaign: c, action: 'send' })}>Send</button>}
-        {c.status === 'sending' && <button onClick={() => act(c.id, 'pause')}>Pause</button>}
-        {c.status === 'paused' && <button onClick={() => act(c.id, 'resume')}>Resume</button>}
-        {!['sent', 'cancelled'].includes(c.status) &&
-          <button className="ghost" onClick={() => setConfirming({ campaign: c, action: 'cancel' })}>Cancel</button>}
-      </span></div>)}
+        {sendable && isAdmin &&
+          <button disabled={!!busy} onClick={() => void openConfirm(c, 'send')}>Send…</button>}
+        {c.status === 'sending' && isAdmin && <button disabled={!!busy} onClick={() => act(c.id, 'pause')}>Pause</button>}
+        {c.status === 'paused' && isAdmin && <button disabled={!!busy} onClick={() => act(c.id, 'resume')}>Resume</button>}
+        {!['sent', 'cancelled'].includes(c.status) && isAdmin &&
+          <button className="ghost" disabled={!!busy} onClick={() => void openConfirm(c, 'cancel')}>Cancel</button>}
+      </span></div>;
+    })}
+    </div>
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No campaigns yet for this project">
         Campaigns send an approved template to opted-in contacts only, and
@@ -945,15 +1989,36 @@ function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdm
       </EmptyState>)}
     {confirming && (
       <Modal busy={confirmBusy} onClose={() => setConfirming(null)}
-        title={confirming.action === 'send' ? 'Send this campaign?' : 'Cancel this campaign?'}
-        description={confirming.action === 'send'
-          ? `“${confirming.campaign.name}” will go to ${confirming.campaign.recipientCount} opted-in customers and Meta charges will be debited from your wallet (estimated ${rs(confirming.campaign.costPaise)}). Messages already sent cannot be recalled. Use Preview first if you have not checked recipients and cost.`
-          : `“${confirming.campaign.name}” will stop. Messages already sent cannot be recalled.`}>
+        title={confirming.action === 'send' ? 'Send this campaign?' : 'Cancel this campaign?'}>
+        {confirming.action === 'cancel'
+          ? <p className="modal-desc">“{confirming.campaign.name}” will stop. Messages already sent cannot be recalled.</p>
+          : confirming.loadingPreview
+            ? <p className="modal-desc" role="status">Checking live recipients and cost before you approve…</p>
+            : confirming.previewError
+              ? <p className="error" role="alert">Could not verify recipients/cost ({confirming.previewError}).
+                  Sending is blocked until the preview loads — you will never be asked to approve 0 recipients / ₹0.</p>
+              : confirmPreview && <>
+                  <p className="modal-desc">“{confirming.campaign.name}” — check these numbers, then confirm.
+                    Messages already sent cannot be recalled.</p>
+                  {costBlock(confirmPreview)}
+                  {confirmPreview.sample[0] && <TemplateBubble body={confirmPreview.sample[0].renderedBody}
+                    caption={`Sample for ${confirmPreview.sample[0].name || 'first recipient'}`} />}
+                  {!confirmPreview.canSend && <p className="error" role="alert">
+                    Cannot send yet: {!confirmPreview.templateApproved ? 'template not Meta-approved. '
+                      : confirmPreview.recipientCount === 0 ? 'no opted-in recipients. '
+                      : !confirmPreview.walletSufficient ? 'wallet balance is short — top up in Billing. ' : ''}
+                    Fix that first, then Preview again.</p>}
+                </>}
         <div className="modal-actions">
           <button type="button" className="ghost" disabled={confirmBusy}
             onClick={() => setConfirming(null)}>Go back</button>
-          <button type="button" disabled={confirmBusy} onClick={() => void runConfirmed()}>
-            {confirmBusy ? 'Please wait…' : confirming.action === 'send' ? 'Yes, send campaign' : 'Yes, cancel campaign'}
+          <button type="button"
+            disabled={confirmBusy || (confirming.action === 'send' && !confirmCanSend)}
+            onClick={() => void runConfirmed()}>
+            {confirmBusy ? 'Please wait…'
+              : confirming.action === 'send'
+                ? confirmPreview ? `Yes, send to ${confirmPreview.recipientCount} (est. ${rs(confirmPreview.totalCostPaise)} ex-GST)` : 'Yes, send campaign'
+                : 'Yes, cancel campaign'}
           </button>
         </div>
       </Modal>
@@ -961,54 +2026,198 @@ function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdm
   </>);
 }
 
-function ProductsPage({ projectId }: { projectId: string | null }) {
+function ProductsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Product[]>(projectId ? `/products?projectId=${projectId}` : '/products', [projectId]);
-  const [form, setForm] = useState({ retailerId: '', name: '', price: '' });
+  const { data: readiness, reload: reloadReadiness } = useData<CatalogReadiness>(
+    projectId ? `/projects/${projectId}/catalog/readiness` : null, [projectId]);
+  const [form, setForm] = useState({ retailerId: '', name: '', price: '', description: '', imageUrl: '' });
   const [msg, setMsg] = useState('');
   const [report, setReport] = useState<CatalogSyncReport | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<{ product: Product; name: string; price: string;
+    description: string; imageUrl: string; availability: string; active: boolean } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const refreshAll = () => { reload(); reloadReadiness(); };
+
   async function catalogAct(action: 'sync' | 'pull') {
+    if (busy) return;
+    setBusy(true);
     try {
       const r = await api<{ report: CatalogSyncReport }>(`/projects/${projectId}/catalog/${action}`, { method: 'POST', body: {} });
       setReport(r.report);
       setMsg(action === 'sync' ? 'Catalogue pushed to Meta.' : 'Catalogue status pulled from Meta.');
+      refreshAll();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Catalogue sync failed'); }
+    finally { setBusy(false); }
   }
   async function create() {
+    if (busy) return;
+    setBusy(true);
     try {
       await api('/products', { method: 'POST', body: {
-        projectId, retailerId: form.retailerId, name: form.name,
+        projectId, retailerId: form.retailerId.trim(), name: form.name.trim(),
         pricePaise: Math.round(Number(form.price || 0) * 100),
+        description: form.description.trim() || undefined,
+        imageUrl: form.imageUrl.trim() || undefined,
       } });
       setMsg('Product added. Sync to Meta catalogue to show it on WhatsApp.');
-      setForm({ retailerId: '', name: '', price: '' });
-      reload();
+      setForm({ retailerId: '', name: '', price: '', description: '', imageUrl: '' });
+      refreshAll();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Create failed'); }
+    finally { setBusy(false); }
   }
+  async function saveEdit() {
+    if (!editing || busy) return;
+    setBusy(true);
+    try {
+      await api(`/products/${editing.product.id}`, { method: 'PATCH', body: {
+        name: editing.name.trim(),
+        pricePaise: Math.round(Number(editing.price || 0) * 100),
+        description: editing.description.trim(),
+        imageUrl: editing.imageUrl.trim() || null,
+        availability: editing.availability,
+        active: editing.active,
+      } });
+      setMsg(`"${editing.name.trim()}" updated. Sync to Meta catalogue to publish the change.`);
+      setEditing(null);
+      refreshAll();
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Update failed'); }
+    finally { setBusy(false); }
+  }
+  async function confirmDelete() {
+    if (!deleteTarget || busy) return;
+    setBusy(true);
+    try {
+      await api(`/products/${deleteTarget.id}`, { method: 'DELETE' });
+      setMsg(`"${deleteTarget.name}" deleted. If it was already synced, deactivate + sync is what removes it from Meta — check the readiness list below.`);
+      setDeleteTarget(null);
+      refreshAll();
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Delete failed'); }
+    finally { setBusy(false); }
+  }
+  const priceInvalid = form.price !== '' && !(Number(form.price) >= 0);
+  const imageInvalid = !!form.imageUrl.trim() && !/^https:\/\//.test(form.imageUrl.trim());
+  const editPriceInvalid = !!editing && !(Number(editing.price) >= 0);
+  const editImageInvalid = !!editing?.imageUrl.trim() && !/^https:\/\//.test(editing.imageUrl.trim());
+
   return (<><h2>Products / Catalogue</h2>
     <p className="muted">Products customers can browse inside WhatsApp. Add them here, then sync to your Meta catalogue.</p>
     <ErrorBanner message={error} onRetry={reload} />
+    {readiness && (
+      <div className="panel checklist">
+        <strong>Catalogue readiness — {readiness.ready ? 'ready to sync ✓' : 'not ready yet'}</strong>
+        <span className="muted"> {readiness.active} active of {readiness.total} products
+          {' '}· {readiness.inStock} in stock · {readiness.synced} synced to Meta
+          {' '}· catalogue {readiness.catalogId ? 'linked' : 'not linked'}
+          {' '}· WhatsApp {readiness.metaConnected ? 'connected' : 'not connected (mock mode)'}</span>
+        {readiness.issues.length === 0
+          ? <p className="muted">Everything looks complete — sync to Meta catalogue to publish.</p>
+          : <ol>{readiness.issues.map((issue, i) => (
+              <li key={`${issue.code}-${issue.productId || i}`}>
+                <span className="check" aria-hidden="true">{issue.severity === 'error' ? '!' : '○'}</span>
+                <span className="step-text">
+                  <strong>{issue.severity === 'error' ? 'Fix first' : 'Improve'}</strong>
+                  <span className="muted">{issue.message}</span>
+                </span>
+              </li>))}</ol>}
+      </div>)}
+    {isAdmin ? (
     <div className="panel"><strong>Add product</strong>
       <div className="composer">
         <input aria-label="SKU (retailer id)" placeholder="SKU (retailer id)" value={form.retailerId} onChange={(e) => setForm({ ...form, retailerId: e.target.value })} />
         <input aria-label="Name" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        <input aria-label="Price in rupees" placeholder="Price ₹" inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
-        <button onClick={create} disabled={!form.retailerId.trim() || !form.name.trim() || !(Number(form.price) > 0)}>Add product</button>
+        <input aria-label="Price in rupees" placeholder="Price ₹" inputMode="decimal" value={form.price}
+          aria-invalid={priceInvalid} onChange={(e) => setForm({ ...form, price: e.target.value })} />
       </div>
+      <div className="composer">
+        <input aria-label="Description (optional)" placeholder="Description (optional)" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+        <input aria-label="Image URL https (optional)" placeholder="Image URL https://… (optional)" value={form.imageUrl}
+          aria-invalid={imageInvalid} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} />
+        <button onClick={() => void create()}
+          disabled={busy || !form.retailerId.trim() || !form.name.trim() || form.price === '' || !(Number(form.price) >= 0) || imageInvalid}>
+          {busy ? 'Working…' : 'Add product'}</button>
+      </div>
+      {imageInvalid && <p className="field-error" role="alert">Image URL must start with https:// — Meta cannot fetch other links.</p>}
+      {priceInvalid && <p className="field-error" role="alert">Price must be ₹0 or more (₹0 works for a free consultation/item).</p>}
       <div className="actions">
-        <button onClick={() => catalogAct('sync')}>Sync to Meta catalogue</button>
-        <button onClick={() => catalogAct('pull')}>Pull status from Meta</button>
+        <button onClick={() => void catalogAct('sync')} disabled={busy || !projectId}>Sync to Meta catalogue</button>
+        <button onClick={() => void catalogAct('pull')} disabled={busy || !projectId}>Pull status from Meta</button>
       </div>
       {report && <p className="muted">Sync: {Object.entries(report.byStatus).map(([k, v]) => `${k}=${v}`).join(' · ')}
         {report.lastSyncedAt ? ` · last ${report.lastSyncedAt}` : ''}</p>}
       {msg && <p className="muted" role="status">{msg}</p>}</div>
+    ) : (
+    <div className="panel">
+      <strong>Products are managed by your workspace owner/admin</strong>
+      <p className="muted">You can view the catalogue and its readiness here. Adding, editing,
+        deleting and syncing products needs an owner/admin login.</p>
+      {msg && <p className="muted" role="status">{msg}</p>}
+    </div>)}
     {loading && !data && <SkeletonRows />}
     {(data || []).map((p) => <div className="row" key={p.id}><span>{p.name}</span><span>SKU {p.retailerId}</span>
-      <span>{rs(p.pricePaise)}</span><span>{humanStatus(p.availability)}</span><span>{p.active ? 'Active' : 'Inactive'}</span><span>{report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || ''}</span></div>)}
+      <span>{rs(p.pricePaise)}</span><span>{humanStatus(p.availability)}</span><span>{p.active ? 'Active' : 'Inactive'}</span>
+      <span>{report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || p.catalogSyncStatus || 'never synced'}</span>
+      {!p.imageUrl && <span className="muted">no image</span>}
+      {isAdmin && <span className="actions">
+        <button type="button" className="ghost mini" aria-label={`Edit product ${p.name}`}
+          onClick={() => setEditing({ product: p, name: p.name, price: String(p.pricePaise / 100),
+            description: p.description || '', imageUrl: p.imageUrl || '',
+            availability: p.availability, active: p.active })}>Edit</button>
+        <button type="button" className="ghost mini" aria-label={`Delete product ${p.name}`}
+          onClick={() => setDeleteTarget(p)}>Delete</button>
+      </span>}</div>)}
     {!loading && data && data.length === 0 && (
       <EmptyState title="No products yet">
-        Add your first product above (SKU, name, price), then “Sync to Meta
-        catalogue” so customers can see it in WhatsApp.
+        {isAdmin
+          ? 'Add your first product above (SKU, name, price), then "Sync to Meta catalogue" so customers can see it in WhatsApp.'
+          : 'Your owner/admin has not added products yet. Once added and synced, customers can browse them in WhatsApp.'}
       </EmptyState>)}
+    {editing && (
+      <Modal title={`Edit product — ${editing.product.name}`} busy={busy}
+        description={`SKU ${editing.product.retailerId} stays the same (Meta identifies the item by it). Changes publish on the next catalogue sync.`}
+        onClose={() => setEditing(null)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEdit(); }}>
+          <label htmlFor="edit-product-name">Name</label>
+          <input id="edit-product-name" value={editing.name}
+            onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
+          <label htmlFor="edit-product-price">Price ₹</label>
+          <input id="edit-product-price" inputMode="decimal" value={editing.price} aria-invalid={editPriceInvalid}
+            onChange={(e) => setEditing({ ...editing, price: e.target.value })} />
+          <label htmlFor="edit-product-desc">Description</label>
+          <input id="edit-product-desc" value={editing.description}
+            onChange={(e) => setEditing({ ...editing, description: e.target.value })} />
+          <label htmlFor="edit-product-image">Image URL (https://…)</label>
+          <input id="edit-product-image" value={editing.imageUrl} aria-invalid={editImageInvalid}
+            placeholder="https://…" onChange={(e) => setEditing({ ...editing, imageUrl: e.target.value })} />
+          {editImageInvalid && <p className="field-error" role="alert">Image URL must start with https://.</p>}
+          {editPriceInvalid && <p className="field-error" role="alert">Price must be ₹0 or more.</p>}
+          <label>Availability
+            <select aria-label="Availability" value={editing.availability}
+              onChange={(e) => setEditing({ ...editing, availability: e.target.value })}>
+              <option value="in stock">In stock</option>
+              <option value="out of stock">Out of stock</option>
+            </select></label>
+          <label><input type="checkbox" checked={editing.active}
+            onChange={(e) => setEditing({ ...editing, active: e.target.checked })} />
+            {' '}Active (inactive items are removed from Meta on sync)</label>
+          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+            <button type="submit" disabled={busy || !editing.name.trim() || editPriceInvalid || editImageInvalid}>
+              {busy ? 'Saving…' : 'Save product'}</button>
+          </div>
+        </form>
+      </Modal>)}
+    {deleteTarget && (
+      <Modal title={`Delete product — ${deleteTarget.name}?`} busy={busy}
+        description="This removes it from Akspira and frees the SKU for re-use. If it was already synced to Meta, deactivate + sync first to remove it from WhatsApp at once."
+        onClose={() => setDeleteTarget(null)}>
+        <p className="muted">SKU {deleteTarget.retailerId} · {rs(deleteTarget.pricePaise)} · {humanStatus(deleteTarget.availability)}</p>
+        <div className="modal-actions">
+          <button type="button" className="ghost" disabled={busy} onClick={() => setDeleteTarget(null)}>Keep it</button>
+          <button type="button" disabled={busy} onClick={() => void confirmDelete()}>
+            {busy ? 'Deleting…' : 'Delete product'}</button>
+        </div>
+      </Modal>)}
   </>);
 }
 
@@ -1018,11 +2227,29 @@ function ReportsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [loading, setLoading] = useState(true);
+  const [preset, setPreset] = useState<'today' | '7d' | '30d' | 'all' | 'custom'>('7d');
+  const [custom, setCustom] = useState({ from: istAddDays(istToday(), -6), to: istToday() });
+  const [retryBusy, setRetryBusy] = useState('');
+  // IST day boundaries: from = IST midnight of start day, to = IST midnight
+  // after end day (exclusive), so cards and CSV cover exactly the same days.
+  const range = (() => {
+    const today = istToday();
+    if (preset === 'all') return {};
+    if (preset === 'today') return { from: istDayStartIso(today), to: istDayStartIso(istAddDays(today, 1)) };
+    if (preset === '7d') return { from: istDayStartIso(istAddDays(today, -6)), to: istDayStartIso(istAddDays(today, 1)) };
+    if (preset === '30d') return { from: istDayStartIso(istAddDays(today, -29)), to: istDayStartIso(istAddDays(today, 1)) };
+    return { from: istDayStartIso(custom.from), to: istDayStartIso(istAddDays(custom.to, 1)) };
+  })();
+  const periodLabel = preset === 'today' ? 'Today (IST)' : preset === '7d' ? 'Last 7 days (IST)'
+    : preset === '30d' ? 'Last 30 days (IST)' : preset === 'all' ? 'All time'
+    : `${custom.from} to ${custom.to} (IST)`;
   async function load() {
     setLoading(true);
     try {
       const q = new URLSearchParams({ timezone: 'Asia/Kolkata' });
       if (projectId) q.set('projectId', projectId);
+      if (range.from) q.set('from', range.from);
+      if (range.to) q.set('to', range.to);
       setData(await api<ReportSummary>(`/reports/summary?${q.toString()}`));
       const fq = projectId ? `?projectId=${projectId}` : '';
       setFailed(await api<FailedMessage[]>(`/messages/failed${fq}`));
@@ -1030,48 +2257,83 @@ function ReportsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
     } catch (e) { setError(e instanceof Error ? e.message : 'Reports failed to load.'); }
     finally { setLoading(false); }
   }
-  useEffect(() => { void load(); }, [projectId]); // eslint-disable-line
+  useEffect(() => { if (isAdmin) void load(); else setLoading(false); }, [projectId, preset, custom.from, custom.to, isAdmin]); // eslint-disable-line
   async function retry(id: string) {
+    setRetryBusy(id);
     try {
       await api(`/messages/${id}/retry`, { method: 'POST', body: {} });
       setMsg('Retry sent as a new message. Original kept in history.');
       await load();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Retry failed'); }
+    finally { setRetryBusy(''); }
   }
   const days = Object.keys(data?.messages.byDay || {}).sort().slice(-14);
+  if (!isAdmin) return (<><h2>Reports</h2>
+    <EmptyState title="Reports are owner/admin only">
+      Message, wallet and billing reports are hidden for agent accounts.
+      Ask your workspace owner/admin if you need a number from here.
+    </EmptyState></>);
   return (<><h2>Reports</h2>
-    <p className="muted">How your WhatsApp is performing: messages in and out, bookings, wallet top-ups versus what Meta actually charged.</p>
+    <p className="muted">How your WhatsApp is performing: messages in and out, bookings, wallet top-ups versus what Meta actually charged. All dates are IST (Asia/Kolkata).</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
-    {msg && <p className="muted" role="status">{msg}</p>}
-    <div className="actions">
-      <span className="muted">Day buckets: Asia/Kolkata (IST)</span>
+    <p className="toast" role="status" aria-live="polite">{msg}</p>
+    <div className="actions" role="group" aria-label="Report period">
+      {([['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['all', 'All time'], ['custom', 'Custom']] as const).map(([v, label]) => (
+        <button key={v} aria-pressed={preset === v} className={preset === v ? '' : 'ghost'}
+          onClick={() => setPreset(v)}>{label}</button>
+      ))}
       {isAdmin
-        ? <button className="ghost" onClick={() => downloadReportCsv(projectId).catch((e) => setMsg(e.message))}>Export CSV</button>
+        ? <button className="ghost" onClick={() => downloadReportCsv(projectId, range).catch((e) => setMsg(e.message))}>
+            Export CSV ({periodLabel})</button>
         : <span className="muted">Export is owner/admin only.</span>}
       <button className="ghost" onClick={() => void load()}>Refresh</button>
     </div>
+    {preset === 'custom' && <div className="composer">
+      <label htmlFor="report-from">From (IST date)</label>
+      <input id="report-from" type="date" value={custom.from} max={custom.to}
+        onChange={(e) => setCustom({ ...custom, from: e.target.value })} />
+      <label htmlFor="report-to">To (IST date, included)</label>
+      <input id="report-to" type="date" value={custom.to} min={custom.from} max={istToday()}
+        onChange={(e) => setCustom({ ...custom, to: e.target.value })} />
+    </div>}
+    {data && !loading && (
+      <div className="panel owner-summary">
+        <strong>{periodLabel} — owner summary</strong>
+        <p>{data.messages.inbound} customer message{data.messages.inbound === 1 ? '' : 's'} vandhuchu,
+          {' '}{data.messages.outbound} reply/message anuppiyachu, {data.bookings.total} booking
+          {data.bookings.total === 1 ? '' : 's'} ({data.bookings.confirmed} confirmed),
+          {' '}Meta charges {rs(data.wallet.actualSpendPaise)},
+          {' '}{data.contacts.optOutsInRange} STOP opt-out{data.contacts.optOutsInRange === 1 ? '' : 's'},
+          {' '}{data.messages.failed} failed message{data.messages.failed === 1 ? '' : 's'}.
+          {data.reconciliation.differencePaise === 0
+            ? ' Wallet kanakku sariya irukku (billing check ₹0.00).'
+            : ` Billing check ${rs(data.reconciliation.differencePaise)} — Akspira support kitta kelunga.`}</p>
+      </div>)}
     {loading && !data ? <SkeletonCards count={6} /> : (
     <div className="cards">
-      <Card label="Messages received" value={data?.messages.inbound} hint="From customers" />
+      <Card label="Messages received" value={data?.messages.inbound} hint={periodLabel} />
       <Card label="Messages sent" value={data?.messages.outbound} hint="Bot + staff + campaigns" />
       <Card label="Failed messages" value={data?.messages.failed} hint="Retry below" />
       <Card label="Bookings" value={data?.bookings.total} hint={data ? `${data.bookings.confirmed} confirmed · ${data.bookings.completed} completed · ${data.bookings.cancelled} cancelled` : undefined} />
-      <Card label="Contacts" value={data?.contacts.total} hint={data ? `${data.contacts.optedIn} opted in` : undefined} />
-      <Card label="Opt-outs (STOP)" value={data?.contacts.optOutsInRange} hint="In this period" />
-      <Card label="Wallet top-ups" value={data ? rs(data.wallet.topUpsPaise) : undefined} hint="Money you added" />
-      <Card label="Meta charges (actual)" value={data ? rs(data.wallet.actualSpendPaise) : undefined} hint="What messages cost" />
+      <Card label="Contacts (all time)" value={data?.contacts.total} hint={data ? `${data.contacts.optedIn} opted in now` : undefined} />
+      <Card label="Opt-outs (STOP)" value={data?.contacts.optOutsInRange} hint={periodLabel} />
+      <Card label="Wallet top-ups" value={data ? rs(data.wallet.topUpsPaise) : undefined} hint="Money you added in period" />
+      <Card label="Meta charges (actual)" value={data ? rs(data.wallet.actualSpendPaise) : undefined} hint="What messages cost in period" />
       <Card label="Billing check" value={data ? rs(data.reconciliation.differencePaise) : undefined} hint="Should always be ₹0.00" />
     </div>)}
     <p className="muted">Billing check compares wallet debits against expected Meta charges — it must stay ₹0.00. If it is not zero, contact Akspira support before topping up. {data?.reconciliation.note}</p>
-    <h3>Daily (IST, last 14 days with activity)</h3>
+    <h3>Daily (IST{preset === 'all' ? ', last 14 days with activity' : `, ${periodLabel.toLowerCase()}`})</h3>
+    <div role="list" aria-label="Daily message counts">
     {days.map((day) => (
-      <div className="row" key={day}><span>{day}</span>
+      <div className="row" role="listitem" key={day}><span>{day}</span>
         <span>{data?.messages.byDay[day].inbound} received</span>
         <span>{data?.messages.byDay[day].outbound} sent</span></div>
     ))}
+    </div>
     {!loading && days.length === 0 && (
-      <EmptyState title="No message activity yet">
-        Once customers start messaging your number, daily counts appear here.
+      <EmptyState title="No message activity in this period">
+        Try a wider period above. Once customers start messaging your number,
+        daily counts appear here.
       </EmptyState>)}
     <h3>Failed messages — retry centre</h3>
     {failed.map((m) => (
@@ -1082,7 +2344,8 @@ function ReportsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
         <span>{m.errorMessage || m.errorCode || 'failed'} · retries {m.retryCount}</span>
         <span className="muted">{m.retryHint}</span>
         <span className="actions">
-          <button disabled={!m.retryable} onClick={() => retry(m.id)}>Retry</button>
+          <button disabled={!m.retryable || retryBusy === m.id} onClick={() => retry(m.id)}>
+            {retryBusy === m.id ? 'Retrying…' : 'Retry'}</button>
         </span>
       </div>
     ))}
@@ -1094,8 +2357,12 @@ function ReportsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
   </>);
 }
 
-function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+function BillingPage({ projectId, projectName, isAdmin }: {
+  projectId: string | null; projectName: string | null; isAdmin: boolean;
+}) {
   const [data, setData] = useState<BillingView | null>(null);
+  const [wallet, setWallet] = useState<WalletView | null>(null);
+  const [walletError, setWalletError] = useState('');
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
   const [topupRs, setTopupRs] = useState('500');
@@ -1103,6 +2370,7 @@ function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
   const [reference, setReference] = useState('');
   const [referenceError, setReferenceError] = useState('');
   const [referenceBusy, setReferenceBusy] = useState(false);
+  const [orderBusy, setOrderBusy] = useState('');
   const [loading, setLoading] = useState(true);
   const load = () => {
     setLoading(true);
@@ -1110,15 +2378,23 @@ function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
       .then((d) => { setData(d); setError(''); })
       .catch((e) => setError(e instanceof Error ? e.message : 'Billing failed to load.'))
       .finally(() => setLoading(false));
+    if (projectId) {
+      api<WalletView>(`/wallet?projectId=${projectId}`)
+        .then((w) => { setWallet(w); setWalletError(''); })
+        .catch((e) => setWalletError(e instanceof Error ? e.message : 'Wallet failed to load.'));
+    } else { setWallet(null); }
   };
-  useEffect(load, []);
-  async function order(body: Record<string, unknown>, label: string) {
+  useEffect(() => { if (isAdmin) load(); else setLoading(false); }, [projectId, isAdmin]); // eslint-disable-line
+  async function order(body: Record<string, unknown>, label: string, busyKey: string) {
+    if (orderBusy) return; // double-click must not create two invoices
+    setOrderBusy(busyKey);
     try {
       const o = await api<{ id: string; invoiceNumber: string }>('/billing/orders', { method: 'POST', body });
       setReference(''); setReferenceError('');
       setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber, label });
       load();
     } catch (e) { setError(e instanceof Error ? e.message : 'Order failed'); }
+    finally { setOrderBusy(''); }
   }
   async function submitReference() {
     if (!pendingOrder) return;
@@ -1135,70 +2411,153 @@ function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
     } finally { setReferenceBusy(false); }
   }
   function skipReference() {
-    if (pendingOrder) setMsg(`Invoice ${pendingOrder.invoiceNumber} pending — submit the payment reference to activate.`);
+    if (pendingOrder) setMsg(`Invoice ${pendingOrder.invoiceNumber} pending — use “Submit reference” on that invoice below whenever you have paid. No need to create a new invoice.`);
     setPendingOrder(null);
   }
   const topupValid = Number.isFinite(Number(topupRs)) && Number(topupRs) >= 1;
+  const ledger = [...(wallet?.ledger || [])].reverse().slice(0, 15);
+  const quotaLabel = (k: string) => humanStatus(k.replace(/PerMonth$/, ' / month'));
+  if (!isAdmin) return (<><h2>Billing</h2>
+    <EmptyState title="Billing is owner/admin only">
+      Package, wallet and invoice details are hidden for agent accounts.
+      Ask your workspace owner/admin for billing changes.
+    </EmptyState></>);
   return (<><h2>Billing</h2>
-    <p className="muted">Two separate things: your monthly Akspira package, and your wallet for Meta's per-message charges. Pay by UPI/bank — no card needed.</p>
+    <p className="muted">Two separate things: your monthly Akspira package (our service fee), and your wallet for Meta's per-message charges (Meta actuals, no Akspira markup; GST may apply on Meta's invoice). Pay by UPI/bank — no card needed.</p>
     <ErrorBanner message={error} onRetry={load} />
-    {msg && <p className="muted" role="status">{msg}</p>}
+    <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="panel">
       <strong>How payment works</strong>
       <ol className="steps-inline">
         <li>Choose a package or wallet top-up below — an invoice is created.</li>
         <li>Pay that amount by UPI or bank transfer.</li>
-        <li>Enter the transaction reference when asked.</li>
-        <li>Akspira verifies receipt and activates it. Until then the invoice shows as pending.</li>
+        <li>Enter the transaction reference (now, or later from the invoice list below).</li>
+        <li>Akspira verifies receipt and activates it. Until then the invoice shows as pending — nothing is charged twice.</li>
       </ol>
-      {!isAdmin && <p className="muted">You can view billing, but only the workspace owner/admin can buy a package or top up the wallet.</p>}
+      <p className="muted">Only the workspace owner/admin can buy a package or top up the wallet.</p>
     </div>
     {(data?.alerts || []).map((a, i) => (
       <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.message}</p>
     ))}
     {loading && !data ? <SkeletonCards count={6} /> : (
     <div className="cards">
-      <Card label="Current package" value={data ? humanStatus(data.plan) : undefined} />
+      <Card label="Current package" value={data ? humanStatus(data.plan) : undefined}
+        hint={data?.catalog.find((c) => c.plan === data.plan)?.label} />
       <Card label="Subscription status" value={data ? humanStatus(data.subscriptionStatus) : undefined}
         hint={data?.suspendedReason || undefined} />
       <Card label="Trial ends" value={data?.trialEndsAt?.slice(0, 10) || '—'} />
       <Card label="Paid period ends" value={data?.currentPeriodEndsAt?.slice(0, 10) || '—'} />
-      <Card label="Contacts used" value={data ? `${data.usage.contacts} / ${data.quotas.contacts ?? '∞'}` : undefined} hint="Of your package limit" />
-      <Card label="Messages this month" value={data ? `${data.usage.messagesThisMonth} / ${data.quotas.messagesPerMonth ?? '∞'}` : undefined} hint="Of your package limit" />
+      <Card label="Contacts used" value={data ? `${data.usage.contacts ?? 0} / ${data.quotas.contacts ?? '∞'}` : undefined} hint="Of your package limit" />
+      <Card label="Messages this month" value={data ? `${data.usage.messagesThisMonth ?? 0} / ${data.quotas.messagesPerMonth ?? '∞'}` : undefined} hint="Of your package limit" />
     </div>)}
-    {data?.metaRatesWarning && <p className="error">{data.metaRatesWarning}</p>}
-    <p className="muted">{data?.manualPaymentNote}</p>
-    {isAdmin && <div className="actions">
-      {(data?.catalog || []).map((c) => (
-        <button key={c.plan} onClick={() => order({ kind: 'subscription', plan: c.plan }, c.label)}>
-          {c.label} — ₹{(c.pricePaise / 100).toLocaleString('en-IN')}/month
-        </button>
-      ))}
+    {data && Object.keys(data.quotas).length > 2 && (
+      <p className="muted">Package limits: {Object.entries(data.quotas)
+        .map(([k, v]) => `${quotaLabel(k)} ${data.usage[k === 'messagesPerMonth' ? 'messagesThisMonth' : k] ?? 0}/${v ?? '∞'}`).join(' · ')}</p>)}
+    <div className="panel">
+      <strong>Wallet{projectName ? ` — ${projectName}` : ''}</strong>
+      <span className="muted"> Meta message charges debit this project's wallet (ex-GST; +18% GST extra, not in the debit yet).</span>
+      {!projectId && <p className="muted">Select or create a project first — each project (business number) has its own wallet.</p>}
+      {walletError && <ErrorBanner message={walletError} onRetry={load} />}
+      {wallet && <>
+        <div className="cards">
+          <Card label="Wallet balance" value={rs(wallet.balancePaise)}
+            hint={wallet.balancePaise <= 0 ? '₹0 — template/campaign sends are blocked until top-up' : 'Available for Meta charges'} />
+          <Card label="Ledger entries" value={wallet.ledger.length} hint="Top-ups, debits & refunds" />
+          {wallet.serviceAllowance && (
+            <Card label="Free service replies left"
+              value={`${wallet.serviceAllowance.remainingFree} / ${wallet.serviceAllowance.freePerMonth}`}
+              hint={`${wallet.serviceAllowance.usedThisMonth} used in ${wallet.serviceAllowance.month} (IST) · next service reply ${wallet.serviceAllowance.nextServiceCostPaise === 0 ? '₹0 (free)' : rs(wallet.serviceAllowance.nextServiceCostPaise)}`} />)}
+        </div>
+        {wallet.serviceAllowance && <p className="muted">
+          First {wallet.serviceAllowance.freePerMonth.toLocaleString('en-IN')} service replies
+          per project each IST calendar month are free —
+          {' '}<strong>{wallet.serviceAllowance.remainingFree.toLocaleString('en-IN')} free remaining</strong>
+          {' '}for {wallet.serviceAllowance.month}. After that, service replies debit the wallet.</p>}
+        <h3>Recent wallet activity</h3>
+        {ledger.length === 0 && <p className="muted">No wallet activity yet. Your first top-up (after Akspira approval) and every Meta debit/refund will appear here.</p>}
+        <div role="list" aria-label="Wallet ledger">
+        {ledger.map((e) => (
+          <div className="row" role="listitem" key={e.id}>
+            <span>{fmtIst(e.createdAt)}</span>
+            <span>{humanStatus(e.category)}</span>
+            <span>{e.reason}</span>
+            <span className={e.amountPaise >= 0 ? 'amount-in' : 'amount-out'}>
+              {e.amountPaise >= 0 ? '+' : '−'}{rs(Math.abs(e.amountPaise))}</span>
+            <span className="muted">Balance {rs(e.balanceAfterPaise)}</span>
+          </div>))}
+        </div>
+      </>}
+    </div>
+    {data && <div className="panel">
+      <strong>Meta per-message rates (configured)</strong>
+      {data.metaRatesVerified
+        ? <p className="muted">Verified rates, ex-GST (+{data.metaGstRatePercent ?? 18}% GST extra; GST not in wallet debit yet). Charged at Meta actuals — Akspira adds no markup.</p>
+        : <p className="error" role="alert">⚠ Rates not yet verified — researched India rates, ex-GST
+            (+{data.metaGstRatePercent ?? 18}% GST extra; GST not in wallet debit yet).
+            Do not quote or bill clients from them until Akspira verifies current Meta rates.
+            {data.metaRatesWarning ? ` ${data.metaRatesWarning}` : ''}</p>}
+      <div className="chip-row">
+        {Object.entries(data.metaRatesMilliPaise || {}).length > 0
+          ? Object.entries(data.metaRatesMilliPaise!).map(([cat, milli]) => (
+            <span key={cat} className="chip chip-static">{humanStatus(cat)}: {milliP(milli)}/message ex-GST
+              {' '}(wallet debit {rs(data.metaRatesPaise[cat] ?? Math.round(milli / 1000))})</span>))
+          : Object.entries(data.metaRatesPaise).map(([cat, paise]) => (
+            <span key={cat} className="chip chip-static">{humanStatus(cat)}: {rs(paise)}/message ex-GST</span>))}
+      </div>
     </div>}
+    <p className="muted">{data?.manualPaymentNote}</p>
+    <h3>Packages (Akspira service fee, monthly)</h3>
+    <p className="muted">Package = our software + setup/support. Meta message charges are always separate, from the wallet above.</p>
+    <div className="cards">
+      {(data?.catalog || []).map((c) => (
+        <div className="card" key={c.plan}>
+          <span>{c.label}{data?.plan === c.plan ? ' · current' : ''}</span>
+          <strong>₹{(c.pricePaise / 100).toLocaleString('en-IN')}/month</strong>
+          <small className="card-hint">{Object.entries(c.quotas)
+            .map(([k, v]) => `${quotaLabel(k)}: ${v ?? '∞'}`).join(' · ')}</small>
+          {isAdmin && <button disabled={!!orderBusy}
+            onClick={() => order({ kind: 'subscription', plan: c.plan }, c.label, `plan-${c.plan}`)}>
+            {orderBusy === `plan-${c.plan}` ? 'Creating invoice…' : data?.plan === c.plan ? 'Renew / pay this package' : `Choose ${humanStatus(c.plan)}`}</button>}
+        </div>
+      ))}
+    </div>
     {isAdmin && projectId && <div className="panel">
-      <strong>Wallet top-up</strong>
-      <span className="muted"> For Meta message charges (template/campaign messages). Free-form replies inside the 24-hour window do not use the wallet.</span>
+      <strong>Wallet top-up{projectName ? ` for ${projectName}` : ''}</strong>
+      <span className="muted"> Credits only this project's wallet, after payment reference approval.</span>
       <div className="actions">
         <label htmlFor="topup-amount">Amount ₹</label>
         <input id="topup-amount" placeholder="500" inputMode="decimal" value={topupRs}
           aria-invalid={!!topupRs && !topupValid}
           onChange={(e) => setTopupRs(e.target.value)} />
-        <button disabled={!topupValid} onClick={() => order(
-          { kind: 'wallet_topup', projectId, amountPaise: Math.round(Number(topupRs) * 100) }, 'Wallet top-up')}>
-          Create wallet top-up invoice
+        <button disabled={!topupValid || !!orderBusy} onClick={() => order(
+          { kind: 'wallet_topup', projectId, amountPaise: Math.round(Number(topupRs) * 100) },
+          `Wallet top-up${projectName ? ` (${projectName})` : ''}`, 'topup')}>
+          {orderBusy === 'topup' ? 'Creating invoice…' : 'Create wallet top-up invoice'}
         </button>
       </div>
       {!!topupRs && !topupValid && <p className="field-error" role="alert">Enter a top-up amount of at least ₹1.</p>}
     </div>}
+    {isAdmin && !projectId && <p className="muted">Wallet top-up needs a selected project — create one from the project switcher.</p>}
     <h3>Invoices / orders</h3>
     {loading && !data && <SkeletonRows />}
+    <div role="list" aria-label="Invoices">
     {(data?.orders || []).map((o) => (
-      <div className="row" key={o.id}><span>{o.invoiceNumber}</span>
+      <div className="row" role="listitem" key={o.id}><span>{o.invoiceNumber}</span>
         <span>{o.kind === 'wallet_topup' ? 'Wallet top-up' : `Package${o.plan ? ` — ${humanStatus(o.plan)}` : ''}`}</span>
         <span>{rs(o.amountPaise)}</span><span>{humanStatus(o.status)}</span>
-        <span className="muted">{fmtWhen(o.createdAt)}</span>
-        <span>{o.reference ? `Ref: ${o.reference}` : 'No payment reference yet'}</span></div>
+        <span className="muted">{fmtIst(o.createdAt)}</span>
+        <span>{o.reference ? `Ref: ${o.reference}` : 'No payment reference yet'}</span>
+        {isAdmin && o.status === 'pending' && (
+          <span className="actions">
+            <button className="mini" onClick={() => {
+              setReference(o.reference || ''); setReferenceError('');
+              setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber,
+                label: o.kind === 'wallet_topup' ? 'Wallet top-up' : `Package${o.plan ? ` — ${humanStatus(o.plan)}` : ''}` });
+            }}>{o.reference ? 'Update reference' : 'Submit reference'}</button>
+          </span>)}
+      </div>
     ))}
+    </div>
     {!loading && data && data.orders.length === 0 && (
       <EmptyState title="No invoices yet">
         When you choose a package or top up the wallet, the invoice appears
@@ -1206,7 +2565,7 @@ function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
       </EmptyState>)}
     {pendingOrder && (
       <Modal title="Submit payment reference" busy={referenceBusy}
-        description={`${pendingOrder.label} invoice ${pendingOrder.invoiceNumber} created. Pay by UPI/bank, then enter the transaction reference. Activation happens after Akspira verifies receipt.`}
+        description={`${pendingOrder.label} invoice ${pendingOrder.invoiceNumber}. Pay by UPI/bank, then enter the transaction reference. Activation happens after Akspira verifies receipt. You can also submit later from the invoice list — do not create a duplicate invoice.`}
         onClose={skipReference}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReference(); }}>
           <label htmlFor="payment-reference">UPI / bank transaction reference</label>
@@ -1231,52 +2590,106 @@ function BillingPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
 function AuditPage() {
   const [actor, setActor] = useState('');
   const [action, setAction] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [facets, setFacets] = useState<AuditFacets>({ actors: [], actions: [] });
   const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const [total, setTotal] = useState(0);
   const [msg, setMsg] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  async function load() {
-    const q = new URLSearchParams({ limit: '100' });
-    if (actor) q.set('actor', actor);
-    if (action) q.set('action', action);
+  const PAGE = 100;
+
+  async function load(offset = 0, filters = { actor, action, from, to }) {
+    const q = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
+    if (filters.actor) q.set('actor', filters.actor);
+    if (filters.action) q.set('action', filters.action);
+    // Date inputs are IST calendar days for this audience: from = start of
+    // that IST day, to = end of that IST day.
+    if (filters.from) q.set('from', istDayStartIso(filters.from));
+    if (filters.to) q.set('to', new Date(new Date(istDayStartIso(filters.to)).getTime() + 24 * 3600_000 - 1).toISOString());
     setLoading(true);
     try {
       const r = await api<{ total: number; entries: AuditEntry[] }>(`/audit?${q.toString()}`);
-      setEntries(r.entries); setMsg(`${r.total} entries`); setError('');
+      setEntries((prev) => (offset ? [...prev, ...r.entries] : r.entries));
+      setTotal(r.total);
+      setMsg(`${r.total} ${r.total === 1 ? 'entry' : 'entries'}${offset ? ` — showing ${offset + r.entries.length}` : ''}`);
+      setError('');
     } catch (e) { setError(e instanceof Error ? e.message : 'Audit log failed to load.'); }
     finally { setLoading(false); }
   }
-  useEffect(() => { load(); }, []); // eslint-disable-line
+  useEffect(() => {
+    void load();
+    // Facets power the dropdowns; if they fail, free-text filters still work.
+    api<AuditFacets>('/audit/facets').then(setFacets).catch(() => {});
+  }, []); // eslint-disable-line
+  const hasFilters = !!(actor || action || from || to);
+  const dateInvalid = !!from && !!to && from > to;
+  function clearFilters() {
+    setActor(''); setAction(''); setFrom(''); setTo('');
+    void load(0, { actor: '', action: '', from: '', to: '' });
+  }
   return (<><h2>Audit log</h2>
     <p className="muted">Who did what, and when — useful if a setting or campaign changed and you want to know by whom.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
     <div className="composer">
-      <input aria-label="Filter by person (email) or system" placeholder="Filter by person (email/system)" value={actor} onChange={(e) => setActor(e.target.value)} />
-      <input aria-label="Filter by action, e.g. campaign" placeholder="Filter by action (e.g. campaign)" value={action} onChange={(e) => setAction(e.target.value)} />
-      <button onClick={load} disabled={loading}>{loading ? 'Loading…' : 'Filter'}</button>
-      {(actor || action) && <button className="ghost" onClick={() => { setActor(''); setAction(''); }}>Clear</button>}
-    </div>{msg && <p className="muted" role="status">{msg}</p>}
+      <label>Person
+        <select aria-label="Filter by person" value={actor} onChange={(e) => setActor(e.target.value)}>
+          <option value="">Everyone</option>
+          {facets.actors.map((a) => <option key={a} value={a}>{a}</option>)}
+          {actor && !facets.actors.includes(actor) && <option value={actor}>{actor}</option>}
+        </select></label>
+      <label>Action
+        <select aria-label="Filter by action" value={action} onChange={(e) => setAction(e.target.value)}>
+          <option value="">All actions</option>
+          {facets.actions.map((a) => <option key={a} value={a}>{humanStatus(a)}</option>)}
+          {action && !facets.actions.includes(action) && <option value={action}>{humanStatus(action)}</option>}
+        </select></label>
+      <label>From <input type="date" aria-label="From date (IST)" value={from}
+        onChange={(e) => setFrom(e.target.value)} /></label>
+      <label>To <input type="date" aria-label="To date (IST)" value={to}
+        onChange={(e) => setTo(e.target.value)} /></label>
+      <button onClick={() => void load()} disabled={loading || dateInvalid}>{loading ? 'Loading…' : 'Filter'}</button>
+      {hasFilters && <button className="ghost" onClick={clearFilters} disabled={loading}>Clear</button>}
+    </div>
+    {dateInvalid && <p className="field-error" role="alert">“From” date is after “To” date — swap them to see entries.</p>}
+    {msg && <p className="muted" role="status">{msg}</p>}
     {loading && entries.length === 0 && <SkeletonRows />}
     {entries.map((e) => <div className="row" key={e.id}><span>{fmtWhen(e.createdAt)}</span><span>{e.actor}</span>
       <span>{humanStatus(e.action)}</span><span>{e.detail}</span></div>)}
+    {!loading && entries.length > 0 && entries.length < total && (
+      <div className="actions">
+        <button className="ghost" onClick={() => void load(entries.length)}>
+          Load more ({total - entries.length} older)</button>
+      </div>)}
     {!loading && entries.length === 0 && (
-      <EmptyState title="No audit entries match">
-        Try clearing the filters — actions like invites, campaigns and
+      <EmptyState title="No audit entries match"
+        action={hasFilters ? <button className="ghost mini" onClick={clearFilters}>Clear filters</button> : undefined}>
+        Try clearing the filters — actions like invites, campaigns, saved replies and
         billing changes are recorded here.
       </EmptyState>)}
   </>);
 }
 
-function BookingsPage({ projectId }: { projectId: string | null }) {
+function BookingsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
   const [rows, setRows] = useState<Booking[]>([]);
   const [filter, setFilter] = useState<'confirmed' | 'cancelled' | 'completed' | 'all'>('confirmed');
+  const [search, setSearch] = useState('');
   const [msg, setMsg] = useState('');
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [settings, setSettings] = useState<ProjectSettings | null>(null);
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [wallet, setWallet] = useState<WalletView | null>(null);
   const [rescheduling, setRescheduling] = useState<Booking | null>(null);
   const [newWhen, setNewWhen] = useState('');
   const [rescheduleError, setRescheduleError] = useState('');
   const [rescheduleBusy, setRescheduleBusy] = useState(false);
   const [cancelling, setCancelling] = useState<Booking | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const [form, setForm] = useState({ contactId: '', name: '', phone: '', consent: false, service: '', when: '' });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   async function load() {
@@ -1289,10 +2702,20 @@ function BookingsPage({ projectId }: { projectId: string | null }) {
     finally { setLoading(false); }
   }
   useEffect(() => { void load(); }, [projectId, filter]); // eslint-disable-line
+  useEffect(() => {
+    if (!projectId) return;
+    api<Contact[]>(`/contacts?projectId=${projectId}`).then(setContacts).catch(() => {});
+    api<ProjectSettings>(`/projects/${projectId}/settings`).then(setSettings).catch(() => {});
+    api<Template[]>('/templates').then((t) => setTemplates(t.filter((x) => x.projectId === projectId))).catch(() => {});
+    if (isAdmin) api<WalletView>(`/wallet?projectId=${projectId}`).then(setWallet).catch(() => {});
+  }, [projectId, isAdmin]);
   async function act(id: string, action: 'cancel' | 'complete') {
     try {
       await api(`/bookings/${id}/${action}`, { method: 'POST', body: {} });
-      setMsg(`${action} done.`); await load();
+      setMsg(action === 'cancel'
+        ? 'Booking cancelled. The customer is NOT notified automatically — message them from Inbox if needed.'
+        : 'Marked complete.');
+      await load();
     } catch (e) { setMsg(e instanceof Error ? e.message : `${action} failed`); }
   }
   function openReschedule(b: Booking) {
@@ -1310,41 +2733,170 @@ function BookingsPage({ projectId }: { projectId: string | null }) {
     try {
       await api(`/bookings/${rescheduling.id}/reschedule`,
         { method: 'POST', body: { appointmentAt: when.toISOString() } });
-      setMsg('Booking rescheduled. Reminder will follow the new time.');
+      setMsg('Booking rescheduled. Reminder follows the new time. The customer is NOT notified automatically — message them from Inbox if needed.');
       setRescheduling(null); await load();
     } catch (e) {
       setRescheduleError(e instanceof Error ? e.message : 'Reschedule failed. Pick another slot inside opening hours.');
     } finally { setRescheduleBusy(false); }
   }
+  async function submitCreate() {
+    const when = new Date(form.when);
+    if (!form.service.trim()) { setCreateError('Choose or type the service.'); return; }
+    if (!form.when || Number.isNaN(when.getTime()) || when.getTime() <= Date.now()) {
+      setCreateError('Choose a future date and time inside opening hours.'); return;
+    }
+    if (!form.contactId && form.phone.replace(/\D/g, '').length < 10) {
+      setCreateError('Pick an existing contact, or enter the customer mobile number.'); return;
+    }
+    if (!form.contactId && !form.consent) {
+      setCreateError('Tick consent — only add customers who agreed to WhatsApp messages.'); return;
+    }
+    setCreateBusy(true); setCreateError('');
+    try {
+      let contactId = form.contactId;
+      if (!contactId) {
+        const c = await api<Contact>('/contacts', { method: 'POST', body: {
+          projectId, waId: form.phone.replace(/\D/g, ''),
+          name: form.name.trim() || undefined, optInSource: 'manual-booking',
+        } });
+        contactId = c.id;
+      }
+      await api('/bookings', { method: 'POST', body: {
+        projectId, contactId, customerName: form.name.trim() || undefined,
+        serviceName: form.service.trim(), appointmentAt: when.toISOString(),
+      } });
+      setMsg('Booking created. Reminder/review jobs follow your Settings toggles and template approval (see readiness note above).');
+      setCreating(false);
+      setForm({ contactId: '', name: '', phone: '', consent: false, service: '', when: '' });
+      await load();
+    } catch (e) { setCreateError(e instanceof Error ? e.message : 'Could not create booking'); }
+    finally { setCreateBusy(false); }
+  }
+  const phoneOf = (b: Booking) => contacts.find((c) => c.id === b.contactId)?.waId;
+  const needle = search.trim().toLowerCase();
+  const visible = rows.filter((b) => !needle
+    || b.customerName.toLowerCase().includes(needle)
+    || (b.serviceName || b.treatment).toLowerCase().includes(needle)
+    || (phoneOf(b) || '').includes(needle.replace(/\D/g, '') || needle));
+  const today = istToday(); const tomorrow = istAddDays(today, 1);
+  const groups: Array<[string, Booking[]]> = filter === 'confirmed'
+    ? [['Today (IST)', visible.filter((b) => istDateKey(b.appointmentAt) === today)],
+       ['Tomorrow (IST)', visible.filter((b) => istDateKey(b.appointmentAt) === tomorrow)],
+       ['Upcoming', visible.filter((b) => istDateKey(b.appointmentAt) > tomorrow)
+         .sort((a, b) => a.appointmentAt.localeCompare(b.appointmentAt))],
+       ['Past — still marked confirmed', visible.filter((b) => istDateKey(b.appointmentAt) < today)
+         .sort((a, b) => b.appointmentAt.localeCompare(a.appointmentAt))]]
+    : [['', [...visible].sort((a, b) => b.appointmentAt.localeCompare(a.appointmentAt))]];
+  // Reminder readiness: a silent no-send is the failure mode to surface.
+  const reminderTpl = templates.find((t) => t.purpose === 'reminder' || t.name === 'appointment_reminder');
+  const reviewTpl = templates.find((t) => t.purpose === 'review' || t.name === 'review_request');
+  const readiness: string[] = [];
+  if (settings && !settings.remindersEnabled) readiness.push('Reminders are OFF in Settings — customers will not get the 2-hour reminder.');
+  if (settings?.remindersEnabled && reminderTpl && reminderTpl.status !== 'approved')
+    readiness.push(`Reminder template “${reminderTpl.name}” is ${humanStatus(reminderTpl.status)}, not Meta-approved — reminders will silently not send until approved.`);
+  if (settings?.remindersEnabled && !reminderTpl)
+    readiness.push('No reminder template found — provision the template pack in Templates and get it Meta-approved, else reminders will not send.');
+  if (settings?.reviewEnabled && reviewTpl && reviewTpl.status !== 'approved')
+    readiness.push(`Review template “${reviewTpl.name}” is ${humanStatus(reviewTpl.status)}, not Meta-approved — review requests will not send until approved.`);
+  if (wallet && wallet.balancePaise <= 0)
+    readiness.push('Wallet balance is ₹0 — reminder/review template messages cannot send until you top up in Billing.');
+  if (settings && !settings.planAllowsBooking)
+    readiness.push(`Package “${settings.package}” is reply-only — booking/reminders need Growth.`);
+  if (settings?.bookingNeedsEnable)
+    readiness.push('Your package includes booking, but Booking is OFF in Settings — turn it on there so customers can book.');
+  const bookingRow = (b: Booking) => <div className="row" role="listitem" key={b.id}>
+    <span>{fmtIst(b.appointmentAt)} IST</span>
+    <span>{b.customerName}{phoneOf(b) ? ` · +${phoneOf(b)}` : ''}</span>
+    <span>{b.serviceName || b.treatment}</span><span>{humanStatus(b.status)}</span>
+    {b.status === 'confirmed' && <span className="actions">
+      <button className="ghost" onClick={() => openReschedule(b)}>Reschedule</button>
+      <button className="ghost" onClick={() => act(b.id, 'complete')}>Mark complete</button>
+      <button className="ghost" onClick={() => setCancelling(b)}>Cancel booking</button>
+    </span>}
+  </div>;
   return (<><h2>Bookings</h2>
-    <p className="muted">Appointments customers booked on WhatsApp. Reminders go out automatically; double-booked and outside-hours times are rejected.</p>
+    <p className="muted">Appointments from WhatsApp plus phone/walk-in bookings you add here. Times shown in IST. Reminders go out automatically only when the readiness checks below pass; double-booked and outside-hours times are rejected.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
+    <p className="toast" role="status" aria-live="polite">{msg}</p>
+    {readiness.length > 0
+      ? <div className="panel readiness" role="alert"><strong>⚠ Reminder readiness</strong>
+          <ul>{readiness.map((r, i) => <li key={i}>{r}</li>)}</ul></div>
+      : settings && <p className="muted">✓ Reminder readiness: reminders on, template approved{wallet ? `, wallet ${rs(wallet.balancePaise)}` : ''}.</p>}
     <div className="actions" role="group" aria-label="Booking status filter">
       {(['confirmed', 'cancelled', 'completed', 'all'] as const).map((f) => (
         <button key={f} aria-pressed={filter === f} className={filter === f ? '' : 'ghost'} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
       ))}
+      <button onClick={() => { setCreating(true); setCreateError(''); }}>+ Add booking (phone/walk-in)</button>
       <button className="ghost" onClick={() => void load()}>Refresh</button>
-      {msg && <span className="muted" role="status">{msg}</span>}
+    </div>
+    <div className="composer inbox-search">
+      <label className="sr-only" htmlFor="bookings-search">Search bookings by customer, service or phone</label>
+      <input id="bookings-search" type="search" placeholder="Search customer, service or phone…"
+        value={search} onChange={(e) => setSearch(e.target.value)} />
+      <span className="muted">{visible.length} booking{visible.length === 1 ? '' : 's'}</span>
     </div>
     {loading && rows.length === 0 && <SkeletonRows />}
-    {rows.map((b) => <div className="row" key={b.id}>
-      <span>{fmtWhen(b.appointmentAt)}</span>
-      <span>{b.customerName}</span><span>{b.serviceName || b.treatment}</span><span>{humanStatus(b.status)}</span>
-      {b.status === 'confirmed' && <span className="actions">
-        <button className="ghost" onClick={() => openReschedule(b)}>Reschedule</button>
-        <button className="ghost" onClick={() => act(b.id, 'complete')}>Mark complete</button>
-        <button className="ghost" onClick={() => setCancelling(b)}>Cancel booking</button>
-      </span>}
-    </div>)}
-    {!loading && rows.length === 0 && (
-      <EmptyState title={`No ${filter} bookings for this project`}>
-        {filter === 'confirmed'
-          ? 'When a customer books on WhatsApp, the appointment appears here. Check booking is enabled in Settings and your opening hours are set.'
+    {groups.map(([label, list]) => list.length > 0 && (
+      <div key={label || 'all'}>
+        {label && <h3>{label} ({list.length})</h3>}
+        <div role="list" aria-label={label || 'Bookings'}>{list.map(bookingRow)}</div>
+      </div>
+    ))}
+    {!loading && visible.length === 0 && (
+      <EmptyState title={search ? 'No bookings match your search' : `No ${filter} bookings for this project`}
+        action={search ? <button className="ghost mini" onClick={() => setSearch('')}>Clear search</button>
+          : <button className="mini" onClick={() => setCreating(true)}>+ Add booking</button>}>
+        {filter === 'confirmed' && !search
+          ? 'When a customer books on WhatsApp, the appointment appears here — or add a phone/walk-in booking yourself. Check booking is enabled in Settings and your opening hours are set.'
           : 'Bookings in this state will appear here.'}
       </EmptyState>)}
+    {creating && (
+      <Modal title="Add booking (phone / walk-in)" busy={createBusy}
+        description="For customers who called or walked in. The slot is checked against opening hours and existing bookings."
+        onClose={() => setCreating(false)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitCreate(); }}>
+          <label htmlFor="booking-contact">Existing contact</label>
+          <select id="booking-contact" value={form.contactId} disabled={createBusy}
+            onChange={(e) => setForm({ ...form, contactId: e.target.value })}>
+            <option value="">New customer (enter below)…</option>
+            {contacts.map((c) => <option key={c.id} value={c.id}>{c.name || 'No name'} · +{c.waId}</option>)}
+          </select>
+          {!form.contactId && <>
+            <label htmlFor="booking-name">Customer name</label>
+            <input id="booking-name" value={form.name} disabled={createBusy} autoComplete="name"
+              onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            <label htmlFor="booking-phone">Mobile number</label>
+            <input id="booking-phone" value={form.phone} disabled={createBusy} inputMode="tel" autoComplete="tel"
+              placeholder="9876543211" onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+            <label><input type="checkbox" checked={form.consent} disabled={createBusy}
+              onChange={(e) => setForm({ ...form, consent: e.target.checked })} />
+              {' '}They agreed to WhatsApp messages from us</label>
+          </>}
+          <label htmlFor="booking-service">Service</label>
+          {settings?.services.length
+            ? <select id="booking-service" value={form.service} disabled={createBusy}
+                onChange={(e) => setForm({ ...form, service: e.target.value })}>
+                <option value="">Choose service…</option>
+                {settings.services.map((s) => <option key={s.name} value={s.name}>
+                  {s.name} — ₹{(s.pricePaise / 100).toLocaleString('en-IN')}</option>)}
+              </select>
+            : <input id="booking-service" value={form.service} disabled={createBusy}
+                placeholder="Service name (add services in Settings)"
+                onChange={(e) => setForm({ ...form, service: e.target.value })} />}
+          <label htmlFor="booking-when">Date and time</label>
+          <input id="booking-when" type="datetime-local" value={form.when} disabled={createBusy}
+            onChange={(e) => setForm({ ...form, when: e.target.value })} />
+          <FieldError id="booking-create-error" message={createError} />
+          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={createBusy} onClick={() => setCreating(false)}>Cancel</button>
+            <button type="submit" disabled={createBusy}>{createBusy ? 'Creating…' : 'Create booking'}</button>
+          </div>
+        </form>
+      </Modal>
+    )}
     {cancelling && (
       <Modal title="Cancel this booking?" busy={cancelBusy}
-        description={`${cancelling.customerName} · ${cancelling.serviceName || cancelling.treatment} · ${fmtWhen(cancelling.appointmentAt)}. The slot frees up for other customers. This cannot be undone — the customer would need to book again.`}
+        description={`${cancelling.customerName} · ${cancelling.serviceName || cancelling.treatment} · ${fmtIst(cancelling.appointmentAt)} IST. The slot frees up for other customers. The customer is NOT notified automatically — message them from Inbox. This cannot be undone.`}
         onClose={() => setCancelling(null)}>
         <div className="modal-actions">
           <button type="button" className="ghost" disabled={cancelBusy}
@@ -1359,7 +2911,7 @@ function BookingsPage({ projectId }: { projectId: string | null }) {
     )}
     {rescheduling && (
       <Modal title="Reschedule booking" busy={rescheduleBusy}
-        description={`${rescheduling.customerName} · ${rescheduling.serviceName || rescheduling.treatment} · currently ${new Date(rescheduling.appointmentAt).toLocaleString()}. Pick a new slot inside opening hours — double-booked times are rejected.`}
+        description={`${rescheduling.customerName} · ${rescheduling.serviceName || rescheduling.treatment} · currently ${fmtIst(rescheduling.appointmentAt)} IST. Pick a new slot inside opening hours. The customer is NOT notified automatically — message them from Inbox.`}
         onClose={() => setRescheduling(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReschedule(); }}>
           <label htmlFor="reschedule-when">New date and time</label>
@@ -1396,6 +2948,20 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
     ? <ErrorBanner message={msg} />
     : <div className="panel" role="status" aria-label="Loading business settings"><div className="skeleton"><span>&nbsp;</span></div></div>;
   const set = (patch: Partial<ProjectSettings>) => setForm({ ...form, ...patch });
+  // Wave5 validation: catch malformed "Name | Price" lines before save
+  // instead of silently storing ₹0 / NaN prices the flow would quote.
+  const servicesError = (() => {
+    const lines = servicesText.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length > 30) return 'Maximum 30 services — remove a few lines.';
+    for (let i = 0; i < lines.length; i++) {
+      const [name, price] = lines[i].split('|').map((x) => x?.trim());
+      if (!name) return `Line ${i + 1}: service name is missing (use "Name | Price ₹").`;
+      if (price === undefined || price === '') return `Line ${i + 1} (${name}): add a price after "|" — use 0 for a free service.`;
+      if (!(Number(price) >= 0)) return `Line ${i + 1} (${name}): price "${price}" is not a valid ₹ amount.`;
+    }
+    return '';
+  })();
+  const reviewLinkInvalid = !!form.reviewLink && !/^https:\/\//.test(form.reviewLink);
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   async function save() {
     setSaving(true);
@@ -1462,6 +3028,11 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
         </div>
       ))}
     </div>
+    {servicesError && <p className="field-error" role="alert">{servicesError}</p>}
+    {reviewLinkInvalid && <p className="field-error" role="alert">Google review link must start with https:// — customers tap it from WhatsApp.</p>}
+    {form.bookingNeedsEnable && !form.bookingEnabled && (
+      <p className="error" role="alert">Your {form.package} package includes booking, reminders and reviews,
+        but Booking is currently OFF — tick Booking below and Save so customers can book.</p>)}
     <div className="composer">
       <label><input type="checkbox" checked={form.bookingEnabled}
         disabled={!isAdmin || !form.planAllowsBooking}
@@ -1478,7 +3049,7 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
         onChange={(e) => set({ slotCapacity: Number(e.target.value) })} /></label>
     </div>
     {isAdmin && <div className="actions">
-      <button onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save business settings'}</button>
+      <button onClick={save} disabled={saving || !!servicesError || reviewLinkInvalid}>{saving ? 'Saving…' : 'Save business settings'}</button>
       <button className="ghost" onClick={provisionPack}>Provision template pack</button>
     </div>}
     {msg && <p className="muted" role="status">{msg}</p>}
@@ -1545,14 +3116,17 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
         )}
       </div>
     ))}
-    {msg && <p className="muted">{msg}</p>}
+    {msg && (/reserved|failed|error/i.test(msg)
+      ? <p className="error" role="alert">{msg}</p>
+      : <p className="muted" role="status">{msg}</p>)}
   </div>);
 }
 
-function SettingsPage({ project, isAdmin }: { project: Project | null; isAdmin: boolean }) {
+function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdmin: boolean; go: (r: Route) => void }) {
   const { data } = useData<{ user: { email: string; role: string }; tenant: { name: string; plan: string } }>('/me');
+  // Onboarding status/completeness + connect are owner/admin only (403 agents).
   const { data: onboarding } = useData<OnboardingStatus>(
-    project ? `/projects/${project.id}/onboarding/status` : '/onboarding/config', [project?.id]);
+    isAdmin && project ? `/projects/${project.id}/onboarding/status` : null, [project?.id, isAdmin]);
   const { data: signup } = useData<SignupConfig>('/onboarding/config');
   const [state, dispatch] = useReducer(signupReducer, initialSignupState);
   const [pin, setPin] = useState('');
@@ -1624,21 +3198,21 @@ function SettingsPage({ project, isAdmin }: { project: Project | null; isAdmin: 
     <div className="row"><span>Business</span><span>{data?.tenant.name || '…'}</span></div>
     <div className="row"><span>Package</span><span>{data ? humanStatus(data.tenant.plan) : '…'}</span></div>
     <div className="row"><span>Signed in as</span><span>{data ? `${data.user.email} (${humanStatus(data.user.role)})` : '…'}</span></div>
-    {project && !project.metaConnected && (
+    {isAdmin && project && !project.metaConnected && (
       <div className="panel next-step">
         <strong>Next step: connect your WhatsApp number</strong>
         <p className="muted">{onboarding?.nextStep || 'Use “Connect WhatsApp” below to link your business number through Meta. Until then the app is in mock mode and no real customer messages go out.'}</p>
       </div>
     )}
-    <TeamPanel isAdmin={isAdmin} />
     {project && <BusinessSettingsForm projectId={project.id} isAdmin={isAdmin} />}
-    <h3>WhatsApp connection — {project?.name || 'no project selected'} (embedded signup)</h3>
-    <div className="row"><span>Connection status</span><span>{humanStatus(state.phase === 'complete' ? 'complete' : onboarding?.onboardingStatus || project?.onboardingStatus || 'not_started')}</span></div>
-    <div className="row"><span>Number</span><span>{onboarding?.displayPhone || project?.displayPhone || '—'}</span></div>
-    <div className="row"><span>Quality / limit</span><span>{onboarding?.quality || project?.quality} / {onboarding?.messagingLimit ?? project?.messagingLimit} per day</span></div>
-    <div className="row"><span>Meta connected</span><span>{(onboarding?.metaConnected ?? project?.metaConnected) ? 'Yes' : 'No (mock mode)'}</span></div>
-    <div className="row"><span>Catalogue ID</span><span>{project?.catalogId || '—'}</span></div>
-    <div className="panel">
+    {isAdmin && <h3>WhatsApp connection — {project?.name || 'no project selected'} (embedded signup)</h3>}
+    {!isAdmin && <p className="muted">WhatsApp connection, team invites and billing are managed by your workspace owner/admin.</p>}
+    {isAdmin && <div className="row"><span>Connection status</span><span>{humanStatus(state.phase === 'complete' ? 'complete' : onboarding?.onboardingStatus || project?.onboardingStatus || 'not_started')}</span></div>}
+    {isAdmin && <div className="row"><span>Number</span><span>{onboarding?.displayPhone || project?.displayPhone || '—'}</span></div>}
+    {isAdmin && <div className="row"><span>Quality / limit</span><span>{onboarding?.quality || project?.quality} / {onboarding?.messagingLimit ?? project?.messagingLimit} per day</span></div>}
+    {isAdmin && <div className="row"><span>Meta connected</span><span>{(onboarding?.metaConnected ?? project?.metaConnected) ? 'Yes' : 'No (mock mode)'}</span></div>}
+    {isAdmin && <div className="row"><span>Catalogue ID</span><span>{project?.catalogId || '—'}</span></div>}
+    {isAdmin && <div className="panel">
       <strong>Connect WhatsApp</strong>
       <p className="muted">Opens Meta embedded signup. You keep ownership of your number and data.
         Set a 6-digit PIN for number registration (never stored by Akspira).</p>
@@ -1656,9 +3230,38 @@ function SettingsPage({ project, isAdmin }: { project: Project | null; isAdmin: 
       {signup && !signup.configured && <p className="muted">Embedded signup is not switched on yet on the server — ask Akspira to enable it before connecting a live number.</p>}
       {state.error && <p className="error" role="alert">{state.error}</p>}
       {state.phase === 'complete' && <p className="muted">Connected. Send a test template message.</p>}
-    </div>
-    <p className="muted">{onboarding?.nextStep || 'Launch embedded signup to connect your WhatsApp number.'}
+    </div>}
+    {isAdmin && <p className="muted">{onboarding?.nextStep || 'Launch embedded signup to connect your WhatsApp number.'}
       {signup && !signup.configured ? ' Embedded signup is not configured yet (META_APP_ID / config id env).' : ''}
-      {signup?.webhookUrl ? ` Webhook: ${signup.webhookUrl}` : ''}</p>
+      {signup?.webhookUrl ? ` Webhook: ${signup.webhookUrl}` : ''}</p>}
+    {isAdmin && onboarding?.completeness && (
+      <div className="panel checklist">
+        <strong>Setup checklist — {onboarding.completeness.requiredDone} of {onboarding.completeness.requiredTotal} required done
+          {' '}({onboarding.completeness.percentComplete}%)</strong>
+        <span className="muted"> {onboarding.completeness.readyToSend
+          ? 'Ready to send ✓' : `Next: ${onboarding.completeness.nextStep}`}</span>
+        <div className="progress" role="progressbar"
+          aria-valuenow={onboarding.completeness.requiredDone} aria-valuemin={0}
+          aria-valuemax={onboarding.completeness.requiredTotal} aria-label="Setup completeness">
+          <span style={{ width: `${onboarding.completeness.percentComplete}%` }} /></div>
+        <ol>
+          {onboarding.completeness.steps.map((step) => (
+            <li key={step.key} className={step.done ? 'done' : ''}>
+              <span className="check" aria-hidden="true">{step.done ? '✓' : '○'}</span>
+              <span className="step-text"><strong>{step.label}
+                {!step.required && <span className="muted"> (optional)</span>}</strong>
+                <span className="muted">{step.done ? step.detail : (step.nextAction || step.detail)}</span></span>
+            </li>
+          ))}
+        </ol>
+        <div className="actions">
+          <button className="ghost mini" onClick={() => go('dashboard')}>Dashboard checklist</button>
+          <button className="ghost mini" onClick={() => go('contacts')}>Contacts</button>
+          <button className="ghost mini" onClick={() => go('templates')}>Templates</button>
+          <button className="ghost mini" onClick={() => go('billing')}>Wallet & billing</button>
+        </div>
+      </div>
+    )}
+    {isAdmin && <TeamPanel isAdmin={isAdmin} />}
   </>);
 }

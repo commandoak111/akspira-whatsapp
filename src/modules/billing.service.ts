@@ -3,6 +3,7 @@ import type { Store } from '../store/store.ts';
 import type { BillingOrder, Plan, SubscriptionStatus, Tenant } from '../store/types.ts';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../core/errors.ts';
 import type { WalletService } from './wallet.service.ts';
+import { planAllowsBooking } from './business-settings.service.ts';
 
 /**
  * Slice 3 billing + plan governance.
@@ -42,6 +43,8 @@ export interface BillingOptions {
   paymentWebhookSecret?: string | null;
   metaRatesVerified?: boolean;
   rates?: Record<string, number>;
+  ratesMilliPaise?: Record<string, number>;
+  gstRatePercent?: number;
   nowFn?: () => number;
 }
 
@@ -54,6 +57,8 @@ export class BillingService {
   paymentWebhookSecret: string | null;
   metaRatesVerified: boolean;
   rates: Record<string, number>;
+  ratesMilliPaise: Record<string, number>;
+  gstRatePercent: number;
   nowFn: () => number;
   constructor(store: Store, wallet: WalletService, opts: BillingOptions = {}) {
     this.store = store; this.wallet = wallet;
@@ -63,6 +68,8 @@ export class BillingService {
     this.paymentWebhookSecret = opts.paymentWebhookSecret ?? null;
     this.metaRatesVerified = Boolean(opts.metaRatesVerified);
     this.rates = opts.rates || {};
+    this.ratesMilliPaise = opts.ratesMilliPaise || {};
+    this.gstRatePercent = opts.gstRatePercent ?? 18;
     this.nowFn = opts.nowFn || (() => Date.now());
   }
 
@@ -174,6 +181,7 @@ export class BillingService {
     opts: { status?: SubscriptionStatus; periodDays?: number } = {}): Tenant {
     if (!PLANS.includes(plan)) throw badRequest(`plan must be one of ${PLANS.join(', ')}`);
     const tenant = this.tenant(tenantId);
+    const previousPlan = tenant.plan;
     const now = this.nowFn();
     tenant.plan = plan;
     tenant.subscriptionStatus = opts.status || 'active';
@@ -188,6 +196,29 @@ export class BillingService {
     // Project package mirrors the tenant plan (booking gates read package).
     for (const p of this.store.projects.values()) {
       if (p.tenantId === tenantId) p.package = plan;
+    }
+    // Wave4 BUG-QA2: Starter settings are FORCED booking/reminders/review
+    // off (plan gate), so a Starter -> Growth/Premium upgrade auto-enables
+    // the paid defaults — same defaults a Growth-created project gets —
+    // instead of looking broken until the owner finds the Settings toggles.
+    // Only that transition: same-plan reactivation/renewal and
+    // Growth<->Premium never override a deliberate off. Downgrade to
+    // Starter forces the toggles off again (gate + honest Settings view),
+    // so a later re-upgrade re-applies the defaults. Projects with no
+    // settings row yet get the defaults from BusinessSettingsService.ensure.
+    const wasBookingPlan = planAllowsBooking(previousPlan);
+    const isBookingPlan = planAllowsBooking(plan);
+    if (wasBookingPlan !== isBookingPlan) {
+      for (const settings of this.store.projectSettings.values()) {
+        if (settings.tenantId !== tenantId) continue;
+        settings.bookingEnabled = isBookingPlan;
+        settings.remindersEnabled = isBookingPlan;
+        settings.reviewEnabled = isBookingPlan;
+        settings.updatedAt = new Date(now).toISOString();
+      }
+      this.store.auditLog(tenantId, actor,
+        isBookingPlan ? 'billing.booking_defaults_enabled' : 'billing.booking_defaults_disabled',
+        `${previousPlan} -> ${plan}`);
     }
     this.store.auditLog(tenantId, actor, 'billing.plan_assigned', `${plan}/${tenant.subscriptionStatus}`);
     return tenant;
@@ -459,7 +490,7 @@ export class BillingService {
     }
     if (!this.metaRatesVerified) {
       out.push({ type: 'meta_rates_unverified', severity: 'warning',
-        message: 'Meta per-message rates are placeholders and NOT verified against current Meta pricing. Verify before billing clients.' });
+        message: 'Meta per-message rates are researched India placeholders (ex-GST) and NOT verified by Karuna against Meta yet. Verify before billing clients.' });
     }
     return out;
   }
@@ -478,9 +509,12 @@ export class BillingService {
       orders: this.listOrders(tenantId),
       alerts: this.alerts(tenantId),
       metaRatesPaise: this.rates,
+      metaRatesMilliPaise: this.ratesMilliPaise,
+      metaGstRatePercent: this.gstRatePercent,
+      metaRatesExcludingGst: true,
       metaRatesVerified: this.metaRatesVerified,
       ...(this.metaRatesVerified ? {} : {
-        metaRatesWarning: 'UNVERIFIED placeholder rates — confirm current Meta India pricing and set META_RATES_VERIFIED=true before charging clients.',
+        metaRatesWarning: 'UNVERIFIED researched rates (marketing 86.31p, utility/auth/service 11.5p ex-GST; wallet debits whole-paise rounded ex-GST) — Karuna must confirm Meta India pricing + GST treatment and set META_RATES_VERIFIED=true before charging clients.',
       }),
       lowBalanceThresholdPaise: this.lowBalanceThresholdPaise,
       manualPaymentNote: 'Pay by UPI/bank, submit the transaction reference on the order; Akspira approves after verifying receipt. Wallet/plan activates only after approval.',

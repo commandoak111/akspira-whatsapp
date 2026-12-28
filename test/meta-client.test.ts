@@ -87,7 +87,7 @@ test('applyMessageStatus: no downgrade, failed records error', () => {
 function liveContext(responses: Array<{ status: number; body: unknown }>) {
   const { calls, fetchFn } = fakeFetch(responses);
   const config = loadConfig({
-    ...process.env, JWT_SECRET: 'test-jwt-secret', META_ACCESS_TOKEN: 'env-token',
+    ...process.env, JWT_SECRET: 'test-jwt-secret', META_ACCESS_TOKEN: 'env-token', META_PLATFORM_PHONE_NUMBER_ID: '12345', META_PLATFORM_WABA_ID: '999',
     TOKEN_ENCRYPTION_KEY: 'test-encryption-key-material-123',
   } as NodeJS.ProcessEnv);
   const ctx = createContext(config, { metaFetchFn: fetchFn });
@@ -103,7 +103,7 @@ test('live send via fake fetch: template debits, failure refunds wallet', async 
   const sent = await ok.ctx.sender.sendTemplate(ok.seeded.contact, ok.seeded.templates.reminder, undefined, ['Demo', 'Cleaning', 'tomorrow']);
   assert.equal(sent.mock, false);
   assert.equal(sent.metaMessageId, 'wamid.live1');
-  assert.equal(before - ok.ctx.wallet.balancePaise(ok.seeded.project.id), 15);
+  assert.equal(before - ok.ctx.wallet.balancePaise(ok.seeded.project.id), 12); // utility 11.5p rounded
   assert.match(sent.message.body, /Demo/);
 
   const bad = liveContext([{ status: 400, body: { error: { code: 131026, message: 'undeliverable' } } }]);

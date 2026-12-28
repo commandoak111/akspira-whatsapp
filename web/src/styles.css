@@ -410,3 +410,107 @@ aside h1 span{font-size:10.5px;letter-spacing:1.9px}
 aside>.side-muted{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;max-height:none}
 input[type="checkbox"]{flex:none!important}
 @media (max-width:720px){aside>.side-muted{display:none}}
+
+/* ---------- Wave 2 frontend: truthful costs, chips, bubbles, a11y ---------- */
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.skip-link{position:fixed;left:12px;top:-60px;z-index:100;background:var(--brand);color:#fff;
+  padding:10px 16px;border-radius:0 0 10px 10px;font-weight:650;transition:top .15s ease}
+.skip-link:focus{top:0;color:#fff}
+input::placeholder,textarea::placeholder{color:#6e5c51;opacity:1} /* AA on white */
+button.mini{min-height:44px}
+.toast{margin:0 0 10px;color:var(--ink-2);font-size:14px}
+.toast:empty{display:none}
+.chip-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.chip{background:#fff;color:var(--brand-dark);border:1px solid var(--line-strong);
+  border-radius:999px;padding:8px 14px;min-height:44px;font-size:13.5px;font-weight:600;box-shadow:none}
+.chip:hover{background:var(--brand-soft)}
+.chip-active{background:var(--brand);color:#fff;border-color:var(--brand)}
+.chip-active:hover{background:var(--brand-dark)}
+.chip-small{min-height:36px;padding:4px 11px;font-size:12.5px;margin:2px 4px 2px 0}
+.chip-static{cursor:default;display:inline-flex;align-items:center}
+.wa-bubble{background:#e7f6ec;border:1px solid #c8e6cf;border-radius:12px;
+  border-bottom-left-radius:4px;padding:11px 14px;margin:10px 0;max-width:520px;
+  white-space:pre-wrap;overflow-wrap:anywhere}
+.wa-bubble p{margin:0;color:#1d2b21}
+.wa-bubble small{display:block;margin-top:6px;color:#4c6653;font-size:11.5px}
+.row-template{align-items:flex-start}
+.row-template .wa-bubble{flex:1 1 280px;margin:4px 0}
+.estimate-box{background:#fffdf7;border:1px solid #ecd9ae;border-left:4px solid var(--marigold);
+  border-radius:12px;padding:12px 16px;margin:12px 0}
+.estimate-box p{margin:5px 0}
+.estimate-note{color:var(--ink-2);font-size:13px;margin:8px 0}
+.import-errors{background:var(--danger-soft);border:1px solid #f0c4bf;border-radius:12px;
+  padding:12px 16px;margin-top:12px}
+.import-errors ul{margin:8px 0 4px;padding-left:20px;overflow-wrap:anywhere}
+.progress{height:10px;background:#f1e3d3;border-radius:999px;overflow:hidden;margin:12px 0 2px}
+.progress span{display:block;height:100%;background:var(--brand);border-radius:999px;
+  transition:width .25s ease}
+.card-button{text-align:left;font:inherit;color:var(--ink);cursor:pointer;width:100%}
+.card-button:hover{background:#fff;border-color:var(--line-strong)}
+.card button{margin-top:12px;width:100%}
+.owner-summary p{font-size:15px;line-height:1.65;margin:8px 0 2px}
+.readiness{border-left:4px solid var(--danger);background:#fff8f7}
+.readiness ul{margin:8px 0 2px;padding-left:20px;line-height:1.6}
+.amount-in{color:var(--ok);font-weight:700}
+.amount-out{color:var(--danger);font-weight:700}
+.badge-draft{background:var(--warn-soft);color:var(--warn);border-color:#ecd9ae}
+.saved-replies{margin:12px 0 2px}
+.saved-replies summary{cursor:pointer;color:var(--brand-dark);font-weight:600;
+  padding:8px 0;min-height:44px}
+.composer-reply{align-items:flex-end}
+.composer-reply textarea{flex:1 1 240px;min-width:0}
+details>summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+@media (max-width:720px){
+  .wa-bubble{max-width:100%}
+  .chip{flex:1 1 auto}
+  .composer-reply{flex-direction:column;align-items:stretch}
+  .composer-reply button{width:100%}
+}
+@media (max-width:720px){
+  .inbox-search input[type="search"]{flex:none;height:48px}
+  .composer label{min-width:0}
+  .composer label select{flex:1;min-width:0}
+}
+
+/* ---------- Wave3 integration: suspended banner, import preview ---------- */
+.suspended-banner{border-left:4px solid var(--danger)}
+.suspended-banner .mini{flex:0 0 auto}
+.import-preview{background:#fffdf7;border:1px solid #ecd9ae;border-left:4px solid var(--marigold);
+  border-radius:12px;padding:12px 16px;margin-top:12px;overflow-wrap:anywhere}
+.import-preview p{margin:6px 0}
+.import-preview .import-errors{margin-top:10px}
+@media (max-width:720px){
+  .suspended-banner{align-items:stretch}
+  .suspended-banner .mini{width:100%}
+  .import-preview{padding:12px 14px}
+}
+
+/* ---------- Wave4 final overflow fixes (harness final-*) ----------
+   Root causes: .composer label{width:100%} stretched .sr-only labels to
+   full width (docSW 405 at 390px on contacts/templates/campaigns);
+   .composer input{width:100%} stretched checkboxes + number inputs
+   inside labels (contacts opt-in, settings slot/capacity). */
+label.sr-only,.composer label.sr-only{width:1px!important;min-height:0!important;
+  padding:0!important;border:0!important}
+.composer label{max-width:100%}
+.composer label input[type="checkbox"],.composer label input[type="radio"]{
+  width:18px!important;height:18px;flex:none!important}
+.composer label input[type="number"]{width:96px;flex:none;min-width:0}
+.composer label input,.row input{min-width:0;max-width:100%}
+input[type="time"]{max-width:100%}
+.cards>*{min-width:0}
+.card{overflow-wrap:anywhere}
+.card>span:first-child{overflow-wrap:anywhere}
+
+/* ---------- Wave5: saved replies manage, flow presets, readiness ---------- */
+.saved-reply-manage{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.saved-reply-manage .row{margin:0;flex-wrap:wrap}
+.saved-reply-manage .row .muted{overflow-wrap:anywhere;min-width:0}
+.preset-services{margin:10px 0;padding-left:20px;line-height:1.7}
+.chat>div{display:flex;flex-direction:column;min-width:0}
+.chat>div .chip-row{margin:2px 0 8px}
+@media (max-width:720px){
+  .saved-reply-manage .row .actions{margin-left:0;width:100%}
+  .saved-reply-manage .row .actions button{flex:1}
+}

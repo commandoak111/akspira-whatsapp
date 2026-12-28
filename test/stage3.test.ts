@@ -84,26 +84,26 @@ test('pg-sync: persist -> load round-trip restores store incl. wallet + dedupe',
   const count = await persistStoreToPg(pool, ctx.store);
   assert.ok(count > 10, `expected many rows persisted, got ${count}`);
   assert.equal(tables.get('tenants')!.size, 1);
-  assert.equal(tables.get('products')!.size, 2);
+  assert.equal(tables.get('products')!.size, 6); // Wave3 seed: 3 dental + 3 boutique
 
   const fresh = new Store();
   const loaded = await loadStoreFromPg(pool, fresh);
   assert.equal(loaded, count);
   assert.equal(fresh.tenants.get(seeded.tenant.id)?.name, seeded.tenant.name);
   assert.equal(fresh.contacts.get(seeded.contact.id)?.waId, '919876543210');
-  assert.deepEqual(fresh.contacts.get(seeded.contact.id)?.tags, ['demo']);
+  assert.deepEqual(fresh.contacts.get(seeded.contact.id)?.tags, ['demo', 'regular']);
   assert.equal(fresh.walletBalances.get(seeded.project.id), 100_000);
-  assert.equal(fresh.products.size, 2);
+  assert.equal(fresh.products.size, 6);
 });
 
 test('createContextAsync with DATABASE_URL pool: migrations + hydrate + persist on mutation', async () => {
   const { pool, tables } = fakePool();
   const ctx = await createContextAsync(testConfig(), { pgPool: pool });
   assert.ok(ctx.persister, 'persister attached');
-  assert.equal(tables.get('schema_migrations')!.size, 8, '001..008 applied');
+  assert.equal(tables.get('schema_migrations')!.size, 11, '001..011 applied');
   const seeded = seedDemo(ctx)!;
   await ctx.persister!.persist();
-  assert.equal(tables.get('projects')!.size, 1);
+  assert.equal(tables.get('projects')!.size, 2); // dental + boutique demo projects
 
   // Second context (simulating worker) hydrates the same state from PG.
   const workerCtx = await createContextAsync(testConfig(), { pgPool: pool });
@@ -209,7 +209,7 @@ test('sendMedia/sendInteractive/sendCatalogue: mock dispatch, window + opt-out r
 test('products CRUD: validation, duplicate SKU conflict, tenant isolation', async () => {
   const ctx = createContext(testConfig());
   const seeded = seedDemo(ctx)!;
-  assert.equal(ctx.catalogue.listProducts(seeded.tenant.id).length, 2);
+  assert.equal(ctx.catalogue.listProducts(seeded.tenant.id, seeded.project.id).length, 3); // dental catalogue
   assert.throws(() => ctx.catalogue.createProduct(seeded.tenant.id, {
     projectId: seeded.project.id, retailerId: 'DENTAL-CLEANING', name: 'Dup',
   }), /already exists/);
@@ -217,7 +217,7 @@ test('products CRUD: validation, duplicate SKU conflict, tenant isolation', asyn
     projectId: seeded.project.id, retailerId: 'X', name: 'Bad price', pricePaise: -5,
   }), /pricePaise/);
   const other = ctx.auth.register({ tenantName: 'Other', email: 'o@test.in', password: 'long-enough' });
-  const product = ctx.catalogue.listProducts(seeded.tenant.id)[0];
+  const product = ctx.catalogue.listProducts(seeded.tenant.id, seeded.project.id)[0]; // dental product
   assert.throws(() => ctx.catalogue.getProduct(other.tenant.id, product.id), /not found/i);
   const updated = ctx.catalogue.updateProduct(seeded.tenant.id, product.id, { availability: 'out of stock' });
   assert.equal(updated.availability, 'out of stock');
@@ -235,15 +235,16 @@ test('flow menu now sends interactive; webhook list_reply + media inbound record
     const msgs = [...app.ctx.store.messages.values()].filter((m) => m.direction === 'out');
     assert.ok(msgs.some((m) => m.type === 'interactive'), 'menu should be interactive buttons');
     // HTTP routes: products, media, onboarding status, health/ready/legal
-    const products = await app.call('GET', '/products', undefined, token);
-    assert.equal(products.json.length, 2);
+    const products = await app.call('GET', `/products?projectId=${app.seeded.project.id}`, undefined, token);
+    assert.equal(products.json.length, 3); // dental catalogue (boutique has its own 3)
     const media = await app.call('POST', '/messages/media',
       { contactId, kind: 'document', link: 'https://x.in/bill.pdf', filename: 'bill.pdf' }, token);
     assert.equal(media.status, 201);
     const status = await app.call('GET', `/projects/${app.seeded.project.id}/onboarding/status`, undefined, token);
     assert.equal(status.json.onboardingStatus, 'not_started');
     const health = await app.call('GET', '/health');
-    assert.equal(health.json.stage, 4);
+    assert.equal(health.json.stage, 5);
+    assert.equal(health.json.version, '0.6.0');
     const ready = await app.call('GET', '/ready');
     assert.equal(ready.json.store, 'in-memory');
     const privacy = await app.call('GET', '/privacy');

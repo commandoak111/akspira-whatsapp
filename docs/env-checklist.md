@@ -2,8 +2,7 @@
 
 Verified by grep: `src/config.ts` (`loadConfig` + `productionConfigProblems`
 boot guard), `src/core/logger.ts`, `src/main.ts`/`worker.ts`/`migrate.ts`,
-`web/src/api.ts`. **44 API/worker vars + 1 web build var + 3 compose-only
-vars = 48 documented.** `.env.example` carries placeholders for all of them.
+`web/src/api.ts`. **Wave3 (v0.6.0) vars included.** `.env.example` carries placeholders for all of them.
 No real secret ever goes in git, chat, or this doc — host secret store only.
 
 Legend: **Req-prod** = production boot guard refuses to start without it
@@ -21,7 +20,13 @@ Legend: **Req-prod** = production boot guard refuses to start without it
 | `LOG_LEVEL` | optional | no | `info` (`debug\|info\|warn\|error`) | Defaults `info` |
 | `PUBLIC_BASE_URL` | Req-prod, `https://` | public | `https://<svc>.onrender.com` | Guard refuses; webhook/onboarding URLs wrong |
 | `CORS_ORIGINS` | Req-prod | public | `https://<proj>.pages.dev` (comma list) | Guard refuses; empty = allow-any (dev only); wrong origin = browser blocks UI calls |
-| `MAX_BODY_BYTES` | optional | no | `1000000` | Default 1 MB; larger bodies → 413 |
+| `MAX_BODY_BYTES` | optional | no | `1000000` | Default 1 MB JSON cap (clamped ≤16 MB); larger bodies → 413 |
+| `MEDIA_MAX_BODY_BYTES` | optional | no | `25165824` (24 MiB) | Route-specific cap for media upload routes only (base64 JSON, ~18 MB decoded); WhatsApp per-kind limits still apply |
+| `RATE_LIMIT_PER_MINUTE` | optional | no | `3000` | General API limit per IP and per authenticated user; `0`=disabled (load tests only — production boot guard refuses `0`) |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | optional | no | `120` | Stricter per-IP limit for `/auth/*` POSTs; `0`=disabled (guard refuses in production) |
+| `TRUST_PROXY` | set behind a proxy | no | `1` Render only; `2` Cloudflare+Render; `true`=1 | Trusted proxy hops for client-IP (rate limits/login lock). Unset = socket IP only, `X-Forwarded-For` ignored. Wrong hop count = users share a proxy bucket or spoofable prefix is trusted — set it to match the real chain |
+| `IDEMPOTENCY_TTL_HOURS` | optional | no | `24` | Idempotency-Key replay window; expired keys re-execute |
+| `IDEMPOTENCY_MAX_RECORDS` | optional | no | `10000` | Stored idempotency-record bound (oldest evicted; also 32 MB stored-response budget) |
 | `WEBHOOK_MAX_EVENT_AGE_SECONDS` | optional | no | `604800` (7d; `0`=off) | Old webhook replays ignored beyond window |
 
 ## Secrets (generate: `openssl rand -hex 32`, store in password manager)
@@ -47,7 +52,9 @@ Legend: **Req-prod** = production boot guard refuses to start without it
 |---|---|---|---|---|
 | `META_APP_ID` | Req-prod | public ID | numeric app id | Guard refuses; embedded signup cannot start |
 | `META_EMBEDDED_SIGNUP_CONFIG_ID` | Req-prod | public ID | config id from Meta | Guard refuses; client onboarding flow unavailable |
-| `META_ACCESS_TOKEN` | optional fallback | **secret** | system-user token | Unset = mock send (safe default) unless per-project token from embedded signup; per-project preferred |
+| `META_ACCESS_TOKEN` | optional fallback | **secret** | system-user token | Unset = mock send (safe default) unless per-project token from embedded signup; per-project preferred. Only usable for `META_PLATFORM_PHONE_NUMBER_ID` (below) — never for a tenant-typed number |
+| `META_PLATFORM_PHONE_NUMBER_ID` | required if `META_ACCESS_TOKEN` set | public ID | platform-owned number id | Binds the env token to exactly that number; production guard refuses an unbound env token |
+| `META_PLATFORM_WABA_ID` | optional | public ID | platform WABA id | When set, env-token use also requires the project WABA to match |
 | `META_GRAPH_VERSION` | optional | no | `v21.0` | Default v21.0 |
 | `META_API_BASE_URL` | optional | no | `https://graph.facebook.com` | Default Meta Graph; only change for tests/proxy |
 | `BROADCAST_RATE_PER_MINUTE` | optional | no | `60` | Default 60/tenant/min campaign pacing |
@@ -59,10 +66,10 @@ Legend: **Req-prod** = production boot guard refuses to start without it
 | `PLATFORM_ADMIN_EMAILS` | Req-prod | `owner@example.in` (comma list) | Guard refuses; nobody can approve payments/assign plans/suspend |
 | `TRIAL_DAYS` | optional | `14` | Default 14 |
 | `LOW_BALANCE_THRESHOLD_PAISE` | optional | `20000` (=₹200) | Default ₹200 low-balance alert |
-| `META_RATE_SERVICE_PAISE` | optional | `0` | Placeholder until verified vs Meta India pricing |
-| `META_RATE_UTILITY_PAISE` | optional | `15` | Placeholder — wallet debit estimate only |
-| `META_RATE_MARKETING_PAISE` | optional | `80` | Placeholder |
-| `META_RATE_AUTHENTICATION_PAISE` | optional | `15` | Placeholder |
+| `META_RATE_<CAT>_MILLI_PAISE` | optional | marketing `86310`, others `11500` | Canonical ex-GST rates in milli-paise (86.31p / 11.5p researched, NOT verified); wallet debits whole-paise rounded (86p / 12p). `<CAT>` = SERVICE/UTILITY/MARKETING/AUTHENTICATION |
+| `META_RATE_<CAT>_PAISE` | optional (legacy) | — | Whole-paise override, used only when the milli-paise var is unset |
+| `META_GST_RATE_PERCENT` | optional | `18` | GST Meta adds on top of ex-GST rates; exposed in API, not yet in wallet debit (owner decision pending) |
+| `META_FREE_SERVICE_PER_MONTH` | optional | `1000` | Free service replies per project per IST calendar month |
 | `META_RATES_VERIFIED` | optional | `false` → `true` only after owner checks official Meta rates | `false` shows unverified-rates warning in API/UI; **do not bill clients on unverified rates** |
 
 ## Email (password reset) — pick one provider

@@ -57,8 +57,8 @@ test('migration runner: applies pending in order, skips applied', async () => {
     return [];
   });
   const done = await runMigrations(pool);
-  assert.deepEqual(done, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql']);
-  assert.deepEqual(applied, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql']);
+  assert.deepEqual(done, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql', '009_wave3_hardening.sql', '010_wave4_catalog_unique.sql', '011_wave5_saved_replies.sql']);
+  assert.deepEqual(applied, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql', '009_wave3_hardening.sql', '010_wave4_catalog_unique.sql', '011_wave5_saved_replies.sql']);
   assert.ok(calls.some((c) => c.text.includes('create table if not exists refresh_tokens')));
 });
 
@@ -111,7 +111,7 @@ test('campaign execution: recipients tracked, pause/cancel, opt-out at send skip
     assert.equal(sent.json.status, 'sent');
     const recips = await app.call('GET', `/campaigns/${campaign.json.id}/recipients`, undefined, token);
     assert.equal(recips.json.counts.sent, 3);
-    assert.ok(recips.json.recipients.every((r: any) => r.messageId && r.costPaise === 80));
+    assert.ok(recips.json.recipients.every((r: any) => r.messageId && r.costPaise === 86));
 
     // Scheduled campaign -> pause -> cancel; recipients cancelled, nothing sent
     const future = new Date(Date.now() + 3600_000).toISOString();

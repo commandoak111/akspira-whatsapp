@@ -12,6 +12,11 @@ export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_LOCK_MS = 15 * 60 * 1000;
+/** Per-IP credential-stuffing ceiling across accounts (same window). */
+export const LOGIN_IP_MAX_FAILURES = 30;
+export const PASSWORD_MAX_LENGTH = 256;
+export const RESET_MAX_REQUESTS_PER_HOUR = 5;
+const MAX_TRACKED_KEYS = 10_000;
 
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 const opaqueToken = () => randomBytes(32).toString('base64url');
@@ -25,6 +30,16 @@ export interface AuthOptions {
   trialDays?: number;
   /** Throws when users + pending invites would exceed the plan quota. */
   assertInviteQuota?: (tenantId: string) => void;
+  /**
+   * Wave2 (BUG-3): emails that get platform-admin rights. Public
+   * registration / invite / direct-create with one of these emails is
+   * BLOCKED, so "whoever registers the listed email first" can never
+   * become platform admin. The real owner account must be seeded
+   * out-of-band (seed/internal register with allowPlatformAdminEmail),
+   * after which login works normally. If the owner email was never
+   * seeded, nobody can claim it via the API — deliberate fail-closed.
+   */
+  platformAdminEmails?: string[];
 }
 
 /**
@@ -44,7 +59,10 @@ export class AuthService {
   publicBaseUrl: string | null;
   trialDays: number;
   assertInviteQuota?: (tenantId: string) => void;
+  platformAdminEmails: string[];
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>();
+  private resetRequests = new Map<string, number[]>();
+  private dummyHash: string | null = null;
   constructor(store: Store, jwtSecret: string, opts: AuthOptions = {}) {
     this.store = store; this.jwtSecret = jwtSecret;
     this.devMode = Boolean(opts.devMode);
@@ -53,9 +71,30 @@ export class AuthService {
     this.publicBaseUrl = opts.publicBaseUrl ?? null;
     this.trialDays = opts.trialDays ?? 14;
     this.assertInviteQuota = opts.assertInviteQuota;
+    this.platformAdminEmails = (opts.platformAdminEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean);
   }
 
-  register(input: { tenantName: string; email: string; password: string; plan?: string }) {
+  isPlatformAdminEmail(email: string): boolean {
+    return this.platformAdminEmails.includes((email || '').trim().toLowerCase());
+  }
+
+  /** Block creating an account for a platform-admin email via any API path. */
+  assertNotPlatformAdminEmail(email: string): void {
+    if (this.isPlatformAdminEmail(email)) {
+      throw forbidden('This email is reserved for the Akspira platform owner and cannot be registered or invited. Contact Akspira support.');
+    }
+  }
+
+  private pruneMap<K, V>(map: Map<K, V>): void {
+    // Bound memory: evict oldest entries beyond the cap (insertion order).
+    while (map.size > MAX_TRACKED_KEYS) {
+      const first = map.keys().next().value as K;
+      map.delete(first);
+    }
+  }
+
+  register(input: { tenantName: string; email: string; password: string; plan?: string },
+    opts: { allowPlatformAdminEmail?: boolean } = {}) {
     if (typeof input?.tenantName !== 'string' || typeof input?.email !== 'string'
       || typeof input?.password !== 'string') {
       throw badRequest('tenantName, email and password must be strings');
@@ -64,6 +103,8 @@ export class AuthService {
     if (!input.tenantName.trim()) throw badRequest('tenantName is required');
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
     if (input.password.length < 8) throw badRequest('Password must be at least 8 characters');
+    if (input.password.length > PASSWORD_MAX_LENGTH) throw badRequest(`Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
+    if (!opts.allowPlatformAdminEmail) this.assertNotPlatformAdminEmail(email);
     if ([...this.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
     // Slice 3: plan is server-controlled. Registration ALWAYS lands on the
     // Starter trial; a client-supplied plan is ignored (no self-upgrade).
@@ -85,27 +126,49 @@ export class AuthService {
     return { tenant, user: publicUser(user), ...this.issueTokens(user) };
   }
 
-  login(emailRaw: string, password: string) {
+  login(emailRaw: string, password: string, ip = 'unknown') {
     if (typeof emailRaw !== 'string' || typeof password !== 'string') {
-      throw unauthorized('Invalid email or password');
+      throw badRequest('email and password must be strings');
     }
+    if (password.length > PASSWORD_MAX_LENGTH) throw badRequest(`Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
     const email = emailRaw.trim().toLowerCase();
     const now = this.nowFn();
-    const fail = this.loginFailures.get(email);
-    if (fail && fail.lockedUntil > now) {
-      throw new AppError(429, 'login_rate_limited',
-        `Too many failed logins. Try again after ${new Date(fail.lockedUntil).toISOString()}`);
+    // Wave2: three buckets — per-email (victim lockout trade-off kept from
+    // before), per-IP+email, and per-IP across accounts (credential
+    // stuffing). IP comes from the socket, or X-Forwarded-For only when
+    // TRUST_PROXY=true (see app.ts).
+    const buckets = [
+      { key: `email:${email}`, max: LOGIN_MAX_FAILURES },
+      { key: `ip-email:${ip}|${email}`, max: LOGIN_MAX_FAILURES },
+      { key: `ip:${ip}`, max: LOGIN_IP_MAX_FAILURES },
+    ];
+    for (const b of buckets) {
+      const fail = this.loginFailures.get(b.key);
+      if (fail && fail.lockedUntil > now) {
+        throw new AppError(429, 'login_rate_limited',
+          `Too many failed logins. Try again after ${new Date(fail.lockedUntil).toISOString()}`);
+      }
     }
     const user = [...this.store.users.values()].find((u) => u.email === email);
-    if (!user || !verifyPassword(password || '', user.passwordHash)) {
-      const rec = fail && fail.lockedUntil <= now && fail.count < LOGIN_MAX_FAILURES
-        ? fail : { count: 0, lockedUntil: 0 };
-      rec.count += 1;
-      if (rec.count >= LOGIN_MAX_FAILURES) rec.lockedUntil = now + LOGIN_LOCK_MS;
-      this.loginFailures.set(email, rec);
+    // Dummy verify for unknown emails so response timing does not
+    // enumerate registered accounts (scrypt dominates).
+    if (!this.dummyHash) this.dummyHash = hashPassword('dummy-password-for-timing');
+    const passwordOk = user
+      ? verifyPassword(password || '', user.passwordHash)
+      : (verifyPassword(password || '', this.dummyHash), false);
+    if (!user || !passwordOk) {
+      for (const b of buckets) {
+        const prev = this.loginFailures.get(b.key);
+        const rec = prev && prev.lockedUntil <= now && prev.count < b.max
+          ? prev : { count: 0, lockedUntil: 0 };
+        rec.count += 1;
+        if (rec.count >= b.max) rec.lockedUntil = now + LOGIN_LOCK_MS;
+        this.loginFailures.set(b.key, rec);
+      }
+      this.pruneMap(this.loginFailures);
       throw unauthorized('Invalid email or password');
     }
-    this.loginFailures.delete(email);
+    for (const b of buckets) this.loginFailures.delete(b.key);
     return { user: publicUser(user), ...this.issueTokens(user) };
   }
 
@@ -128,7 +191,7 @@ export class AuthService {
 
   /** Rotate: old token revoked, new pair issued in same family. Reuse revokes family. */
   refresh(refreshTokenRaw: string) {
-    if (!refreshTokenRaw) throw unauthorized('Refresh token required');
+    if (typeof refreshTokenRaw !== 'string' || !refreshTokenRaw) throw badRequest('refreshToken must be a string');
     const record = this.store.refreshTokens.get(hashToken(refreshTokenRaw));
     if (!record) throw unauthorized('Invalid refresh token');
     if (record.revokedAt) {
@@ -149,16 +212,34 @@ export class AuthService {
   }
 
   logout(refreshTokenRaw: string) {
+    if (refreshTokenRaw !== undefined && typeof refreshTokenRaw !== 'string') throw badRequest('refreshToken must be a string');
     const record = refreshTokenRaw ? this.store.refreshTokens.get(hashToken(refreshTokenRaw)) : undefined;
     if (record && !record.revokedAt) record.revokedAt = this.store.now();
     return { ok: true };
   }
 
   /** Always returns ok (no account enumeration). Token only exposed in devMode. */
-  requestPasswordReset(emailRaw: string) {
-    const email = (emailRaw || '').trim().toLowerCase();
+  requestPasswordReset(emailRaw: string, ip = 'unknown') {
+    if (typeof emailRaw !== 'string') throw badRequest('email must be a string');
+    const email = emailRaw.trim().toLowerCase();
+    // Enumeration-safe rate cap: beyond the cap we still return ok but
+    // mint/send nothing (email-bombing + token-farming guard).
+    const now = this.nowFn();
+    const key = `${ip}|${email}`;
+    const recent = (this.resetRequests.get(key) || []).filter((t) => now - t < 60 * 60 * 1000);
+    recent.push(now);
+    this.resetRequests.set(key, recent);
+    this.pruneMap(this.resetRequests);
+    if (recent.length > RESET_MAX_REQUESTS_PER_HOUR) {
+      return { ok: true, ...(this.devMode ? { resetToken: null } : {}) };
+    }
     const user = [...this.store.users.values()].find((u) => u.email === email);
     if (!user) return { ok: true, ...(this.devMode ? { resetToken: null } : {}) };
+    // Wave2: a new reset request invalidates every earlier live token, so
+    // only the latest emailed link can ever be used.
+    for (const r of this.store.passwordResets.values()) {
+      if (r.userId === user.id && !r.usedAt) r.usedAt = this.store.now();
+    }
     const token = opaqueToken();
     const record = {
       id: this.store.id(), userId: user.id, tokenHash: hashToken(token),
@@ -180,19 +261,25 @@ export class AuthService {
   }
 
   resetPassword(tokenRaw: string, newPassword: string) {
-    if (!newPassword || newPassword.length < 8) throw badRequest('Password must be at least 8 characters');
+    if (typeof tokenRaw !== 'string' || typeof newPassword !== 'string') throw badRequest('token and newPassword must be strings');
+    if (newPassword.length < 8) throw badRequest('Password must be at least 8 characters');
+    if (newPassword.length > PASSWORD_MAX_LENGTH) throw badRequest(`Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
     const record = tokenRaw ? this.store.passwordResets.get(hashToken(tokenRaw)) : undefined;
     if (!record || record.usedAt) throw unauthorized('Invalid or already-used reset token');
     if (new Date(record.expiresAt).getTime() <= this.nowFn()) throw unauthorized('Reset token expired');
     const user = this.store.users.get(record.userId);
     if (!user) throw unauthorized('User not found');
     record.usedAt = this.store.now();
+    // Invalidate any other live reset tokens for this user too.
+    for (const r of this.store.passwordResets.values()) {
+      if (r.userId === user.id && !r.usedAt) r.usedAt = this.store.now();
+    }
     user.passwordHash = hashPassword(newPassword);
     // Revoke all refresh sessions after password change.
     for (const r of this.store.refreshTokens.values()) {
       if (r.userId === user.id && !r.revokedAt) r.revokedAt = this.store.now();
     }
-    this.loginFailures.delete(user.email);
+    this.loginFailures.delete(`email:${user.email}`);
     this.store.auditLog(user.tenantId, user.email, 'auth.password_reset_completed', '');
     return { ok: true };
   }
@@ -204,7 +291,11 @@ export class AuthService {
   // the invite (copy-link flow, works before an email provider is approved)
   // and emailed when a provider is configured; never stored/logged.
   createInvite(tenantId: string, input: { email?: string; role?: string }, actor: string) {
-    const email = (input.email || '').trim().toLowerCase();
+    if (!input || typeof input.email !== 'string' || (input.role !== undefined && typeof input.role !== 'string')) {
+      throw badRequest('email and role must be strings');
+    }
+    const email = input.email.trim().toLowerCase();
+    this.assertNotPlatformAdminEmail(email);
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
     if (!['admin', 'agent'].includes(input.role || '')) throw badRequest('role must be admin or agent');
     if ([...this.store.users.values()].some((u) => u.email === email)) {
@@ -259,7 +350,13 @@ export class AuthService {
   }
 
   acceptInvite(input: { token?: string; email?: string; password?: string }) {
-    if (!input.password || input.password.length < 8) throw badRequest('Password must be at least 8 characters');
+    if (!input || typeof input.password !== 'string'
+      || (input.token !== undefined && typeof input.token !== 'string')
+      || (input.email !== undefined && typeof input.email !== 'string')) {
+      throw badRequest('token, email and password must be strings');
+    }
+    if (input.password.length < 8) throw badRequest('Password must be at least 8 characters');
+    if (input.password.length > PASSWORD_MAX_LENGTH) throw badRequest(`Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
     const invite = input.token ? this.store.userInvites.get(hashToken(input.token)) : undefined;
     if (!invite || invite.status !== 'pending') throw unauthorized('Invalid, revoked or already-used invite token');
     if (new Date(invite.expiresAt).getTime() <= this.nowFn()) {
@@ -269,6 +366,7 @@ export class AuthService {
     if (input.email && input.email.trim().toLowerCase() !== invite.email) {
       throw badRequest('Email does not match the invited email');
     }
+    this.assertNotPlatformAdminEmail(invite.email);
     if ([...this.store.users.values()].some((u) => u.email === invite.email)) {
       throw conflict('Email already registered');
     }

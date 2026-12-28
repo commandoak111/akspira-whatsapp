@@ -203,6 +203,38 @@ export function renderTemplateBody(body: string, params: string[]): string {
   return (body || '').replace(/\{\{(\d+)\}\}/g, (_m, n) => params[Number(n) - 1] ?? `{{${n}}}`);
 }
 
+/**
+ * Wave3 (BUG-7d): inbound media download URLs come from Meta's media-info
+ * response and are fetched WITH the Bearer token, so the host must be
+ * allowlisted — otherwise a poisoned/attacker-influenced URL would leak
+ * the token to an arbitrary host (SSRF + credential leak). Meta serves
+ * media from facebook.com / fbsbx.com (lookaside) / fbcdn.net hosts.
+ * The operator-configured Graph base host is also allowed (tests/proxy).
+ */
+const MEDIA_DOWNLOAD_HOST_SUFFIXES = ['.facebook.com', '.fbsbx.com', '.fbcdn.net'];
+const MEDIA_DOWNLOAD_HOSTS = new Set(['facebook.com', 'fbsbx.com', 'fbcdn.net']);
+
+export function isAllowedMediaDownloadUrl(rawUrl: string, configuredBaseUrl?: string): boolean {
+  let url: URL;
+  try { url = new URL(rawUrl); } catch { return false; }
+  if (url.username || url.password) return false; // embedded credentials: never
+  const host = url.hostname.toLowerCase();
+  if (url.protocol === 'https:'
+    && (MEDIA_DOWNLOAD_HOSTS.has(host)
+      || MEDIA_DOWNLOAD_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)))) {
+    return true;
+  }
+  // Operator-configured base (e.g. a test double or egress proxy): exact
+  // origin match only, so configuration — not the response — decides trust.
+  if (configuredBaseUrl) {
+    try {
+      const base = new URL(configuredBaseUrl);
+      return url.protocol === base.protocol && url.host === base.host;
+    } catch { return false; }
+  }
+  return false;
+}
+
 export class MetaClient {
   private opts: Required<Omit<MetaClientOptions, 'wabaId' | 'fetchFn'>> & { wabaId: string | null };
   private fetchFn: FetchLike;
@@ -238,7 +270,7 @@ export class MetaClient {
   }
 
   async sendText(to: string, body: string): Promise<MetaSendResult> {
-    const json = await this.request(`/${this.opts.phoneNumberId}/messages`, 'POST', buildTextPayload(to, body)) as
+    const json = await this.request(`/${encodeURIComponent(this.opts.phoneNumberId)}/messages`, 'POST', buildTextPayload(to, body)) as
       { messages?: Array<{ id: string }> };
     const id = json?.messages?.[0]?.id;
     if (!id) throw new MetaApiError('Meta response missing message id', { httpStatus: 200, kind: 'unknown', retryable: true });
@@ -247,7 +279,7 @@ export class MetaClient {
 
   async sendTemplate(to: string, templateName: string, language: string, params: string[] = []): Promise<MetaSendResult> {
     const json = await this.request(
-      `/${this.opts.phoneNumberId}/messages`, 'POST',
+      `/${encodeURIComponent(this.opts.phoneNumberId)}/messages`, 'POST',
       buildTemplatePayload(to, templateName, language, params),
     ) as { messages?: Array<{ id: string }> };
     const id = json?.messages?.[0]?.id;
@@ -257,7 +289,7 @@ export class MetaClient {
 
 
   private async sendPayload(payload: Record<string, unknown>): Promise<MetaSendResult> {
-    const json = await this.request(`/${this.opts.phoneNumberId}/messages`, 'POST', payload) as
+    const json = await this.request(`/${encodeURIComponent(this.opts.phoneNumberId)}/messages`, 'POST', payload) as
       { messages?: Array<{ id: string }> };
     const id = json?.messages?.[0]?.id;
     if (!id) throw new MetaApiError('Meta response missing message id', { httpStatus: 200, kind: 'unknown', retryable: true });
@@ -282,14 +314,26 @@ export class MetaClient {
 
   /** Resolve an inbound media id to a short-lived download URL + mime/size. */
   async getMediaInfo(mediaId: string): Promise<{ url: string; mimeType: string; fileSize: number | null; sha256: string | null }> {
-    const json = await this.request(`/${mediaId}`, 'GET') as
+    const json = await this.request(`/${encodeURIComponent(mediaId)}`, 'GET') as
       { url?: string; mime_type?: string; file_size?: number; sha256?: string };
     if (!json?.url) throw new MetaApiError('Meta media response missing url', { httpStatus: 200, kind: 'unknown', retryable: true });
     return { url: json.url, mimeType: json.mime_type || 'application/octet-stream', fileSize: json.file_size ?? null, sha256: json.sha256 ?? null };
   }
 
-  /** Download inbound media bytes (URL from getMediaInfo, Bearer required by Meta). */
-  async downloadMedia(url: string): Promise<{ bytes: Uint8Array; contentType: string | null }> {
+  /**
+   * Download inbound media bytes (URL from getMediaInfo, Bearer required
+   * by Meta). Host-allowlisted before the token is attached, and the
+   * body is size-capped (content-length pre-check + post-read check;
+   * FetchLike has no streaming body, so the cap is enforced on the
+   * buffered bytes as a hard reject, never stored).
+   */
+  async downloadMedia(url: string, opts: { maxBytes?: number } = {}): Promise<{ bytes: Uint8Array; contentType: string | null }> {
+    if (!isAllowedMediaDownloadUrl(url, this.opts.baseUrl)) {
+      throw new MetaApiError('Refusing to download media from a non-Meta host', {
+        httpStatus: 0, kind: 'bad_request', retryable: false,
+      });
+    }
+    const maxBytes = opts.maxBytes ?? 32 * 1024 * 1024;
     let res: { status: number; json: () => Promise<unknown>; arrayBuffer?: () => Promise<ArrayBuffer>; headers?: { get?: (n: string) => string | null } };
     try {
       res = await this.fetchFn(url, { method: 'GET', headers: { authorization: `Bearer ${this.opts.accessToken}` } }) as typeof res;
@@ -299,15 +343,27 @@ export class MetaClient {
       });
     }
     if (res.status < 200 || res.status >= 300) throw classifyMetaError(res.status, await res.json().catch(() => null));
+    const declaredLength = Number(res.headers?.get?.('content-length'));
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      throw new MetaApiError(`Media download is ${declaredLength} bytes; limit is ${maxBytes} bytes`, {
+        httpStatus: 200, kind: 'bad_request', retryable: false,
+      });
+    }
     if (!res.arrayBuffer) throw new MetaApiError('Fetch implementation cannot read binary body', { httpStatus: 200, kind: 'unknown', retryable: false });
-    return { bytes: new Uint8Array(await res.arrayBuffer()), contentType: res.headers?.get?.('content-type') ?? null };
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length > maxBytes) {
+      throw new MetaApiError(`Media download is ${bytes.length} bytes; limit is ${maxBytes} bytes`, {
+        httpStatus: 200, kind: 'bad_request', retryable: false,
+      });
+    }
+    return { bytes, contentType: res.headers?.get?.('content-type') ?? null };
   }
 
 
   // ---- Stage 4: Meta Catalog API (batch items) ----
   /** POST /{catalog-id}/batch with item requests. Returns batch handles. */
   async pushCatalogItems(catalogId: string, requests: CatalogItemRequest[]): Promise<{ handles: string[]; raw: unknown }> {
-    const json = await this.request(`/${catalogId}/batch`, 'POST', {
+    const json = await this.request(`/${encodeURIComponent(catalogId)}/batch`, 'POST', {
       requests: requests.map((r) => ({
         method: r.method, retailer_id: r.retailerId, data: r.data,
       })),
@@ -318,7 +374,7 @@ export class MetaClient {
   /** GET /{catalog-id}/products — items currently on Meta (for pull/sync status). */
   async listCatalogItems(catalogId: string, limit = 200): Promise<Array<{ retailerId: string; name: string | null; availability: string | null; price: string | null }>> {
     const json = await this.request(
-      `/${catalogId}/products?fields=retailer_id,name,availability,price&limit=${limit}`, 'GET',
+      `/${encodeURIComponent(catalogId)}/products?fields=retailer_id,name,availability,price&limit=${limit}`, 'GET',
     ) as { data?: Array<Record<string, unknown>> };
     return (json?.data || []).map((d) => ({
       retailerId: String(d.retailer_id || ''),
@@ -331,7 +387,7 @@ export class MetaClient {
   /** GET /{catalog-id}/check_batch_request_status?handle=... */
   async catalogBatchStatus(catalogId: string, handle: string): Promise<{ status: string; errors: string[]; raw: unknown }> {
     const json = await this.request(
-      `/${catalogId}/check_batch_request_status?handle=${encodeURIComponent(handle)}`, 'GET',
+      `/${encodeURIComponent(catalogId)}/check_batch_request_status?handle=${encodeURIComponent(handle)}`, 'GET',
     ) as { data?: Array<Record<string, unknown>> };
     const first = json?.data?.[0] || {};
     const errors = ((first.errors as Array<Record<string, unknown>> | undefined) || [])
@@ -345,7 +401,7 @@ export class MetaClient {
     const q = new URLSearchParams({
       file_length: String(input.fileLength), file_type: input.fileType, file_name: input.fileName,
     });
-    const json = await this.request(`/${appId}/uploads?${q.toString()}`, 'POST', {}) as { id?: string };
+    const json = await this.request(`/${encodeURIComponent(appId)}/uploads?${q.toString()}`, 'POST', {}) as { id?: string };
     if (!json?.id) throw new MetaApiError('Upload session response missing id', { httpStatus: 200, kind: 'unknown', retryable: true });
     return json.id;
   }
@@ -426,7 +482,7 @@ Content-Disposition: form-data; name="file"; filename="${fileName.replace(/"/g, 
     body.set(head, 0); body.set(bytes, head.length); body.set(tail, head.length + bytes.length);
     let res: { status: number; json: () => Promise<unknown> };
     try {
-      res = await this.fetchFn(`${this.opts.baseUrl}/${this.opts.graphVersion}/${this.opts.phoneNumberId}/media`, {
+      res = await this.fetchFn(`${this.opts.baseUrl}/${this.opts.graphVersion}/${encodeURIComponent(this.opts.phoneNumberId)}/media`, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${this.opts.accessToken}`,
@@ -452,14 +508,14 @@ Content-Disposition: form-data; name="file"; filename="${fileName.replace(/"/g, 
 
   async listTemplates(limit = 100): Promise<MetaTemplate[]> {
     const wabaId = this.requireWaba();
-    const json = await this.request(`/${wabaId}/message_templates?limit=${limit}`, 'GET') as
+    const json = await this.request(`/${encodeURIComponent(wabaId)}/message_templates?limit=${limit}`, 'GET') as
       { data?: Array<Record<string, unknown>> };
     return (json?.data || []).map((t) => mapMetaTemplate(t));
   }
 
   async createTemplate(input: { name: string; category: string; language: string; body: string }): Promise<{ id: string | null; status: string }> {
     const wabaId = this.requireWaba();
-    const json = await this.request(`/${wabaId}/message_templates`, 'POST', {
+    const json = await this.request(`/${encodeURIComponent(wabaId)}/message_templates`, 'POST', {
       name: input.name,
       category: input.category.toUpperCase(), // UTILITY | MARKETING | AUTHENTICATION
       language: input.language,

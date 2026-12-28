@@ -1,0 +1,51 @@
+# Cloudflare Pages response headers (Wave4). Vite copies web/public/* to
+# dist root, so this file deploys as /_headers. Verify after deploy:
+#   curl -sI https://akspira-whatsapp.pages.dev/ | grep -iE 'content-security|x-frame|strict-transport|referrer|permissions'
+#   curl -sI https://akspira-whatsapp.pages.dev/apple-touch-icon.png  # must be image/png, not text/html
+#
+# CSP notes — must not break Meta Embedded Signup (web/src/embedded-signup.ts
+# loads https://connect.facebook.net/en_US/sdk.js, FB.init + FB.login popup,
+# WA_EMBEDDED_SIGNUP postMessage):
+# - script-src: connect.facebook.net (SDK) + staticxx.facebook.com (SDK
+#   helper/xd-arbiter scripts). No 'unsafe-inline'/'unsafe-eval': the app
+#   bundle and legal pages use no inline scripts.
+# - frame-src: www/web/staticxx.facebook.com (SDK hidden iframes + login
+#   dialog frames). frame-ancestors 'none' still stops others framing us.
+# - connect-src: our API origins (staging Render + future api.akspira.in —
+#   UPDATE THIS LIST if VITE_API_BASE moves, or the UI cannot call the API)
+#   + graph/www/connect.facebook.com (SDK calls).
+# - img-src: facebook/fbcdn for SDK assets; data:/blob: for local previews.
+# - style-src 'unsafe-inline': legal pages carry an inline <style> block and
+#   the FB SDK injects styles; removing it unstyles /privacy /terms.
+# - Cross-Origin-Opener-Policy same-origin-allow-popups (NOT same-origin):
+#   FB.login opens a popup that must keep window.opener/postMessage access.
+#   No COEP header: require-corp would block the Facebook iframes.
+# - Referrer-Policy strict-origin-when-cross-origin (not no-referrer):
+#   Facebook login checks the referring origin; full URL never leaks.
+# - HSTS without preload: pages.dev is a shared domain we do not control;
+#   add preload only on an owned domain after HTTPS is proven everywhere.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://connect.facebook.net https://staticxx.facebook.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://www.facebook.com https://*.fbcdn.net; font-src 'self' data:; connect-src 'self' https://akspira-whatsapp-api.onrender.com https://api.akspira.in https://graph.facebook.com https://www.facebook.com https://connect.facebook.net; frame-src https://www.facebook.com https://web.facebook.com https://staticxx.facebook.com; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self' https://www.facebook.com; frame-ancestors 'none'; upgrade-insecure-requests
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), serial=(), hid=(), midi=(), display-capture=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
+  X-Permitted-Cross-Domain-Policies: none
+
+# Vite hashed bundles: cache forever (filename changes every build).
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Icons/manifest: short cache so a rebrand propagates within a day.
+/apple-touch-icon.png
+  Cache-Control: public, max-age=86400
+/icon-512.png
+  Cache-Control: public, max-age=86400
+/favicon.svg
+  Cache-Control: public, max-age=86400
+/manifest.webmanifest
+  Cache-Control: public, max-age=86400
+  Content-Type: application/manifest+json

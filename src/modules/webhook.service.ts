@@ -63,7 +63,12 @@ export class WebhookService {
   }
 
   handleVerify(params: URLSearchParams): string {
-    if (params.get('hub.mode') === 'subscribe' && params.get('hub.verify_token') === this.verifyToken) {
+    // Timing-safe verify-token compare (hash both sides so length leaks
+    // nothing and timingSafeEqual always sees equal-length buffers).
+    const supplied = params.get('hub.verify_token') || '';
+    const a = createHash('sha256').update(supplied).digest();
+    const b = createHash('sha256').update(this.verifyToken).digest();
+    if (params.get('hub.mode') === 'subscribe' && timingSafeEqual(a, b)) {
       return params.get('hub.challenge') || 'ok';
     }
     throw forbidden('Webhook verification failed');

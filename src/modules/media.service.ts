@@ -20,15 +20,34 @@ export interface MediaStorage {
   get(key: string): Promise<Uint8Array | null>;
 }
 
+/** Default in-memory media ceiling; oldest blobs evict first (Wave3 BUG-7c). */
+export const MEMORY_STORAGE_MAX_BYTES = 64 * 1024 * 1024;
+
 export class MemoryMediaStorage implements MediaStorage {
   private blobs = new Map<string, { bytes: Uint8Array; mimeType: string }>();
+  private totalBytes = 0;
+  private maxBytes: number;
+  constructor(maxBytes: number = MEMORY_STORAGE_MAX_BYTES) { this.maxBytes = maxBytes; }
   async put(key: string, bytes: Uint8Array, mimeType: string): Promise<void> {
+    const prev = this.blobs.get(key);
+    if (prev) this.totalBytes -= prev.bytes.length;
+    this.blobs.delete(key); // re-insert at the end (newest)
     this.blobs.set(key, { bytes, mimeType });
+    this.totalBytes += bytes.length;
+    // Bounded memory: evict oldest first. The just-written blob is newest,
+    // so it survives unless it alone exceeds the ceiling.
+    while (this.totalBytes > this.maxBytes && this.blobs.size > 1) {
+      const oldestKey = this.blobs.keys().next().value as string;
+      const oldest = this.blobs.get(oldestKey)!;
+      this.blobs.delete(oldestKey);
+      this.totalBytes -= oldest.bytes.length;
+    }
   }
   async get(key: string): Promise<Uint8Array | null> {
     return this.blobs.get(key)?.bytes ?? null;
   }
   get size(): number { return this.blobs.size; }
+  get bytesStored(): number { return this.totalBytes; }
 }
 
 /** WhatsApp media limits (bytes) by kind. */
@@ -75,6 +94,97 @@ export function assertMediaAllowed(mimeType: string, sizeBytes: number): string 
   return kind;
 }
 
+/**
+ * Magic-byte sniffing (Wave3 BUG-7a): the declared mime type is
+ * client-supplied, so verify the actual bytes match before anything is
+ * stored or forwarded to Meta. Returns a canonical sniffed type or null.
+ */
+export function sniffMediaMime(bytes: Uint8Array): string | null {
+  const starts = (...sig: number[]) => sig.every((b, i) => bytes[i] === b);
+  const ascii = (from: number, text: string) =>
+    [...text].every((c, i) => bytes[from + i] === c.charCodeAt(0));
+  if (starts(0xff, 0xd8, 0xff)) return 'image/jpeg';
+  if (starts(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return 'image/png';
+  if (bytes.length >= 12 && ascii(0, 'RIFF') && ascii(8, 'WEBP')) return 'image/webp';
+  if (ascii(0, '%PDF-')) return 'application/pdf';
+  if (ascii(0, 'OggS')) return 'audio/ogg';
+  if (ascii(0, '#!AMR')) return 'audio/amr';
+  if (ascii(0, 'ID3') || starts(0xff, 0xfb) || starts(0xff, 0xf3) || starts(0xff, 0xf2)) return 'audio/mpeg';
+  // ADTS AAC sync (0xFFF, layer bits 00) — after MP3 frame sync checks above.
+  if (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) return 'audio/aac';
+  if (bytes.length >= 12 && ascii(4, 'ftyp')) {
+    const brand = String.fromCharCode(...bytes.subarray(8, 12));
+    if (brand.startsWith('3gp')) return 'video/3gpp';
+    if (brand.startsWith('M4A') || brand.startsWith('M4B')) return 'audio/mp4';
+    return 'video/mp4'; // isom/iso2/mp41/mp42/avc1/... family
+  }
+  if (starts(0x50, 0x4b, 0x03, 0x04)) return 'application/zip'; // docx/xlsx containers
+  if (starts(0xd0, 0xcf, 0x11, 0xe0)) return 'application/x-ole-storage'; // legacy doc/xls
+  // Plain text: no NUL/control bytes (tab/newline/CR allowed), valid UTF-8.
+  const sample = bytes.subarray(0, Math.min(bytes.length, 4096));
+  if (sample.length && sample.every((b) => b === 0x09 || b === 0x0a || b === 0x0d || b >= 0x20)) {
+    try { new TextDecoder('utf-8', { fatal: true }).decode(sample); return 'text/plain'; }
+    catch { return null; }
+  }
+  return null;
+}
+
+/** Declared mime -> sniffed types that legitimately match it. */
+const SNIFF_COMPATIBLE: Record<string, string[]> = {
+  'image/jpeg': ['image/jpeg'],
+  'image/png': ['image/png'],
+  'image/webp': ['image/webp'],
+  'audio/aac': ['audio/aac'],
+  'audio/mp4': ['audio/mp4', 'video/mp4'],
+  'audio/mpeg': ['audio/mpeg'],
+  'audio/amr': ['audio/amr'],
+  'audio/ogg': ['audio/ogg'],
+  'video/mp4': ['video/mp4', 'audio/mp4'],
+  'video/3gpp': ['video/3gpp', 'video/mp4'],
+  'application/pdf': ['application/pdf'],
+  'text/plain': ['text/plain'],
+  'application/msword': ['application/x-ole-storage'],
+  'application/vnd.ms-excel': ['application/x-ole-storage'],
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['application/zip'],
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['application/zip'],
+};
+
+/** Reject bytes whose magic signature does not match the declared type. */
+export function assertMediaBytesMatchMime(mimeType: string, bytes: Uint8Array): void {
+  const declared = (mimeType || '').toLowerCase().split(';')[0].trim();
+  const sniffed = sniffMediaMime(bytes);
+  const allowed = SNIFF_COMPATIBLE[declared];
+  if (!allowed) return; // unsupported declared type is assertMediaAllowed's job
+  if (!sniffed || !allowed.includes(sniffed)) {
+    throw badRequest(
+      `File content does not match declared type ${declared}`
+      + (sniffed ? ` (looks like ${sniffed})` : ' (unrecognised file signature)')
+      + '. Upload the original file without renaming its extension.');
+  }
+}
+
+/**
+ * Decode base64 media with pre-decode size guard: reject oversized or
+ * malformed payloads before allocating the decoded buffer.
+ */
+export function decodeMediaBase64(base64: string, mimeType: string): Uint8Array {
+  const kind = mediaKindForMime(mimeType);
+  if (!kind) throw badRequest(`Unsupported media type: ${mimeType || '(none)'}`);
+  const cleaned = base64.replace(/\s/g, '');
+  const maxBase64Chars = Math.ceil(MEDIA_LIMITS[kind] / 3) * 4 + 4;
+  if (cleaned.length > maxBase64Chars) {
+    throw new AppError(413, 'media_too_large',
+      `${kind} media exceeds the WhatsApp limit of ${MEDIA_LIMITS[kind]} bytes`);
+  }
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned) || cleaned.length % 4 === 1) {
+    throw badRequest('base64 file content is malformed');
+  }
+  return new Uint8Array(Buffer.from(cleaned, 'base64'));
+}
+
+/** Absolute inbound-download ceiling (documents above this stay on Meta). */
+export const MEDIA_DOWNLOAD_MAX_BYTES = 32 * 1024 * 1024;
+
 export class MediaService {
   store: Store;
   contacts: ContactsService;
@@ -110,8 +220,9 @@ export class MediaService {
     if (typeof input.filename !== 'string' || !input.filename.trim()) throw badRequest('filename is required');
     if (typeof input.base64 !== 'string' || !input.base64) throw badRequest('base64 file content is required');
     const filename = sanitizeFilename(input.filename);
-    const bytes = new Uint8Array(Buffer.from(input.base64, 'base64'));
+    const bytes = decodeMediaBase64(input.base64, input.mimeType);
     const kind = assertMediaAllowed(input.mimeType, bytes.length);
+    assertMediaBytesMatchMime(input.mimeType, bytes);
     const client = this.sender.clientFor(project);
     let mediaId: string; let mock = false;
     if (client) {
@@ -133,8 +244,10 @@ export class MediaService {
     input: { filename: string; mimeType: string; base64: string }, actor: string) {
     const project = this.contacts.getProject(tenantId, projectId);
     if (!this.appId) throw new AppError(503, 'not_configured', 'META_APP_ID env is required for resumable upload');
-    const bytes = new Uint8Array(Buffer.from(input.base64 || '', 'base64'));
+    if (typeof input.base64 !== 'string' || !input.base64) throw badRequest('base64 file content is required');
+    const bytes = decodeMediaBase64(input.base64, input.mimeType);
     assertMediaAllowed(input.mimeType, bytes.length);
+    assertMediaBytesMatchMime(input.mimeType, bytes);
     const client = this.sender.clientFor(project);
     if (!client) throw new AppError(422, 'meta_not_connected', 'Meta is not connected for this project (mock mode)');
     const filename = sanitizeFilename(input.filename);
@@ -158,9 +271,12 @@ export class MediaService {
     if (!client) throw new AppError(422, 'meta_not_connected', 'Meta is not connected for this project (mock mode)');
     const info = await client.getMediaInfo(metaMediaId);
     if (info.fileSize !== null) assertMediaAllowed(info.mimeType, info.fileSize);
-    const { bytes, contentType } = await client.downloadMedia(info.url);
+    const kindLimit = MEDIA_LIMITS[mediaKindForMime(info.mimeType) || 'document'];
+    const { bytes, contentType } = await client.downloadMedia(info.url,
+      { maxBytes: Math.min(kindLimit, MEDIA_DOWNLOAD_MAX_BYTES) });
     const mimeType = info.mimeType || contentType || 'application/octet-stream';
     assertMediaAllowed(mimeType, bytes.length);
+    assertMediaBytesMatchMime(mimeType, bytes);
     const asset = await this.recordAsset({
       tenantId, projectId, metaMediaId, direction: 'in',
       mimeType, filename: null, sizeBytes: bytes.length,

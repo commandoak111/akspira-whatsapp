@@ -131,11 +131,12 @@ test('slice3: suspended/unpaid cannot send or campaign; reactivate restores', as
     const blocked = await app.call('POST', '/messages/template', { contactId, templateId }, token);
     assert.equal(blocked.status, 402);
     assert.equal(blocked.json.error, 'subscription_suspended');
+    // Wave2: suspension blocks mutations immediately (reads + billing stay open).
     const campaign = await app.call('POST', '/campaigns',
       { projectId, templateId: app.seeded.templates.offer.id, name: 'Offer' }, token);
-    const send = await app.call('POST', `/campaigns/${campaign.json.id}/send`, {}, token);
-    assert.equal(send.status, 402);
-    assert.equal(send.json.error, 'subscription_suspended');
+    assert.equal(campaign.status, 402);
+    assert.equal(campaign.json.error, 'subscription_suspended');
+    assert.equal((await app.call('GET', '/campaigns', undefined, token)).status, 200);
     const alerts = await app.call('GET', '/billing/alerts', undefined, token);
     assert.ok(alerts.json.some((a: any) => a.type === 'subscription_suspended' && a.severity === 'critical'));
     app.ctx.billing.reactivate(app.seeded.tenant.id, 'demo@akspira.local');
@@ -213,7 +214,7 @@ test('slice3: concurrent debits never overdraw', async () => {
   try {
     const projectId = app.seeded.project.id;
     const tenantId = app.seeded.tenant.id;
-    app.ctx.store.walletBalances.set(projectId, 150); // utility = 15p -> exactly 10 sends
+    app.ctx.store.walletBalances.set(projectId, 120); // utility = 12p -> exactly 10 sends
     const attempts = await Promise.allSettled(Array.from({ length: 40 }, () =>
       app.ctx.sender.sendTemplate(app.seeded.contact, app.seeded.templates.reminder)));
     const ok = attempts.filter((a) => a.status === 'fulfilled').length;

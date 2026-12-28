@@ -84,12 +84,29 @@ export class ContactsService {
     return [...this.store.contacts.values()].find((c) => c.projectId === projectId && c.waId === waId);
   }
 
-  listContacts(tenantId: string, opts: { projectId?: string; tag?: string; search?: string } = {}): Contact[] {
-    return [...this.store.contacts.values()].filter((c) =>
+  listContacts(tenantId: string, opts: {
+    projectId?: string; tag?: string; search?: string; limit?: number; offset?: number;
+  } = {}): Contact[] {
+    const all = [...this.store.contacts.values()].filter((c) =>
       c.tenantId === tenantId &&
       (!opts.projectId || c.projectId === opts.projectId) &&
       (!opts.tag || c.tags.includes(opts.tag)) &&
       (!opts.search || (c.name || '').toLowerCase().includes(opts.search.toLowerCase()) || c.waId.includes(opts.search)));
+    if (opts.limit === undefined && opts.offset === undefined) return all;
+    const offset = Math.max(0, Math.floor(opts.offset || 0));
+    const limit = Math.min(500, Math.max(1, Math.floor(opts.limit ?? 100)));
+    return all.slice(offset, offset + limit);
+  }
+
+  /** Tag chips with counts for campaign audience picking (tenant-scoped). */
+  tagCounts(tenantId: string, projectId?: string): Array<{ tag: string; count: number }> {
+    const counts = new Map<string, number>();
+    for (const c of this.store.contacts.values()) {
+      if (c.tenantId !== tenantId || (projectId && c.projectId !== projectId)) continue;
+      for (const t of c.tags) counts.set(t, (counts.get(t) || 0) + 1);
+    }
+    return [...counts.entries()].map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
   }
 
   updateContact(tenantId: string, contactId: string, patch: { name?: string; tags?: string[] }): Contact {
@@ -207,13 +224,45 @@ export class ContactsService {
     return msg;
   }
 
-  listConversations(tenantId: string, opts: { projectId?: string; status?: string } = {}) {
-    return [...this.store.conversations.values()]
+  /**
+   * Inbox list with server-side search/filter (Wave2). Search matches
+   * contact name, waId, or ANY message body in the thread (not just the
+   * last preview). All filters tenant-scoped; response stays a plain
+   * array for compatibility, limit/offset optional.
+   */
+  listConversations(tenantId: string, opts: {
+    projectId?: string; status?: string; search?: string;
+    assignedTo?: string; botPaused?: boolean; unreadOnly?: boolean;
+    windowOpen?: boolean; optedOut?: boolean; limit?: number; offset?: number;
+  } = {}) {
+    const needle = opts.search?.trim().toLowerCase();
+    let rows = [...this.store.conversations.values()]
       .filter((v) => v.tenantId === tenantId
         && (!opts.projectId || v.projectId === opts.projectId)
-        && (!opts.status || v.status === opts.status))
+        && (!opts.status || v.status === opts.status)
+        && (opts.assignedTo === undefined
+          || (opts.assignedTo === 'unassigned' ? !v.assignedTo : v.assignedTo === opts.assignedTo))
+        && (opts.botPaused === undefined || Boolean(v.botPaused) === opts.botPaused)
+        && (!opts.unreadOnly || (v.unreadCount ?? 0) > 0))
       .sort((a, b) => (b.lastMessageAt || '').localeCompare(a.lastMessageAt || ''))
       .map((v) => this.enrichConversation(v));
+    if (opts.windowOpen !== undefined) rows = rows.filter((r) => r.windowOpen === opts.windowOpen);
+    if (opts.optedOut !== undefined) rows = rows.filter((r) => !r.contactOptedIn === opts.optedOut);
+    if (needle) {
+      const matchConvIds = new Set<string>();
+      for (const m of this.store.messages.values()) {
+        if (m.tenantId === tenantId && m.body.toLowerCase().includes(needle)) {
+          matchConvIds.add(m.conversationId);
+        }
+      }
+      rows = rows.filter((r) => matchConvIds.has(r.id)
+        || (r.contactName || '').toLowerCase().includes(needle)
+        || (r.contactWaId || '').includes(needle));
+    }
+    if (opts.limit === undefined && opts.offset === undefined) return rows;
+    const offset = Math.max(0, Math.floor(opts.offset || 0));
+    const limit = Math.min(200, Math.max(1, Math.floor(opts.limit ?? 50)));
+    return rows.slice(offset, offset + limit);
   }
 
   listMessages(tenantId: string, conversationId: string): Message[] {

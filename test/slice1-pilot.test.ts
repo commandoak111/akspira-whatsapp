@@ -9,8 +9,9 @@ const sign = (raw: string, secret = 'test-app-secret') =>
   'sha256=' + createHmac('sha256', secret).update(raw).digest('hex');
 
 async function makeAgent(app: Awaited<ReturnType<typeof startTestApp>>, tenantId: string) {
-  app.ctx.store.users.set(app.ctx.store.id(), {
-    id: app.ctx.store.id(), tenantId, email: 'agent@akspira.local',
+  const agentId = app.ctx.store.id();
+  app.ctx.store.users.set(agentId, {
+    id: agentId, tenantId, email: 'agent@akspira.local',
     passwordHash: hashPassword('agent-password'), role: 'agent', createdAt: app.ctx.store.now(),
   });
   const r = await app.call('POST', '/auth/login', { email: 'agent@akspira.local', password: 'agent-password' });
@@ -92,7 +93,7 @@ test('slice1: /jobs and inbox are tenant-scoped (cross-tenant = empty/404)', asy
     // Tenant A activity: inbound + booking creates reminder/review jobs.
     await app.call('POST', '/flows/simulate', { contactId: app.seeded.contact.id, text: 'hi' }, tokenA);
     const convsA = (await app.call('GET', '/conversations', undefined, tokenA)).json;
-    assert.equal(convsA.length, 1);
+    assert.equal(convsA.length, 5); // Wave3 seed: 4 demo threads + this simulate
     const jobsA = (await app.call('GET', '/jobs', undefined, tokenA)).json;
     assert.ok(Array.isArray(jobsA));
 
@@ -100,7 +101,7 @@ test('slice1: /jobs and inbox are tenant-scoped (cross-tenant = empty/404)', asy
     const jobsB = (await app.call('GET', '/jobs', undefined, b.token)).json;
     assert.equal(jobsB.length, 0);
     assert.equal((await app.call('GET', '/conversations', undefined, b.token)).json.length, 0);
-    const convId = convsA[0].id;
+    const convId = convsA.find((c: any) => c.contactName === 'Demo Customer').id;
     assert.equal((await app.call('GET', `/conversations/${convId}`, undefined, b.token)).status, 404);
     assert.equal((await app.call('GET', `/conversations/${convId}/messages`, undefined, b.token)).status, 404);
     assert.equal((await app.call('PATCH', `/conversations/${convId}`, { status: 'closed' }, b.token)).status, 404);
@@ -159,8 +160,8 @@ test('slice1: inbox unread, assign, human reply pauses bot, resume, close/reopen
     await app.call('PATCH', `/conversations/${conv.id}`, { status: 'closed' }, token);
     await app.call('POST', '/flows/simulate', { contactId, text: 'hi' }, token);
     const after = (await app.call('GET', '/conversations', undefined, token)).json;
-    assert.equal(after.length, 1);
-    assert.equal(after[0].status, 'open');
+    assert.equal(after.length, 5); // 4 seeded demo threads + this one, reopened in place
+    assert.equal(after.find((c: any) => c.id === conv.id).status, 'open');
   } finally { app.close(); }
 });
 

@@ -21,6 +21,10 @@ export interface CampaignsOptions {
     assertCampaignQuota(tenantId: string): void;
     assertMessageQuota(tenantId: string, count?: number): void;
   } | null;
+  /** Wave2 rate truth for preview: milli-paise + GST + verification flag. */
+  ratesMilliPaise?: Record<string, number>;
+  gstRatePercent?: number;
+  metaRatesVerified?: boolean;
 }
 
 /**
@@ -43,6 +47,9 @@ export class CampaignsService {
   nowFn: () => number;
   settings: BusinessSettingsService | null;
   billing: CampaignsOptions['billing'];
+  ratesMilliPaise: Record<string, number>;
+  gstRatePercent: number;
+  metaRatesVerified: boolean;
   constructor(
     store: Store, contacts: ContactsService, sender: MetaSendService,
     wallet: WalletService, queue: JobQueue, rates: Record<string, number>,
@@ -54,6 +61,9 @@ export class CampaignsService {
     this.settings = opts.settings || null;
     this.nowFn = opts.nowFn || (() => Date.now());
     this.billing = opts.billing || null;
+    this.ratesMilliPaise = opts.ratesMilliPaise || {};
+    this.gstRatePercent = opts.gstRatePercent ?? 18;
+    this.metaRatesVerified = Boolean(opts.metaRatesVerified);
     this.bucket = new TokenBucket({ capacity: rate, refillPerMinute: rate, nowFn: this.nowFn });
   }
 
@@ -105,12 +115,51 @@ export class CampaignsService {
       status: 'draft', recipientCount: 0, costPaise: 0, scheduledAt, createdAt: this.store.now(),
       params: Array.isArray(input.params) ? input.params.map((p) => String(p).slice(0, 500)) : [],
     };
+    // Wave2 draft truth: recipientCount/costPaise reflect the CURRENT
+    // opted-in audience from creation (was 0/0 until send, so confirm
+    // dialogs quoted "0 customers, Rs.0"). Send recomputes; list/preview
+    // expose live preview* fields if contacts change after drafting.
+    const audience = this.audience(campaign).filter((c) => c.optedIn);
+    campaign.recipientCount = audience.length;
+    campaign.costPaise = audience.length * (this.rates[template.category] ?? 0);
     this.store.campaigns.set(campaign.id, campaign);
     return campaign;
   }
 
-  listCampaigns(tenantId: string): Campaign[] {
-    return [...this.store.campaigns.values()].filter((c) => c.tenantId === tenantId);
+  /**
+   * Campaign list. With includeCost (owner/admin), draft/scheduled/paused
+   * rows carry LIVE previewRecipientCount/previewCostPaise/etc so the UI
+   * never quotes stale draft numbers. Agents get plain rows (audience
+   * size + cost are owner/admin data, same as preview/recipients).
+   */
+  listCampaigns(tenantId: string, opts: { includeCost?: boolean } = {}) {
+    const rows = [...this.store.campaigns.values()].filter((c) => c.tenantId === tenantId);
+    if (!opts.includeCost) return rows;
+    return rows.map((c) => {
+      if (!['draft', 'scheduled', 'paused'].includes(c.status)) {
+        return {
+          ...c,
+          previewRecipientCount: c.recipientCount,
+          previewCostPaise: c.costPaise,
+          previewUnitCostPaise: null as number | null,
+          previewExcludedOptedOut: 0,
+          walletBalancePaise: this.wallet.balancePaise(c.projectId),
+          walletSufficient: true,
+          metaRatesVerified: this.metaRatesVerified,
+        };
+      }
+      const preview = this.previewCampaign(tenantId, c.id, 0);
+      return {
+        ...c,
+        previewRecipientCount: preview.recipientCount,
+        previewCostPaise: preview.totalCostPaise,
+        previewUnitCostPaise: preview.unitCostPaise as number | null,
+        previewExcludedOptedOut: preview.excludedOptedOut,
+        walletBalancePaise: preview.walletBalancePaise,
+        walletSufficient: preview.walletSufficient,
+        metaRatesVerified: this.metaRatesVerified,
+      };
+    });
   }
 
   getCampaign(tenantId: string, campaignId: string): Campaign {
@@ -149,7 +198,12 @@ export class CampaignsService {
     const project = this.contacts.getProject(tenantId, campaign.projectId);
     const settings = this.settings?.forProject(project) || null;
     const all = this.audience(campaign);
-    const optedIn = all.filter((c) => c.optedIn);
+    // Paused/partially-sent campaigns: preview counts only contacts who
+    // would still receive on (re)send, matching sendCampaign's audience.
+    const alreadyQueued = new Set(this.recipients(tenantId, campaignId)
+      .filter((r) => ['queued', 'sending', 'sent', 'delivered', 'read'].includes(r.status))
+      .map((r) => r.contactId));
+    const optedIn = all.filter((c) => c.optedIn && !alreadyQueued.has(c.id));
     const unitCostPaise = this.rates[template.category] ?? 0;
     const totalCostPaise = optedIn.length * unitCostPaise;
     const walletBalancePaise = this.wallet.balancePaise(campaign.projectId);
@@ -163,9 +217,23 @@ export class CampaignsService {
       audienceTag: campaign.audienceTag,
       totalContacts: all.length,
       recipientCount: optedIn.length,
-      excludedOptedOut: all.length - optedIn.length,
+      excludedOptedOut: all.filter((c) => !c.optedIn).length,
+      alreadyQueuedCount: alreadyQueued.size,
       unitCostPaise,
       totalCostPaise,
+      // Wave2 rate truth: exact milli-paise rate, GST on top (not in the
+      // wallet debit yet), and the unverified-rates warning flag.
+      unitCostMilliPaise: this.ratesMilliPaise[template.category] ?? unitCostPaise * 1000,
+      totalCostMilliPaise: optedIn.length * (this.ratesMilliPaise[template.category] ?? unitCostPaise * 1000),
+      gstRatePercent: this.gstRatePercent,
+      ratesExcludingGst: true,
+      totalCostWithGstPaise: Math.round(
+        optedIn.length * (this.ratesMilliPaise[template.category] ?? unitCostPaise * 1000)
+        * (1 + this.gstRatePercent / 100) / 1000),
+      metaRatesVerified: this.metaRatesVerified,
+      ...(this.metaRatesVerified ? {} : {
+        metaRatesWarning: 'Rates are researched India placeholders, NOT verified by Karuna against Meta yet. Wallet debit is whole-paise rounded, ex-GST.',
+      }),
       walletBalancePaise,
       walletSufficient: walletBalancePaise >= totalCostPaise,
       shortfallPaise: Math.max(0, totalCostPaise - walletBalancePaise),

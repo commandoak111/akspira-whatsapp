@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { loadConfig, type AppConfig } from './config.ts';
+import { APP_STAGE, APP_VERSION, loadConfig, type AppConfig } from './config.ts';
+import { FixedWindowRateLimiter, resolveClientIp } from './core/rate-limit.ts';
 import { Store } from './store/store.ts';
 import { AppError, badRequest, conflict, notFound, unauthorized } from './core/errors.ts';
 import { verifyJwt, type JwtPayload } from './core/jwt.ts';
@@ -17,6 +18,7 @@ import { ReportsService } from './modules/reports.service.ts';
 import { encryptSecret } from './core/crypto-box.ts';
 import { OnboardingService } from './modules/onboarding.service.ts';
 import { CatalogueService } from './modules/catalogue.service.ts';
+import { SavedRepliesService } from './modules/saved-replies.service.ts';
 import { logger } from './core/logger.ts';
 import { createPgPool, type PgPoolLike } from './store/pg-store.ts';
 import { createPgPersister, loadStoreFromPg, type StorePersister } from './store/pg-sync.ts';
@@ -34,6 +36,7 @@ import { BusinessSettingsService } from './modules/business-settings.service.ts'
 import { BookingsService } from './modules/bookings.service.ts';
 import { TemplatePackService, bookingTemplateParams } from './modules/template-pack.service.ts';
 import type { Project } from './store/types.ts';
+import { assertMetaIdsAvailable, validateMetaId } from './modules/meta-ids.ts';
 
 /** Never expose encrypted Meta token (or any secret) via API. */
 export function publicProject(p: Project) {
@@ -57,6 +60,7 @@ export interface AppContext {
   reports: ReportsService;
   onboarding: OnboardingService;
   catalogue: CatalogueService;
+  savedReplies: SavedRepliesService;
   catalogSync: CatalogSyncService;
   media: MediaService;
   audit: AuditService;
@@ -80,7 +84,8 @@ export interface ContextOptions {
 export function createContext(config: AppConfig = loadConfig(), opts: ContextOptions = {}): AppContext {
   const store = new Store();
   const queue = opts.queue || createQueue(config.redisUrl);
-  const wallet = new WalletService(store, config.messageRatesPaise);
+  const wallet = new WalletService(store, config.messageRatesPaise,
+    { freeServicePerMonth: config.freeServiceMessagesPerMonth });
   const billing = new BillingService(store, wallet, {
     trialDays: config.trialDays,
     lowBalanceThresholdPaise: config.lowBalanceThresholdPaise,
@@ -88,6 +93,8 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
     paymentWebhookSecret: config.paymentWebhookSecret,
     metaRatesVerified: config.metaRatesVerified,
     rates: config.messageRatesPaise,
+    ratesMilliPaise: config.messageRatesMilliPaise,
+    gstRatePercent: config.metaGstRatePercent,
   });
   const auth = new AuthService(store, config.jwtSecret, {
     devMode: config.devMode,
@@ -97,6 +104,7 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
       sesSecretAccessKey: config.sesSecretAccessKey,
     }),
     publicBaseUrl: config.publicBaseUrl, trialDays: config.trialDays,
+    platformAdminEmails: config.platformAdminEmails,
     // Invite quota: current users + pending invites must fit the plan.
     assertInviteQuota: (tenantId: string) => {
       const tenant = billing.tenant(tenantId);
@@ -113,7 +121,10 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
   });
   const contacts = new ContactsService(store, billing);
   const sender = new MetaSendService(store, contacts, wallet, {
-    accessToken: config.metaAccessToken, graphVersion: config.metaGraphVersion,
+    accessToken: config.metaAccessToken,
+    platformPhoneNumberId: config.metaPlatformPhoneNumberId,
+    platformWabaId: config.metaPlatformWabaId,
+    graphVersion: config.metaGraphVersion,
     baseUrl: config.metaApiBaseUrl, tokenEncryptionKey: config.tokenEncryptionKey,
     fetchFn: opts.metaFetchFn, billing,
   });
@@ -124,10 +135,14 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
   const webhook = new WebhookService(store, contacts, flow, config.webhookVerifyToken, config.metaAppSecret,
     { maxEventAgeSeconds: config.webhookMaxEventAgeSeconds });
   const campaigns = new CampaignsService(store, contacts, sender, wallet, queue, config.messageRatesPaise,
-    { ratePerMinute: config.broadcastRatePerMinute, settings, billing });
+    { ratePerMinute: config.broadcastRatePerMinute, settings, billing,
+      ratesMilliPaise: config.messageRatesMilliPaise,
+      gstRatePercent: config.metaGstRatePercent,
+      metaRatesVerified: config.metaRatesVerified });
   const templateSync = new TemplateSyncService(store, contacts, sender);
   const contactsCsv = new ContactsCsvService(store, contacts);
-  const reports = new ReportsService(store, config.messageRatesPaise);
+  const reports = new ReportsService(store, config.messageRatesPaise,
+    { freeServicePerMonth: config.freeServiceMessagesPerMonth });
   const onboarding = new OnboardingService(store, contacts, {
     appId: config.metaAppId, appSecret: config.metaAppSecret,
     configId: config.metaEmbeddedSignupConfigId,
@@ -136,6 +151,7 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
     fetchFn: opts.metaFetchFn,
   });
   const catalogue = new CatalogueService(store, contacts);
+  const savedReplies = new SavedRepliesService(store, contacts);
   const catalogSync = new CatalogSyncService(store, contacts, sender);
   const media = new MediaService(store, contacts, sender, { appId: config.metaAppId, storage: createMediaStorage(config) });
   const audit = new AuditService(store);
@@ -174,7 +190,7 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
   queue.process('campaign.send', withSync((data) => campaigns.processRecipient(data)));
   const ctx: AppContext = {
     config, store, queue, auth, contacts, wallet, sender, flow, webhook,
-    campaigns, templateSync, contactsCsv, reports, onboarding, catalogue, catalogSync, media, audit,
+    campaigns, templateSync, contactsCsv, reports, onboarding, catalogue, savedReplies, catalogSync, media, audit,
     settings, bookings, templatePack, billing,
     persister: null,
     ready: async () => {
@@ -249,12 +265,18 @@ export async function createContextAsync(
   return ctx;
 }
 
-const SECURITY_HEADERS: Record<string, string> = {
+/** Applied to EVERY API response (JSON, CSV, legal HTML, webhook verify). */
+export const SECURITY_HEADERS: Record<string, string> = {
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',
   'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
   'cache-control': 'no-store',
+  // Browsers ignore HSTS over plain http; on the https API domain it pins
+  // TLS for a year. No preload (owner decision, hard to undo).
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  'x-permitted-cross-domain-policies': 'none',
 };
 
 /** CORS: echo origin only if allowlisted (empty allowlist = dev '*'). */
@@ -264,13 +286,15 @@ export function corsOrigin(origin: string | undefined, allowlist: string[]): str
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown,
-  cors: { origin?: string; allowlist?: string[] } = {}) {
+  cors: { origin?: string; allowlist?: string[] } = {},
+  extraHeaders: Record<string, string> = {}) {
   const allow = corsOrigin(cors.origin, cors.allowlist || []);
   res.writeHead(status, {
     'content-type': 'application/json', ...SECURITY_HEADERS,
     ...(allow ? { 'access-control-allow-origin': allow, vary: 'Origin' } : {}),
     'access-control-allow-headers': 'content-type,authorization,idempotency-key',
-    'access-control-allow-methods': 'GET,POST,PATCH,OPTIONS',
+    'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
+    ...extraHeaders,
   });
   res.end(JSON.stringify(body));
 }
@@ -287,7 +311,7 @@ async function readBody(req: IncomingMessage, maxBytes = 1_000_000): Promise<str
       // connection and the client never sees the 413. Cap the drain so
       // an endless body cannot pin the socket forever.
       tooLarge = true;
-      if (total > maxBytes + 64 * 1024 * 1024) { req.destroy(); break; }
+      if (total > maxBytes + 8 * 1024 * 1024) { req.destroy(); break; }
       continue;
     }
     chunks.push(chunk as Buffer);
@@ -301,7 +325,49 @@ const segPaymentWebhook = (path: string) => /^\/payments\/webhook\/[^/]+$/.test(
 /** Concurrent Idempotency-Key executions, keyed tenant|scope|key. */
 const idempotencyInFlight = new Map<string, Promise<unknown>>();
 
+export const IDEMPOTENCY_MAX_STORED_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Wave3 (BUG-8): bound the idempotency store. Removes records past their
+ * TTL (expiresAt, or createdAt + ttlMs for pre-009 rows), then evicts
+ * oldest-first beyond the record-count / stored-bytes budgets.
+ * Note: pg-sync does not propagate deletions, so expired rows may reload
+ * from Postgres — they are pruned again here and never replayed.
+ */
+export function pruneIdempotencyKeys(
+  store: Store,
+  opts: { now?: number; ttlMs: number; maxRecords: number; maxBytes?: number },
+): number {
+  const now = opts.now ?? Date.now();
+  const maxBytes = opts.maxBytes ?? IDEMPOTENCY_MAX_STORED_BYTES;
+  let removed = 0;
+  for (const [mapKey, rec] of store.idempotencyKeys) {
+    const expiresAt = rec.expiresAt
+      ? new Date(rec.expiresAt).getTime()
+      : new Date(rec.createdAt).getTime() + opts.ttlMs;
+    if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+      store.idempotencyKeys.delete(mapKey);
+      removed += 1;
+    }
+  }
+  const entries = [...store.idempotencyKeys.entries()]
+    .sort((a, b) => a[1].createdAt.localeCompare(b[1].createdAt));
+  let totalBytes = entries.reduce((sum, [, r]) => sum + (r.responseJson?.length || 0), 0);
+  let remaining = entries.length;
+  for (const [mapKey, rec] of entries) {
+    if (remaining <= opts.maxRecords && totalBytes <= maxBytes) break;
+    store.idempotencyKeys.delete(mapKey);
+    totalBytes -= rec.responseJson?.length || 0;
+    remaining -= 1;
+    removed += 1;
+  }
+  return removed;
+}
+
 export function createHandler(ctx: AppContext) {
+  // Per-handler (per API instance) general rate limiter. See rate-limit.ts
+  // for the multi-instance Redis caveat.
+  const rateLimiter = new FixedWindowRateLimiter();
   return async (req: IncomingMessage, res: ServerResponse) => {
     // Slice 3 write-through with failure surfacing: capture status/headers/body,
     // persist to Postgres BEFORE flushing on mutating requests. If persist
@@ -353,22 +419,59 @@ export function createHandler(ctx: AppContext) {
     const startedAt = Date.now();
     const cors = { origin: req.headers.origin, allowlist: ctx.config.corsOrigins };
     const json = (status: number, body: unknown) => sendJson(res, status, body, cors);
+    // Rate-limit identity: socket IP, or X-Forwarded-For resolved through
+    // the configured trusted-proxy hop count (see resolveClientIp).
+    const clientIp = resolveClientIp(
+      req.socket.remoteAddress, req.headers['x-forwarded-for'], ctx.config.trustProxyHops);
+    const assertRateLimit = (key: string, limitPerMinute: number) => {
+      const r = rateLimiter.hit(key, limitPerMinute);
+      if (!r.allowed) {
+        throw new AppError(429, 'rate_limited',
+          `Too many requests. Try again in ${r.retryAfterSeconds} seconds.`,
+          { 'retry-after': String(r.retryAfterSeconds) });
+      }
+    };
     try {
       if (method === 'OPTIONS') return json(204, {});
-      if (path === '/health') return json(200, { ok: true, service: 'akspira-whatsapp-ts', stage: 4 });
-      if (path === '/ready') {
-        const r = await ctx.ready();
-        return json(r.ok ? 200 : 503, { ...r, stage: 4 });
+      // Public, unauthenticated, rate-limit-exempt: health checks (Render),
+      // legal pages (Meta review), HMAC-verified webhooks (Meta bursts +
+      // retries must never be throttled by us).
+      const publicPath = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
+      if (publicPath === '/health' && (method === 'GET' || method === 'HEAD')) {
+        if (method === 'HEAD') { res.writeHead(200, { 'content-type': 'application/json', ...SECURITY_HEADERS }); return res.end(); }
+        return json(200, { ok: true, service: 'akspira-whatsapp-ts', stage: APP_STAGE, version: APP_VERSION });
       }
-      if (path === '/privacy' && method === 'GET') return sendHtml(res, PRIVACY_HTML);
-      if (path === '/terms' && method === 'GET') return sendHtml(res, TERMS_HTML);
-
+      if (publicPath === '/ready' && method === 'GET') {
+        const r = await ctx.ready();
+        return json(r.ok ? 200 : 503, { ...r, stage: APP_STAGE, version: APP_VERSION });
+      }
+      if ((method === 'GET' || method === 'HEAD')
+        && (publicPath === '/privacy' || publicPath === '/terms' || publicPath === '/data-deletion')) {
+        const html = publicPath === '/privacy' ? PRIVACY_HTML
+          : publicPath === '/terms' ? TERMS_HTML : DATA_DELETION_HTML;
+        return sendHtml(res, html, method === 'HEAD');
+      }
       if (path === '/webhook' && method === 'GET') {
         const challenge = ctx.webhook.handleVerify(url.searchParams);
-        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.writeHead(200, { 'content-type': 'text/plain', ...SECURITY_HEADERS });
         return res.end(challenge);
       }
-      const raw = method === 'GET' ? '' : await readBody(req, ctx.config.maxBodyBytes);
+      const isWebhookPost = method === 'POST' && (path === '/webhook' || segPaymentWebhook(path));
+      if (!isWebhookPost) {
+        // General per-IP ceiling before body parsing (shed load early),
+        // plus a stricter bucket for credential endpoints.
+        assertRateLimit(`ip:${clientIp}`, ctx.config.rateLimitPerMinute);
+        if (method === 'POST' && path.startsWith('/auth/')) {
+          assertRateLimit(`auth-ip:${clientIp}`, ctx.config.authRateLimitPerMinute);
+        }
+      }
+      // Media uploads are base64-in-JSON: they get a larger route-specific
+      // cap (24 MiB default ~ 18 MB decoded) instead of raising the global
+      // 1 MB JSON cap for every route. WhatsApp kind limits still apply.
+      const isMediaUpload = method === 'POST'
+        && /^\/projects\/[^/]+\/media\/(upload|resumable-upload)$/.test(path);
+      const raw = (method === 'GET' || method === 'HEAD') ? ''
+        : await readBody(req, isMediaUpload ? ctx.config.mediaMaxBodyBytes : ctx.config.maxBodyBytes);
       if (path === '/webhook' && method === 'POST') {
         const result = await ctx.webhook.handleEvent(raw, req.headers['x-hub-signature-256'] as string | undefined);
         return json(200, result);
@@ -385,25 +488,54 @@ export function createHandler(ctx: AppContext) {
       const body = parsedBody as any; // shape validated per-route by services
 
       if (path === '/auth/register' && method === 'POST') return json(201, ctx.auth.register(body));
-      if (path === '/auth/login' && method === 'POST') return json(200, ctx.auth.login(body.email, body.password));
+      if (path === '/auth/login' && method === 'POST') return json(200, ctx.auth.login(body.email, body.password, clientIp));
       if (path === '/auth/refresh' && method === 'POST') return json(200, ctx.auth.refresh(body.refreshToken));
       if (path === '/auth/logout' && method === 'POST') return json(200, ctx.auth.logout(body.refreshToken));
-      if (path === '/auth/password-reset/request' && method === 'POST') return json(200, ctx.auth.requestPasswordReset(body.email));
+      if (path === '/auth/password-reset/request' && method === 'POST') return json(200, ctx.auth.requestPasswordReset(body.email, clientIp));
       if (path === '/auth/password-reset/confirm' && method === 'POST') return json(200, ctx.auth.resetPassword(body.token, body.newPassword));
       if (path === '/auth/invites/accept' && method === 'POST') return json(201, ctx.auth.acceptInvite(body));
 
       // Everything below requires JWT. Tenant scope comes from the token, never the body.
       const authHeader = req.headers.authorization || '';
       if (!authHeader.startsWith('Bearer ')) throw unauthorized('Bearer token required');
-      const auth: JwtPayload = verifyJwt(authHeader.slice(7), ctx.config.jwtSecret);
+      const claims: JwtPayload = verifyJwt(authHeader.slice(7), ctx.config.jwtSecret);
+      // Wave2 (BUG-5): recheck the user/tenant rows on EVERY request.
+      // Role/email come from the store, not the 1h token, so demotion,
+      // deletion and tenant changes take effect immediately.
+      const currentUser = ctx.store.users.get(claims.sub);
+      if (!currentUser || currentUser.tenantId !== claims.tenantId) {
+        throw unauthorized('User no longer exists; please log in again');
+      }
+      const currentTenant = ctx.store.tenants.get(claims.tenantId);
+      if (!currentTenant) throw unauthorized('Workspace no longer exists; please log in again');
+      const auth: JwtPayload = { ...claims, role: currentUser.role, email: currentUser.email };
       const tenantId = auth.tenantId;
+      // Per-user ceiling as well as per-IP: rotating IPs does not reset it.
+      assertRateLimit(`user:${tenantId}:${auth.sub}`, ctx.config.rateLimitPerMinute);
+      // Suspension takes effect immediately for mutations, while reads +
+      // billing/payment paths stay open so the owner can see the problem
+      // and pay to reactivate (no lock-out trap).
+      if (method !== 'GET' && method !== 'OPTIONS'
+        && ctx.billing.effectiveStatus(currentTenant) === 'suspended'
+        && !path.startsWith('/billing/') && path !== '/wallet/topup') {
+        throw new AppError(402, 'subscription_suspended',
+          `Account is suspended (${currentTenant.suspendedReason || 'unpaid'}). Billing is open to renew; other changes are blocked until reactivation.`);
+      }
       const seg = path.split('/').filter(Boolean);
       // Stage 4 idempotency: Idempotency-Key header on send/campaign-create.
       // Same key + same body replays the stored response; same key + other body = 409.
       const idemKey = req.headers['idempotency-key'] as string | undefined;
-      const idempotent = async (scope: string, status: number, fn: () => Promise<unknown> | unknown) => {
+      const idempotent = async (rawScope: string, status: number, fn: () => Promise<unknown> | unknown) => {
         if (!idemKey) return json(status, await fn());
         if (idemKey.length > 200) throw badRequest('Idempotency-Key too long');
+        // Wave3 (BUG-8): keys are bound to the acting user (an agent cannot
+        // replay an owner's stored response), and the store is TTL/size
+        // bounded — prune before lookup so expired keys re-execute.
+        const scope = `${rawScope}|u:${auth.sub}`;
+        pruneIdempotencyKeys(ctx.store, {
+          ttlMs: ctx.config.idempotencyTtlMs,
+          maxRecords: ctx.config.idempotencyMaxRecords,
+        });
         const mapKey = `${tenantId}|${scope}|${idemKey}`;
         const requestHash = createHash('sha256').update(raw).digest('hex');
         const findExisting = () => ctx.store.idempotencyKeys.get(mapKey)
@@ -433,9 +565,15 @@ export function createHandler(ctx: AppContext) {
         }
         const run = (async () => {
           const result = await fn();
+          const createdAt = ctx.store.now();
           ctx.store.idempotencyKeys.set(mapKey, {
             id: ctx.store.id(), tenantId, scope, key: idemKey, requestHash,
-            status, responseJson: JSON.stringify(result), createdAt: ctx.store.now(),
+            status, responseJson: JSON.stringify(result), createdAt,
+            expiresAt: new Date(new Date(createdAt).getTime() + ctx.config.idempotencyTtlMs).toISOString(),
+          });
+          pruneIdempotencyKeys(ctx.store, {
+            ttlMs: ctx.config.idempotencyTtlMs,
+            maxRecords: ctx.config.idempotencyMaxRecords,
           });
           return result;
         })();
@@ -459,10 +597,12 @@ export function createHandler(ctx: AppContext) {
           contacts: ctx.contacts.listContacts(tenantId).length,
           conversations: ctx.contacts.listConversations(tenantId).length,
           bookings: [...ctx.store.bookings.values()].filter((b) => b.tenantId === tenantId).length,
-          walletBalancePaise: projects.reduce((sum, p) => sum + ctx.wallet.balancePaise(p.id), 0),
+          // Agents never see wallet/billing data (BUG-13): null + no alerts.
+          walletBalancePaise: auth.role === 'agent' ? null
+            : projects.reduce((sum, p) => sum + ctx.wallet.balancePaise(p.id), 0),
           queuedJobs: ctx.queue.list().filter((j) => j.status === 'scheduled' && j.data?.tenantId === tenantId).length,
           unreadConversations: ctx.contacts.listConversations(tenantId).reduce((n, c) => n + c.unreadCount, 0),
-          billingAlerts: ctx.billing.alerts(tenantId),
+          billingAlerts: auth.role === 'agent' ? [] : ctx.billing.alerts(tenantId),
           failedMessages: ctx.sender.listFailed(tenantId, { limit: 200 }).length,
         });
       }
@@ -495,22 +635,46 @@ export function createHandler(ctx: AppContext) {
       }
       if (seg[0] === 'projects' && seg[2] === 'meta' && method === 'POST') {
         // Connect Meta: store waba/phone ids + ENCRYPTED token. Token never echoed back.
+        // Wave2: validate format + cross-tenant uniqueness + token
+        // encryption ALL before mutating, so a rejected claim leaves the
+        // project untouched and can never poison Postgres persists.
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         const project = ctx.contacts.getProject(tenantId, seg[1]);
-        if (body.wabaId !== undefined) project.wabaId = body.wabaId || null;
-        if (body.phoneNumberId !== undefined) project.phoneNumberId = body.phoneNumberId || null;
-        if (body.displayPhone !== undefined) project.displayPhone = body.displayPhone || null;
+        const nextWabaId = body.wabaId !== undefined ? validateMetaId(body.wabaId, 'wabaId') : project.wabaId;
+        const nextPhoneNumberId = body.phoneNumberId !== undefined
+          ? validateMetaId(body.phoneNumberId, 'phoneNumberId') : project.phoneNumberId;
+        if (body.displayPhone !== undefined && body.displayPhone !== null
+          && typeof body.displayPhone !== 'string') throw badRequest('displayPhone must be a string');
+        if (body.accessToken !== undefined && body.accessToken !== null
+          && typeof body.accessToken !== 'string') throw badRequest('accessToken must be a string');
+        assertMetaIdsAvailable(ctx.store, project.id, {
+          wabaId: nextWabaId, phoneNumberId: nextPhoneNumberId,
+        });
+        let nextTokenEncrypted: string | null | undefined;
         if (body.accessToken) {
           if (!ctx.config.tokenEncryptionKey) throw badRequest('TOKEN_ENCRYPTION_KEY env is required to store a Meta token');
-          project.metaTokenEncrypted = encryptSecret(String(body.accessToken), ctx.config.tokenEncryptionKey);
+          nextTokenEncrypted = encryptSecret(body.accessToken, ctx.config.tokenEncryptionKey);
         }
+        project.wabaId = nextWabaId;
+        project.phoneNumberId = nextPhoneNumberId;
+        if (body.displayPhone !== undefined) {
+          project.displayPhone = body.displayPhone ? String(body.displayPhone).slice(0, 32) : null;
+        }
+        if (nextTokenEncrypted !== undefined) project.metaTokenEncrypted = nextTokenEncrypted;
         ctx.store.auditLog(tenantId, auth.email, 'project.meta_connected', project.id);
         return json(200, publicProject(project));
       }
       if (path === '/contacts/import' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         if (!body.projectId || typeof body.csv !== 'string') throw badRequest('projectId and csv (string) are required');
-        return json(200, ctx.contactsCsv.importCsv(tenantId, body.projectId, body.csv, { optInSource: body.optInSource }));
+        if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') throw badRequest('dryRun must be a boolean');
+        const dryRun = body.dryRun === true || url.searchParams.get('dryRun') === '1';
+        return json(200, ctx.contactsCsv.importCsv(tenantId, body.projectId, body.csv,
+          { optInSource: body.optInSource, dryRun }));
+      }
+      if (path === '/contacts/tags' && method === 'GET') {
+        return json(200, ctx.contacts.tagCounts(tenantId,
+          url.searchParams.get('projectId') || undefined));
       }
       if (path === '/contacts/export' && method === 'GET') {
         ctx.auth.requireRole(auth, ['owner', 'admin']); // bulk PII export: not for agents
@@ -522,10 +686,14 @@ export function createHandler(ctx: AppContext) {
         return res.end(csv);
       }
       if (path === '/contacts' && method === 'GET') {
+        const limit = url.searchParams.get('limit');
+        const offset = url.searchParams.get('offset');
         return json(200, ctx.contacts.listContacts(tenantId, {
           projectId: url.searchParams.get('projectId') || undefined,
           tag: url.searchParams.get('tag') || undefined,
           search: url.searchParams.get('search') || undefined,
+          ...(limit !== null ? { limit: Number(limit) } : {}),
+          ...(offset !== null ? { offset: Number(offset) } : {}),
         }));
       }
       if (path === '/contacts' && method === 'POST') return json(201, ctx.contacts.createContact(tenantId, body));
@@ -539,15 +707,20 @@ export function createHandler(ctx: AppContext) {
 
       if (path === '/users' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
-        const email = String(body.email || '').trim().toLowerCase();
+        if (typeof body.email !== 'string' || typeof body.password !== 'string'
+          || (body.role !== undefined && typeof body.role !== 'string')) {
+          throw badRequest('email, password and role must be strings');
+        }
+        const email = body.email.trim().toLowerCase();
         if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
-        if (!body.password || String(body.password).length < 8) throw badRequest('Password must be at least 8 characters');
+        ctx.auth.assertNotPlatformAdminEmail(email);
+        if (body.password.length < 8 || body.password.length > 256) throw badRequest('Password must be 8-256 characters');
         if (!['admin', 'agent'].includes(body.role)) throw badRequest('role must be admin or agent');
         if ([...ctx.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
         ctx.billing.assertQuota(tenantId, 'users');
         const user = {
           id: ctx.store.id(), tenantId, email,
-          passwordHash: hashPassword(String(body.password)),
+          passwordHash: hashPassword(body.password),
           role: body.role as 'admin' | 'agent', createdAt: ctx.store.now(),
         };
         ctx.store.users.set(user.id, user);
@@ -555,6 +728,7 @@ export function createHandler(ctx: AppContext) {
         return json(201, publicUser(user));
       }
       if (path === '/users' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']); // team emails/roles: not for agents
         return json(200, [...ctx.store.users.values()]
           .filter((u) => u.tenantId === tenantId).map((u) => publicUser(u)));
       }
@@ -571,9 +745,20 @@ export function createHandler(ctx: AppContext) {
         return json(200, ctx.auth.revokeInvite(tenantId, seg[2], auth.email));
       }
       if (path === '/conversations' && method === 'GET') {
+        const q = url.searchParams;
+        const boolParam = (name: string) => q.get(name) === null ? undefined : q.get(name) === 'true';
+        const assignedRaw = q.get('assignedTo') || undefined;
         return json(200, ctx.contacts.listConversations(tenantId, {
-          projectId: url.searchParams.get('projectId') || undefined,
-          status: url.searchParams.get('status') || undefined,
+          projectId: q.get('projectId') || undefined,
+          status: q.get('status') || undefined,
+          search: q.get('search') || undefined,
+          assignedTo: assignedRaw === 'me' ? auth.email : assignedRaw,
+          botPaused: boolParam('botPaused'),
+          unreadOnly: boolParam('unreadOnly'),
+          windowOpen: boolParam('windowOpen'),
+          optedOut: boolParam('optedOut'),
+          ...(q.get('limit') !== null ? { limit: Number(q.get('limit')) } : {}),
+          ...(q.get('offset') !== null ? { offset: Number(q.get('offset')) } : {}),
         }));
       }
       if (seg[0] === 'conversations' && seg[1] && !seg[2] && method === 'GET') {
@@ -687,7 +872,10 @@ export function createHandler(ctx: AppContext) {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         return json(200, await ctx.templateSync.submitToMeta(tenantId, seg[1]));
       }
-      if (path === '/campaigns' && method === 'GET') return json(200, ctx.campaigns.listCampaigns(tenantId));
+      if (path === '/campaigns' && method === 'GET') {
+        return json(200, ctx.campaigns.listCampaigns(tenantId,
+          { includeCost: auth.role !== 'agent' }));
+      }
       if (path === '/campaigns' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']); // agents: read-only campaigns
         return await idempotent('campaigns.create', 201, () => ctx.campaigns.createCampaign(tenantId, body));
@@ -746,6 +934,7 @@ export function createHandler(ctx: AppContext) {
         return res.end(csv);
       }
       if (path === '/reports/summary' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']); // includes wallet spend
         return json(200, ctx.reports.summary(tenantId, {
           from: url.searchParams.get('from') || undefined,
           to: url.searchParams.get('to') || undefined,
@@ -778,6 +967,7 @@ export function createHandler(ctx: AppContext) {
         return json(200, ctx.bookings.complete(tenantId, seg[1], auth.email));
       }
       if (path === '/wallet' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']); // balance + ledger: not for agents
         const projectId = url.searchParams.get('projectId') || ctx.contacts.listProjects(tenantId)[0]?.id;
         if (!projectId) throw notFound('No project');
         ctx.contacts.getProject(tenantId, projectId);
@@ -786,7 +976,11 @@ export function createHandler(ctx: AppContext) {
           ledger: ctx.wallet.ledger(tenantId, projectId),
           alerts: ctx.billing.alerts(tenantId).filter((a) => !a.projectId || a.projectId === projectId),
           metaRatesPaise: ctx.config.messageRatesPaise,
+          metaRatesMilliPaise: ctx.config.messageRatesMilliPaise,
+          metaGstRatePercent: ctx.config.metaGstRatePercent,
+          metaRatesExcludingGst: true,
           metaRatesVerified: ctx.config.metaRatesVerified,
+          serviceAllowance: ctx.wallet.serviceAllowance(projectId),
         });
       }
       if (path === '/wallet/topup' && method === 'POST') {
@@ -802,9 +996,18 @@ export function createHandler(ctx: AppContext) {
           note: 'Pending: pay by UPI/bank and submit the reference; wallet credits only after Akspira approves.',
         });
       }
-      if (path === '/billing' && method === 'GET') return json(200, ctx.billing.view(tenantId));
-      if (path === '/billing/alerts' && method === 'GET') return json(200, ctx.billing.alerts(tenantId));
-      if (path === '/billing/orders' && method === 'GET') return json(200, ctx.billing.listOrders(tenantId));
+      if (path === '/billing' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(200, ctx.billing.view(tenantId));
+      }
+      if (path === '/billing/alerts' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(200, ctx.billing.alerts(tenantId));
+      }
+      if (path === '/billing/orders' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(200, ctx.billing.listOrders(tenantId));
+      }
       if (path === '/billing/orders' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         return json(201, ctx.billing.createOrder(tenantId, body, auth.email));
@@ -871,9 +1074,42 @@ export function createHandler(ctx: AppContext) {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         return json(200, ctx.catalogue.updateProduct(tenantId, seg[1], body));
       }
+      if (seg[0] === 'products' && seg[1] && method === 'DELETE') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(200, ctx.catalogue.deleteProduct(tenantId, seg[1], auth.email));
+      }
+      if (seg[0] === 'projects' && seg[2] === 'catalog' && seg[3] === 'readiness' && method === 'GET') {
+        // Read-only checklist (no Meta call, no wallet data): agents may
+        // view it like the sync report; sync/pull stay owner/admin.
+        return json(200, ctx.catalogue.readiness(tenantId, seg[1]));
+      }
+      // Wave5 saved replies: team-shared canned responses, tenant+project
+      // scoped. Every role reads/inserts (agents work the inbox) and may
+      // add one; edit/delete is creator-or-owner/admin (service-enforced).
+      if (path === '/saved-replies' && method === 'GET') {
+        return json(200, ctx.savedReplies.list(tenantId,
+          url.searchParams.get('projectId') || undefined));
+      }
+      if (path === '/saved-replies' && method === 'POST') {
+        return json(201, ctx.savedReplies.create(tenantId,
+          { email: auth.email, role: auth.role }, body));
+      }
+      if (seg[0] === 'saved-replies' && seg[1] && method === 'PATCH') {
+        return json(200, ctx.savedReplies.update(tenantId,
+          { email: auth.email, role: auth.role }, seg[1], body));
+      }
+      if (seg[0] === 'saved-replies' && seg[1] && method === 'DELETE') {
+        return json(200, ctx.savedReplies.delete(tenantId,
+          { email: auth.email, role: auth.role }, seg[1]));
+      }
       if (path === '/onboarding/config' && method === 'GET') return json(200, ctx.onboarding.signupConfig());
       if (seg[0] === 'projects' && seg[2] === 'onboarding' && seg[3] === 'status' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']); // completeness includes wallet balance
         return json(200, ctx.onboarding.status(tenantId, seg[1]));
+      }
+      if (seg[0] === 'projects' && seg[2] === 'onboarding' && seg[3] === 'completeness' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(200, ctx.onboarding.completeness(tenantId, seg[1]));
       }
       if (seg[0] === 'projects' && seg[2] === 'onboarding' && seg[3] === 'complete' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
@@ -890,7 +1126,13 @@ export function createHandler(ctx: AppContext) {
       if (seg[0] === 'projects' && seg[2] === 'catalog' && seg.length === 3 && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         const project = ctx.contacts.getProject(tenantId, seg[1]);
-        project.catalogId = body.catalogId || null;
+        // Wave4 BUG-QA1: format + cross-tenant uniqueness, validate-before-
+        // mutate — a duplicate catalog claim is a 409 and leaves this
+        // project untouched (same rule as phoneNumberId/wabaId).
+        const nextCatalogId = validateMetaId(body.catalogId, 'catalogId');
+        assertMetaIdsAvailable(ctx.store, project.id, { catalogId: nextCatalogId });
+        project.catalogId = nextCatalogId;
+        ctx.store.auditLog(tenantId, auth.email, 'project.catalog_connected', project.id);
         return json(200, publicProject(project));
       }
       if (seg[0] === 'projects' && seg[2] === 'catalog' && seg[3] === 'sync' && method === 'POST') {
@@ -960,6 +1202,7 @@ export function createHandler(ctx: AppContext) {
           })));
       }
       if (path === '/jobs' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
         // Tenant-scoped + sanitized: never leak other tenants' jobs or raw payloads.
         return json(200, ctx.queue.list()
           .filter((j) => j.data?.tenantId === tenantId)
@@ -973,7 +1216,7 @@ export function createHandler(ctx: AppContext) {
       }
       throw notFound(`No route ${method} ${path}`);
     } catch (err) {
-      if (err instanceof AppError) return json(err.status, { error: err.code, message: err.message });
+      if (err instanceof AppError) return sendJson(res, err.status, { error: err.code, message: err.message }, cors, err.headers || {});
       if (err instanceof SyntaxError) return json(400, { error: 'bad_json', message: 'Request body is not valid JSON' });
       logger.error('http.internal_error', { method, path, error: err instanceof Error ? err.message : 'unknown', ms: Date.now() - startedAt });
       return json(500, { error: 'internal', message: 'Internal error' });
@@ -981,32 +1224,58 @@ export function createHandler(ctx: AppContext) {
   };
 }
 
-function sendHtml(res: ServerResponse, html: string) {
+function sendHtml(res: ServerResponse, html: string, headOnly = false) {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS, 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'" });
-  return res.end(html);
+  return res.end(headOnly ? undefined : html);
 }
 
-// Draft legal pages served for Meta app review (source: docs/privacy-policy.md, docs/terms.md).
-// Owner must review + add support email before production.
+// Public legal pages served on the API host for Meta app review. These are
+// the same final texts as the web host pages (privacy / terms /
+// data-deletion) so reviewers see identical wording on either domain.
+// No draft wording, no placeholder contact: the WhatsApp number below is
+// the published Akspira support contact.
 const legalPage = (title: string, body: string) =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title} — Akspira WhatsApp</title></head>`
+  `<!doctype html><html lang="en"><head><meta charset="utf-8">`
+  + `<meta name="viewport" content="width=device-width, initial-scale=1">`
+  + `<title>${title} — Akspira WhatsApp</title></head>`
   + `<body style="font-family:system-ui;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.6">`
-  + `<h1>${title}</h1>${body}<p>Contact: Akspira, WhatsApp +91 91235 40915.</p></body></html>`;
+  + `<h1>${title}</h1><p><em>Akspira WhatsApp — last updated 28 December 2026.</em></p>${body}`
+  + `<h2>Contact</h2><p>Akspira — WhatsApp: +91 91235 40915.</p>`
+  + `<p><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a> · `
+  + `<a href="/data-deletion">Data Deletion</a></p></body></html>`;
 
 const PRIVACY_HTML = legalPage('Privacy Policy', `
-<p><em>DRAFT FOR OWNER REVIEW — last updated 2026-12-26. Support email: [OWNER TO CONFIRM before production].</em></p>
-<p>Akspira provides WhatsApp automation software for local businesses using the official WhatsApp Business Platform (Meta Cloud API).</p>
-<h2>What we process</h2><p>Client account data; WhatsApp data the client authorises (WABA/phone IDs, templates, contacts with opt-in source, conversations/messages, bookings, campaign status); wallet ledger for Meta charges; access tokens stored encrypted (AES-256-GCM), never shown in the UI.</p>
-<h2>Why</h2><p>To deliver replies, booking/reminders/reviews and opted-in campaigns, plus support and billing reconciliation.</p>
-<h2>Opt-in / opt-out</h2><p>Clients must only message opted-in people. STOP is honoured immediately until START.</p>
-<h2>Sharing</h2><p>Shared with Meta as required to send/receive WhatsApp messages. We do not sell personal data.</p>
-<h2>Retention &amp; deletion</h2><p>Kept while the account is active. Export (contacts CSV) and project deletion available on request.</p>
-<h2>Security</h2><p>Tenant isolation, encrypted tokens, webhook signature verification, role-based access, audit logs.</p>`);
+<p>Akspira ("we") provides WhatsApp automation software for local businesses ("clients") using the official WhatsApp Business Platform (Meta Cloud API).</p>
+<h2>What we process</h2>
+<p>Client account data (business name, owner/admin email, project settings); WhatsApp data the client authorises (business phone number ID, WABA ID, message templates, contacts the client adds or imports with name, WhatsApp number, tags and opt-in source, conversations and messages sent or received through the client's number, bookings created via flows, campaign recipient status); billing data (wallet ledger entries for Meta per-message charges); and access tokens for the client's WhatsApp Business Account, stored encrypted (AES-256-GCM) and never shown in the product UI.</p>
+<h2>Why we process it</h2>
+<p>To deliver the service the client subscribed to: instant replies, appointment booking, reminders and review requests, and opted-in campaigns, plus support and billing reconciliation.</p>
+<h2>Opt-in / opt-out</h2>
+<p>Clients must only message people who opted in. STOP/unsubscribe is honoured immediately and permanently until the person replies START.</p>
+<h2>Sharing</h2>
+<p>We share data with Meta Platforms as required to send and receive WhatsApp messages. We do not sell personal data. Sub-processors (hosting and database providers) process data only to run the service.</p>
+<h2>Retention and deletion</h2>
+<p>Data is kept while the client account is active. Clients can request an export (contacts CSV) and deletion of their project data — see our <a href="/data-deletion">Data Deletion</a> page for how to request it and what is removed.</p>
+<h2>Security</h2>
+<p>Tenant isolation on every query, encrypted tokens at rest, webhook signature verification, role-based access, audit logs, and secrets held only in environment variables.</p>`);
 
 const TERMS_HTML = legalPage('Terms of Service', `
-<p><em>DRAFT FOR OWNER REVIEW — last updated 2026-12-26. Support email: [OWNER TO CONFIRM before production].</em></p>
-<p>Packages: Starter Rs.2,500/month reply only; Growth Rs.4,999/month booking/reminder/review; Premium Rs.7,999/month repeat sales. Meta per-message charges separate at actuals via wallet.</p>
-<h2>Client responsibilities</h2><p>Own the number/data (no lock-in, export available); only message opted-in contacts; honour STOP; follow WhatsApp Business Messaging Policy and Indian law including DPDP Act; keep credentials/PIN secure (PIN never stored by Akspira).</p>
-<h2>Fair use</h2><p>Spam or policy violations may lead to Meta restricting the number and/or account suspension. Quality/limits are set by Meta.</p>
-<h2>Billing</h2><p>Subscription monthly in advance; wallet consumed per message category; unused wallet refundable on closure minus incurred charges.</p>
-<h2>Availability &amp; liability</h2><p>High availability aimed for, not guaranteed; Meta outages are outside our control. Liability limited to prior month fees where permitted by law.</p>`);
+<h2>Service</h2>
+<p>Akspira provides WhatsApp automation software (reply, booking, reminder, review and campaign tools) on the official WhatsApp Business Platform. Packages: Starter Rs.2,500/month (reply only), Growth Rs.4,999/month (booking/reminder/review), Premium Rs.7,999/month (repeat sales). Meta per-message charges are billed separately at actuals via wallet.</p>
+<h2>Client responsibilities</h2>
+<p>Own the WhatsApp number and business data (no lock-in — export available); only message opted-in contacts; honour STOP; follow the WhatsApp Business Messaging Policy and applicable Indian law including the DPDP Act; keep account credentials and two-step PIN secure (the PIN is never stored by Akspira). Content of messages and templates is the client's responsibility.</p>
+<h2>Fair use / suspension</h2>
+<p>Spam, deceptive messaging or policy violations may lead to Meta restricting the client's number and/or Akspira suspending the account to protect the platform. Message quality and limits are set by Meta, not Akspira.</p>
+<h2>Billing</h2>
+<p>Monthly subscription in advance; wallet top-ups for Meta charges are consumed per message category. Unused wallet balance is refundable on account closure minus charges already incurred.</p>
+<h2>Availability and liability</h2>
+<p>We aim for high availability but do not guarantee uninterrupted service; Meta platform outages are outside our control. To the extent permitted by law, liability is limited to fees paid in the preceding month.</p>`);
+
+const DATA_DELETION_HTML = legalPage('Data Deletion', `
+<p>You can ask us to delete your Akspira WhatsApp data at any time. This page explains how, and exactly what is removed.</p>
+<h2>How to request deletion</h2>
+<p>Message us on WhatsApp at +91 91235 40915 from the business number connected to your Akspira account, saying you want your data deleted. If you are a customer of one of our clients and want your contact details removed from that business, message that business directly on WhatsApp with STOP, or contact us and we will pass the request to the client who owns the data.</p>
+<h2>What we delete</h2>
+<p>For a client project: contacts, conversations and messages, bookings, templates, campaign history, project settings, and the stored WhatsApp access token for that project. For a full account closure we additionally delete the workspace, its users and its billing records, except records we must retain to meet legal or tax obligations.</p>
+<h2>What happens next</h2>
+<p>We confirm your request on the same WhatsApp thread, complete the deletion, and confirm again when it is done. Deletion is permanent and cannot be undone, so we recommend asking for a contacts export first if you may need your list later. Messages already delivered on WhatsApp remain in the recipient's WhatsApp app; deleting Akspira data does not recall them.</p>`);

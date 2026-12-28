@@ -1,45 +1,121 @@
-# Akspira WhatsApp — Privacy Policy (DRAFT)
+# Akspira WhatsApp — Privacy Policy
 
-> DRAFT FOR OWNER REVIEW — support email [OWNER TO CONFIRM before production]. Draft for Meta app review / Tech Provider path. Owner must review with a
-> qualified professional and publish at a public HTTPS URL before production.
-> Last updated: 2026-12-26 (draft).
+Effective date: 28 December 2026 · Last updated: 28 December 2026
 
-Akspira ("we") provides WhatsApp automation software for local businesses
-("clients") using the official WhatsApp Business Platform (Meta Cloud API).
+> Markdown mirror of the live page (`web/public/privacy.html`, also served
+> by the API at `/privacy`). Keep the two in sync; the live page is what
+> Meta reviewers and clients see.
 
-## What we process
-- Client account data: business name, owner/admin email, project settings.
-- WhatsApp data the client authorises: business phone number ID, WABA ID,
-  message templates, contacts the client adds/imports (name, WhatsApp number,
-  tags, opt-in source), conversations and messages sent/received through the
-  client's number, bookings created via flows, campaign recipient status.
-- Billing data: wallet ledger entries for Meta per-message charges.
-- Access tokens for the client's WhatsApp Business Account, stored encrypted
-  (AES-256-GCM) and never shown in the product UI.
+Akspira ("we", "us") operates **Akspira WhatsApp**, a WhatsApp business
+messaging platform that helps local businesses reply to customers, take
+bookings, send reminders, collect reviews, and run opted-in campaigns using
+the official WhatsApp Business Platform provided by Meta.
 
-## Why
-To deliver the service the client subscribed to: instant replies, appointment
-booking/reminders/reviews, and opted-in campaigns, plus support and billing
-reconciliation.
+This policy explains what data we process, why, and the choices you have.
+It applies to (a) businesses that subscribe to Akspira WhatsApp ("client
+businesses") and their team members, and (b) the customers of those
+businesses who message them on WhatsApp.
 
-## Opt-in / opt-out
-Clients must only message people who opted in. STOP/unsubscribe is honoured
-immediately and permanently until the person replies START.
+## 1. Data we process
 
-## Sharing
-We share data with Meta Platforms as required to send/receive WhatsApp
-messages. We do not sell personal data. Sub-processors (hosting/database)
-process data only to run the service.
+- **Client business account data:** business name, owner/admin contact
+  details, team member accounts, project settings, and
+  subscription/billing records.
+- **WhatsApp connection data:** the WhatsApp Business Account (WABA) ID,
+  business phone number ID, message templates, and access tokens the
+  client business authorises through Meta's Embedded Signup. Access tokens
+  are stored encrypted and are never displayed in the product.
+- **Customer data of client businesses:** contacts the business adds or
+  imports (name, WhatsApp number, tags, opt-in source), conversations and
+  messages sent to or received from the business's WhatsApp number,
+  bookings made through chat flows, and campaign delivery/read status.
+- **Technical data:** basic logs needed to run and secure the service
+  (timestamps, error logs, audit records of account actions).
 
-## Retention & deletion
-Data is kept while the client account is active. Clients can request export
-(contacts CSV) and deletion of their project data by contacting us; deletion
-removes contacts, conversations, messages and tokens for that project.
+We do not ask for or store payment card details in the platform, and we
+never ask for a business's WhatsApp two-step verification PIN.
 
-## Security
-Tenant isolation on every query, encrypted tokens at rest, webhook signature
-verification, role-based access, audit logs, secrets only in environment
-variables.
+## 2. Why we process it
 
-## Contact
-Akspira — WhatsApp: +91 91235 40915. (Add public support email before launch.)
+- To deliver the service the client business subscribed to: automated
+  replies, booking, reminders, review requests, and opted-in campaigns.
+- To bill subscriptions and reconcile Meta's per-message charges.
+- To provide support, prevent abuse/spam, and keep accounts secure.
+- To comply with applicable law and Meta/WhatsApp platform policies.
+
+Client businesses are responsible for having a lawful basis (including
+customer opt-in) for the customer data they put into Akspira WhatsApp. We
+process that customer data on the business's instructions.
+
+## 3. Opt-in and opt-out
+
+Client businesses may only message people who have opted in to receive
+messages from them. If a customer replies **STOP** (or an equivalent
+opt-out), messaging to that customer is stopped immediately and stays
+stopped unless the customer opts in again (for example by replying START).
+
+## 4. Sharing and processors
+
+- **Meta Platforms / WhatsApp:** messages, templates, and related data are
+  processed by Meta as required to send and receive WhatsApp messages
+  through the official WhatsApp Business Platform. Meta's own terms and
+  privacy policy apply to that processing.
+- **Hosting subprocessors:** we use cloud hosting, database, and related
+  infrastructure providers to run the service. They process data only to
+  provide that infrastructure.
+
+We do not sell personal data, and we do not use client businesses' customer
+data for our own marketing.
+
+## 5. Security
+
+We apply tenant isolation between client businesses, encrypt WhatsApp
+access tokens at rest, verify webhook signatures from Meta, use role-based
+access for team members, keep audit logs, and keep secrets in environment
+configuration rather than in code. No system is perfectly secure, but we
+work to protect data proportionate to its sensitivity.
+
+## 6. Retention
+
+We keep client business and customer data while the client account is
+active, so the business can see its conversations, contacts, and bookings.
+When an account is closed or deletion is requested, we delete the data as
+described in our Data Deletion page, except records we must retain for
+legal, tax, or billing purposes, which are kept only for the period
+required and then deleted.
+
+## 7. Your rights and choices
+
+- **Client businesses** can access and export their contacts, correct
+  account details, and request deletion of their project data.
+- **Customers of a client business** can opt out at any time by replying
+  STOP, and can ask the business — or contact us directly — to access,
+  correct, or delete their data. If you contact us, we will work with the
+  relevant business to honour your request.
+- You may also have rights under applicable Indian law, including the
+  Digital Personal Data Protection Act, 2023. Contact us and we will
+  respond as required by law.
+
+## 8. Cookies and local storage
+
+The Akspira WhatsApp web app uses only the minimum browser local storage
+needed to keep you signed in and remember basic preferences. We do not use
+advertising cookies or third-party trackers on these pages.
+
+## 9. Children
+
+Akspira WhatsApp is a business tool and is not directed at children. Client
+businesses must not use it to message children in violation of applicable
+law or WhatsApp policy.
+
+## 10. Changes to this policy
+
+We may update this policy as the service evolves. The effective date at the
+top will change, and material changes will be communicated to client
+businesses through the product or their registered contact channel.
+
+## 11. Contact
+
+**Contact Akspira:** message our WhatsApp Business number
+[+91 91235 40915](https://wa.me/919123540915). Please mention your business
+name and your request, and we will respond during business hours.

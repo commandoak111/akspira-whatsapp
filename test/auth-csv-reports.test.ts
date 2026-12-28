@@ -110,14 +110,14 @@ test('reports: category/day totals + wallet reconciliation', async () => {
       { contactId: app.seeded.contact.id, templateId: app.seeded.templates.reminder.id }, token);
     const report = await app.call('GET', '/reports/summary', undefined, token);
     assert.equal(report.status, 200);
-    assert.equal(report.json.messages.inbound, 1);
+    assert.equal(report.json.messages.inbound, 5); // Wave3 seed: 4 demo threads + this simulate
     assert.ok(report.json.messages.outbound >= 2); // flow menu reply + template
     assert.equal(report.json.messages.byCategory.utility.sent, 1);
-    assert.equal(report.json.messages.byCategory.utility.expectedSpendPaise, 15);
-    assert.equal(report.json.wallet.topUpsPaise, 100_000);
+    assert.equal(report.json.messages.byCategory.utility.expectedSpendPaise, 12); // utility 11.5p rounded
+    assert.equal(report.json.wallet.topUpsPaise, 150_000); // dental Rs.1,000 + boutique Rs.500 demo top-ups
     assert.equal(report.json.reconciliation.reconciled, true);
     assert.equal(report.json.reconciliation.differencePaise, 0);
-    assert.equal(report.json.contacts.total, 1);
+    assert.equal(report.json.contacts.total, 7); // Wave3 seed: 4 dental + 3 boutique demo contacts
     // Tenant isolation: other tenant sees empty report
     const regB = await app.call('POST', '/auth/register', { tenantName: 'B', email: 'b2@clinic.in', password: 'long-enough' });
     const reportB = await app.call('GET', '/reports/summary', undefined, regB.json.token);

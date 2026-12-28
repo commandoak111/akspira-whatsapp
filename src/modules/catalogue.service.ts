@@ -19,13 +19,14 @@ export class CatalogueService {
 
   listProducts(tenantId: string, projectId?: string): Product[] {
     return [...this.store.products.values()]
-      .filter((p) => p.tenantId === tenantId && (!projectId || p.projectId === projectId))
+      .filter((p) => p.tenantId === tenantId && !p.deletedAt
+        && (!projectId || p.projectId === projectId))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   getProduct(tenantId: string, productId: string): Product {
     const p = this.store.products.get(productId);
-    if (!p || p.tenantId !== tenantId) throw notFound('Product not found');
+    if (!p || p.tenantId !== tenantId || p.deletedAt) throw notFound('Product not found');
     return p;
   }
 
@@ -41,8 +42,10 @@ export class CatalogueService {
     const pricePaise = Number(input.pricePaise ?? 0);
     if (!Number.isInteger(pricePaise) || pricePaise < 0) throw badRequest('pricePaise must be a non-negative integer');
     if (input.imageUrl && !/^https:\/\//.test(input.imageUrl)) throw badRequest('imageUrl must be an https URL');
+    // Soft-deleted rows do not block re-creating the SKU (migration 011
+    // partial unique index matches this rule in Postgres).
     const dup = [...this.store.products.values()]
-      .find((p) => p.projectId === project.id && p.retailerId === retailerId);
+      .find((p) => p.projectId === project.id && p.retailerId === retailerId && !p.deletedAt);
     if (dup) throw conflict(`Product with retailerId ${retailerId} already exists in this project`);
     const now = this.store.now();
     const product: Product = {
@@ -79,6 +82,82 @@ export class CatalogueService {
     if (patch.active !== undefined) p.active = Boolean(patch.active);
     p.updatedAt = this.store.now();
     return p;
+  }
+
+  /**
+   * Wave5 soft delete (owner/admin route-gated). The row stays with
+   * deletedAt set because pg-sync cannot propagate a hard delete; every
+   * read path (list/get/catalogue payload/catalog sync) filters it out,
+   * and the SKU can be re-created afterwards. Note: deleting here does
+   * not remove the item from Meta — sync pushes inactive=DELETE, so
+   * deactivate + sync first if it must disappear from WhatsApp at once.
+   */
+  deleteProduct(tenantId: string, productId: string, actor = 'system'): Product {
+    const p = this.getProduct(tenantId, productId);
+    p.deletedAt = this.store.now();
+    p.active = false;
+    p.updatedAt = p.deletedAt;
+    this.store.auditLog(tenantId, actor, 'product.deleted', `${p.name} (${p.retailerId})`);
+    return p;
+  }
+
+  /**
+   * Wave5 catalogue readiness: can this project actually show products in
+   * WhatsApp, and what exactly is missing? Read-only; never calls Meta.
+   * `ready` = no error-severity issue (catalogue linked, Meta connected,
+   * at least one active product). Warnings (no image/description, never
+   * synced, out of stock) degrade the catalogue but do not block it.
+   */
+  readiness(tenantId: string, projectId: string) {
+    const project = this.contacts.getProject(tenantId, projectId);
+    const products = this.listProducts(tenantId, project.id);
+    const active = products.filter((p) => p.active);
+    const issues: Array<{
+      code: string; severity: 'error' | 'warning'; message: string;
+      productId?: string; retailerId?: string;
+    }> = [];
+    if (!project.catalogId) {
+      issues.push({ code: 'catalog_not_linked', severity: 'error',
+        message: 'No Meta catalogue linked yet — connect a catalogue ID in Settings before syncing.' });
+    }
+    if (!project.metaTokenEncrypted) {
+      issues.push({ code: 'meta_not_connected', severity: 'error',
+        message: 'WhatsApp (Meta) is not connected for this project (mock mode) — connect the number first.' });
+    }
+    if (products.length === 0) {
+      issues.push({ code: 'no_products', severity: 'error',
+        message: 'No products yet — add at least one product.' });
+    } else if (active.length === 0) {
+      issues.push({ code: 'no_active_products', severity: 'error',
+        message: 'Every product is inactive — activate at least one so customers see something.' });
+    }
+    for (const p of active) {
+      const at = { productId: p.id, retailerId: p.retailerId };
+      if (!p.imageUrl) issues.push({ ...at, code: 'missing_image', severity: 'warning',
+        message: `"${p.name}" has no image URL — Meta catalogue items look blank without a photo.` });
+      if (!p.description.trim()) issues.push({ ...at, code: 'missing_description', severity: 'warning',
+        message: `"${p.name}" has no description.` });
+      if (p.availability === 'out of stock') issues.push({ ...at, code: 'out_of_stock', severity: 'warning',
+        message: `"${p.name}" is marked out of stock.` });
+      const sync = p.catalogSyncStatus || 'never';
+      if (sync === 'error') issues.push({ ...at, code: 'sync_error', severity: 'warning',
+        message: `"${p.name}" last sync failed${p.catalogSyncError ? `: ${p.catalogSyncError}` : ''}.` });
+      else if (sync === 'missing_on_meta') issues.push({ ...at, code: 'missing_on_meta', severity: 'warning',
+        message: `"${p.name}" is not in the Meta catalogue yet — push a sync.` });
+      else if (sync === 'never') issues.push({ ...at, code: 'never_synced', severity: 'warning',
+        message: `"${p.name}" has never been synced to Meta.` });
+    }
+    return {
+      projectId: project.id,
+      catalogId: project.catalogId || null,
+      metaConnected: Boolean(project.metaTokenEncrypted),
+      total: products.length,
+      active: active.length,
+      inStock: active.filter((p) => p.availability === 'in stock').length,
+      synced: active.filter((p) => p.catalogSyncStatus === 'synced').length,
+      ready: !issues.some((i) => i.severity === 'error'),
+      issues,
+    };
   }
 
   /** Meta catalogue message payload for selected products (active only). */

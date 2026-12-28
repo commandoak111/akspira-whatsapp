@@ -52,8 +52,14 @@ export function normalizeIndianMobile(raw: string): string | null {
 
 export interface CsvImportReport {
   created: number; skippedDuplicates: number;
+  /** Alias for skippedDuplicates (older UI read `skipped` and showed undefined). */
+  skipped: number;
   errors: Array<{ row: number; value: string; reason: string }>;
   contactIds: string[];
+  /** Wave2 dry-run: true when nothing was written; created = would-create. */
+  dryRun: boolean;
+  wouldCreate: number;
+  totalRows: number;
 }
 
 /**
@@ -68,7 +74,11 @@ export class ContactsCsvService {
   contacts: ContactsService;
   constructor(store: Store, contacts: ContactsService) { this.store = store; this.contacts = contacts; }
 
-  importCsv(tenantId: string, projectId: string, csvText: string, opts: { optInSource?: string } = {}): CsvImportReport {
+  importCsv(tenantId: string, projectId: string, csvText: string,
+    opts: { optInSource?: string; dryRun?: boolean } = {}): CsvImportReport {
+    if (opts.optInSource !== undefined && typeof opts.optInSource !== 'string') {
+      throw badRequest('optInSource must be a string');
+    }
     const project = this.contacts.getProject(tenantId, projectId);
     const rows = parseCsv(csvText);
     if (rows.length < 2) throw badRequest('CSV needs a header row and at least one data row');
@@ -80,8 +90,15 @@ export class ContactsCsvService {
     const tagsCol = col(['tags', 'tag']);
     const sourceCol = col(['opt_in_source', 'optin_source', 'source', 'consent_source']);
 
-    const report: CsvImportReport = { created: 0, skippedDuplicates: 0, errors: [], contactIds: [] };
+    // Pass 1: validate every row, mutate nothing. Dry-run returns this
+    // exact plan; real import quota-checks the whole batch before the
+    // first create, so a quota failure never leaves a partial import.
+    const report: CsvImportReport = {
+      created: 0, skippedDuplicates: 0, skipped: 0, errors: [], contactIds: [],
+      dryRun: Boolean(opts.dryRun), wouldCreate: 0, totalRows: rows.length - 1,
+    };
     const seenInFile = new Set<string>();
+    const plan: Array<{ waId: string; name?: string; tags: string[]; source: string }> = [];
     for (let i = 1; i < rows.length; i += 1) {
       const cells = rows[i];
       const rawPhone = (cells[phoneCol] || '').trim();
@@ -102,11 +119,23 @@ export class ContactsCsvService {
       const tags = tagsCol >= 0
         ? (cells[tagsCol] || '').split(/[;|]/).map((t) => t.trim()).filter(Boolean)
         : [];
-      const contact = this.contacts.createContact(tenantId, {
-        projectId: project.id, waId,
+      plan.push({
+        waId, tags, source,
         name: nameCol >= 0 ? (cells[nameCol] || '').trim() || undefined : undefined,
-        tags, optInSource: source,
       });
+    }
+    report.skipped = report.skippedDuplicates;
+    report.wouldCreate = plan.length;
+    if (opts.dryRun) {
+      report.created = 0;
+      return report;
+    }
+    this.contacts.billing?.assertQuota(tenantId, 'contacts', plan.length);
+    for (const row of plan) {
+      const contact = this.contacts.createContact(tenantId, {
+        projectId: project.id, waId: row.waId, name: row.name,
+        tags: row.tags, optInSource: row.source,
+      }, { skipQuota: true }); // whole batch already quota-checked above
       report.created += 1;
       report.contactIds.push(contact.id);
     }

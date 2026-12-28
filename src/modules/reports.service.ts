@@ -1,5 +1,8 @@
 import type { Store } from '../store/store.ts';
 import type { MessageCategory } from '../store/types.ts';
+import { badRequest } from '../core/errors.ts';
+import { csvEscape } from './contacts-csv.ts';
+import { istMonthKey } from './wallet.service.ts';
 
 export interface ReportRange { from?: string; to?: string; projectId?: string; timezone?: string }
 
@@ -14,10 +17,10 @@ export function dayInTimezone(iso: string, timezone = 'Asia/Kolkata'): string {
     return iso.slice(0, 10); // invalid timezone: UTC fallback, never crash a report
   }
 }
-const csvCell = (v: unknown) => {
-  const text = String(v ?? '');
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-};
+// Wave2 (BUG-15): reuse contacts csvEscape — formula-injection prefix
+// (= + - @ tab CR) + RFC4180 quoting. The old local csvCell let a crafted
+// ?timezone==2+5+cmd land as a live spreadsheet formula.
+const csvCell = (v: unknown) => csvEscape(String(v ?? ''));
 
 /**
  * Tenant-scoped reports: messages by category/day, wallet spend vs
@@ -29,13 +32,21 @@ const csvCell = (v: unknown) => {
 export class ReportsService {
   store: Store;
   rates: Record<MessageCategory, number>;
-  constructor(store: Store, rates: Record<MessageCategory, number>) {
+  freeServicePerMonth: number;
+  constructor(store: Store, rates: Record<MessageCategory, number>,
+    opts: { freeServicePerMonth?: number } = {}) {
     this.store = store; this.rates = rates;
+    this.freeServicePerMonth = opts.freeServicePerMonth ?? 1000;
   }
 
   summary(tenantId: string, range: ReportRange = {}) {
+    // Date-range API (already supported; now validated): invalid dates or
+    // from>to are 400 instead of silently empty/garbage reports.
     const from = range.from ? new Date(range.from).getTime() : 0;
     const to = range.to ? new Date(range.to).getTime() : Number.POSITIVE_INFINITY;
+    if (range.from && Number.isNaN(from)) throw badRequest('from must be a valid date/time');
+    if (range.to && Number.isNaN(to)) throw badRequest('to must be a valid date/time');
+    if (from > to) throw badRequest('from must be before to');
     const inRange = (iso: string) => {
       const t = new Date(iso).getTime();
       return t >= from && t <= to;
@@ -45,18 +56,43 @@ export class ReportsService {
     const outbound = messages.filter((m) => m.direction === 'out' && m.status !== 'failed');
     const inbound = messages.filter((m) => m.direction === 'in');
 
+    // Wave2: service replies are free for the first N per project per IST
+    // month. Expected spend must mirror the wallet: rank ALL service
+    // sends (not just in-range) per project-month; only sends beyond the
+    // allowance are billable. Failed sends never count (wallet refunds).
+    const billableServiceIds = new Set<string>();
+    {
+      const counts = new Map<string, number>();
+      const serviceSends = [...this.store.messages.values()]
+        .filter((m) => m.tenantId === tenantId && m.direction === 'out'
+          && m.category === 'service' && m.status !== 'failed'
+          && (!range.projectId || m.projectId === range.projectId))
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      for (const m of serviceSends) {
+        const key = `${m.projectId}|${istMonthKey(new Date(m.createdAt).getTime())}`;
+        const n = (counts.get(key) || 0) + 1;
+        counts.set(key, n);
+        if (n > this.freeServicePerMonth) billableServiceIds.add(m.id);
+      }
+    }
     const byCategory: Record<string, { sent: number; failed: number; expectedSpendPaise: number }> = {};
     for (const cat of CATEGORIES) byCategory[cat] = { sent: 0, failed: 0, expectedSpendPaise: 0 };
-    const byDay: Record<string, { inbound: number; outbound: number }> = {};
+    const byDay: Record<string, { inbound: number; outbound: number; failed: number }> = {};
     for (const m of messages) {
       const day = dayInTimezone(m.createdAt, range.timezone || 'Asia/Kolkata');
-      byDay[day] = byDay[day] || { inbound: 0, outbound: 0 };
-      if (m.direction === 'in') byDay[day].inbound += 1; else byDay[day].outbound += 1;
+      byDay[day] = byDay[day] || { inbound: 0, outbound: 0, failed: 0 };
+      // byDay.outbound excludes failed so daily rows sum to the outbound
+      // total (previously included failed and disagreed with the total).
+      if (m.direction === 'in') byDay[day].inbound += 1;
+      else if (m.status === 'failed') byDay[day].failed += 1;
+      else byDay[day].outbound += 1;
       if (m.direction === 'out') {
         if (m.status === 'failed') byCategory[m.category].failed += 1;
         else {
           byCategory[m.category].sent += 1;
-          byCategory[m.category].expectedSpendPaise += this.rates[m.category] ?? 0;
+          if (m.category !== 'service' || billableServiceIds.has(m.id)) {
+            byCategory[m.category].expectedSpendPaise += this.rates[m.category] ?? 0;
+          }
         }
       }
     }
@@ -100,7 +136,7 @@ export class ReportsService {
         expectedSpendPaise, actualSpendPaise,
         differencePaise: actualSpendPaise - expectedSpendPaise,
         reconciled: actualSpendPaise === expectedSpendPaise,
-        note: 'Rates are placeholders until Meta India pricing is verified.',
+        note: 'Rates are researched India placeholders (ex-GST, whole-paise rounded) until Karuna verifies them against Meta; service expected spend excludes the free monthly allowance.',
       },
       bookings: {
         total: bookings.length,

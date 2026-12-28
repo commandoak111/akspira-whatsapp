@@ -1,0 +1,31 @@
+{
+  "background_color": "#faf7f2",
+  "description": "WhatsApp automation for local businesses \u2014 replies, bookings, reminders, reviews and opted-in campaigns.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "180x180",
+      "src": "/apple-touch-icon.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "/favicon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "lang": "en",
+  "name": "Akspira WhatsApp",
+  "scope": "/",
+  "short_name": "Akspira",
+  "start_url": "/",
+  "theme_color": "#b3402a"
+}

@@ -75,8 +75,9 @@ test('pilot: agent campaigns read-only (create/preview/recipients blocked)', asy
       name: 'Festive', params: ['{{name}}'],
     }, token);
     assert.equal(created.status, 201, JSON.stringify(created.json));
-    app.ctx.store.users.set(app.ctx.store.id(), {
-      id: app.ctx.store.id(), tenantId: app.seeded.tenant.id, email: 'agent2@akspira.local',
+    const agentId = app.ctx.store.id();
+    app.ctx.store.users.set(agentId, {
+      id: agentId, tenantId: app.seeded.tenant.id, email: 'agent2@akspira.local',
       passwordHash: hashPassword('agent-password'), role: 'agent', createdAt: app.ctx.store.now(),
     });
     const agent = (await app.call('POST', '/auth/login',
