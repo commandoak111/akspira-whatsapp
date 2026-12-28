@@ -15,7 +15,7 @@ test('mobile nav is 4 primary tabs + More sheet, not sideways all-route scroll',
 });
 
 test('inbox is master/detail with mobile back and desktop first-chat open', () => {
-  assert.match(app, /className="inbox-shell"/);
+  assert.match(app, /className=\{`inbox-shell /);
   assert.match(app, /className="inbox-master"/);
   assert.match(app, /thread-detail-head/);
   assert.match(app, /backToList/);

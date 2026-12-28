@@ -53,6 +53,12 @@ const ACTION_ICONS = {
   download: 'M12 4v11M7 11l5 5 5-5M5 20h14',
   plus: 'M12 5v14M5 12h14',
   receipt: 'M6 3h12v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21zM9 8h6M9 12h6',
+  search: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15.5 15.5L20 20',
+  smile: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 10h.01M15.5 10h.01M8 14.5c1 1.4 2.4 2 4 2s3-.6 4-2',
+  bolt: 'M13 2L4 14h6l-1 8 9-12h-6z',
+  panel: 'M4 5h16v14H4zM15 5v14',
+  template: 'M6 3h9l4 4v14H6zM9 12h7M9 16h7M15 3v4h4',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
 } as const;
 type ActionIcon = keyof typeof ACTION_ICONS;
 function IconBtn({ icon, label, onClick, disabled, tone, busy }: {
@@ -85,7 +91,8 @@ function PageHead({ route, projectName, actions }: {
 const initialsOf = (name?: string | null, fallback = '?') =>
   (name || fallback).trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || fallback;
 function Avatar({ name, size = 'md' }: { name?: string | null; size?: 'sm' | 'md' | 'lg' }) {
-  return <span className={`avatar avatar-${size}`} aria-hidden="true">{initialsOf(name)}</span>;
+  const seed = [...(name || '?')].reduce((n, ch) => n + ch.charCodeAt(0), 0);
+  return <span className={`avatar avatar-${size} avatar-t${seed % 6}`} aria-hidden="true">{initialsOf(name)}</span>;
 }
 /** True data table: column headers on desktop, labelled cards on mobile
  *  (each td carries data-label). Caption names the dataset for SR users. */
@@ -1300,7 +1307,7 @@ function Card({ label, value, hint, onClick, tone }: { label: string; value?: nu
 }
 
 const SAVED_REPLIES_KEY = 'akspira_saved_replies';
-function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { projectId: string | null; projectName?: string | null; onUnread: (n: number) => void; meEmail: string; isAdmin: boolean }) {
+function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, isAdmin }: { projectId: string | null; projectName?: string | null; onUnread: (n: number) => void; meEmail: string; isAdmin: boolean }) {
   const [convs, setConvs] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [thread, setThread] = useState<{ conversation: Conversation; messages: Message[] } | null>(null);
@@ -1346,6 +1353,10 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
   const chatRef = useRef<HTMLDivElement>(null);
   const autoOpenedRef = useRef('');
   const replyRef = useRef<HTMLTextAreaElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [detailsOpen, setDetailsOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1360);
+  const [showEmoji, setShowEmoji] = useState(false);
+  const [tplOpen, setTplOpen] = useState<boolean | null>(null);
 
   async function loadList() {
     // Wave3: search/filter on the server (search matches name, number, or
@@ -1604,67 +1615,110 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
     if (pane && chat) pane.scrollTop = chat.offsetTop + chat.scrollHeight;
   }, [thread?.messages.length, selected]);
 
-  return (<section className={`inbox-page ${selected ? 'has-thread' : ''}`}>
-    <PageHead route="inbox" projectName={projectName} actions={<>
-      <span className="muted inbox-count">{visibleConvs.length} chats{updatedAt ? ` · updated ${updatedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}` : ''}</span>
-      <button type="button" className="ghost mini" aria-pressed={live} onClick={() => setLive(!live)}>
-        {live ? '● Live' : 'Live off'}</button>
-      <IconBtn icon="refresh" label="Refresh conversations" onClick={() => loadList().catch((e) => setListError(e.message))} />
-    </>} />
+  const listTime = (iso?: string | null) => {
+    if (!iso) return '';
+    const d = new Date(iso); const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    const yest = new Date(now); yest.setDate(now.getDate() - 1);
+    if (sameDay) return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === yest.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+  };
+  const dayLabel = (iso: string) => {
+    const d = new Date(iso); const now = new Date();
+    const yest = new Date(now); yest.setDate(now.getDate() - 1);
+    if (d.toDateString() === now.toDateString()) return 'Today';
+    if (d.toDateString() === yest.toDateString()) return 'Yesterday';
+    return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  };
+  const msgTime = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  const ticks = (st: string) => st === 'read' ? '✓✓' : st === 'delivered' ? '✓✓' : st === 'failed' ? '!' : '✓';
+  const unreadTotal = visibleConvs.reduce((n, c) => n + c.unreadCount, 0);
+  const tplShown = tplOpen ?? (!!conv && !conv.windowOpen);
+  return (<section className={`inbox-page ${selected ? 'has-thread' : ''}`}
+    onKeyDown={(e) => {
+      const t = e.target as HTMLElement;
+      const typing = /INPUT|TEXTAREA|SELECT/.test(t.tagName);
+      if (e.key === '/' && !typing) { e.preventDefault(); searchRef.current?.focus(); }
+      if (e.key === 'Escape' && detailsOpen && window.innerWidth <= 1100) setDetailsOpen(false);
+    }}>
     <ErrorBanner message={listError} onRetry={() => void loadList().catch(() => {})} />
-    <div className="inbox-shell">
+    <div className={`inbox-shell ${detailsOpen && conv ? 'details-open' : ''}`}>
     <section className="inbox-master" aria-label="Conversation list">
       <div className="inbox-tools">
-        <div className="field">
-          <label htmlFor="inbox-search">Search conversations</label>
-          <input id="inbox-search" type="search" placeholder="Name, phone number or any message…"
+        <div className="inbox-master-head">
+          <h2>Inbox{unreadTotal > 0 && <span className="badge">{unreadTotal}</span>}</h2>
+          <span className="muted inbox-count">{visibleConvs.length} chats</span>
+          <span className="inbox-head-actions">
+            <button type="button" className={`live-dot ${live ? 'on' : ''}`} aria-pressed={live}
+              title={live ? 'Live updates on — tap to pause' : 'Live updates off — tap to resume'}
+              onClick={() => setLive(!live)}>{live ? 'Live' : 'Paused'}</button>
+            <IconBtn icon="refresh" label="Refresh conversations" onClick={() => loadList().catch((e) => setListError(e.message))} />
+          </span>
+        </div>
+        <div className="inbox-search">
+          <Icon d={ACTION_ICONS.search} size={16} />
+          <input id="inbox-search" ref={searchRef} type="search" aria-label="Search conversations"
+            placeholder="Search name, number or message…  ( / )"
             value={search} onChange={(e) => setSearch(e.target.value)} />
+          {search && <button type="button" className="search-clear" aria-label="Clear search"
+            onClick={() => setSearch('')}><Icon d={ACTION_ICONS.x} size={14} /></button>}
         </div>
         <div className="inbox-filter-row">
-        <div className="segmented" role="group" aria-label="Conversation status filter">
-          {(['open', 'closed', 'all'] as const).map((f) => (
-            <button key={f} type="button" aria-pressed={filter === f}
-              className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
-          ))}
-        </div>
-        <div className="field inbox-triage-field">
-          <label htmlFor="inbox-triage">Show</label>
-          <select id="inbox-triage" value={triage} onChange={(e) => setTriage(e.target.value)}>
+          <div className="segmented" role="group" aria-label="Conversation status filter">
+            {(['open', 'closed', 'all'] as const).map((f) => (
+              <button key={f} type="button" aria-pressed={filter === f}
+                className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
+            ))}
+          </div>
+          <select id="inbox-triage" className="inbox-triage" aria-label="Show chats" value={triage}
+            onChange={(e) => setTriage(e.target.value)}>
             <option value="all">All chats</option>
-            <option value="needs-human">Needs human reply</option>
+            <option value="needs-human">Needs human</option>
             <option value="unread">Unread</option>
-            <option value="mine">Assigned to me</option>
+            <option value="mine">Mine</option>
             <option value="unassigned">Unassigned</option>
             <option value="bot-paused">Bot paused</option>
-            <option value="window-closed">24h window closed</option>
-            <option value="opted-out">Opted out (STOP)</option>
+            <option value="window-closed">Window closed</option>
+            <option value="opted-out">Opted out</option>
           </select>
         </div>
-        </div>
       </div>
-      <div className="thread-list" role="list" aria-label="Conversations">
+      <div className="thread-list" role="list" aria-label="Conversations"
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+          const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.thread-row')];
+          const i = rows.indexOf(document.activeElement as HTMLElement);
+          const next = rows[i + (e.key === 'ArrowDown' ? 1 : -1)];
+          if (next) { e.preventDefault(); next.focus(); }
+        }}>
         {listLoading && convs.length === 0 && <SkeletonRows count={4} />}
         {visibleConvs.map((c) => (
           <button key={c.id} role="listitem" aria-current={selected === c.id || undefined}
             aria-label={`${c.contactName || `+${c.contactWaId || ''}`}${c.unreadCount > 0 ? `, ${c.unreadCount} unread` : ''}${drafts[c.id]?.trim() ? ', draft saved' : ''}`}
             className={`thread-row ${selected === c.id ? 'active' : ''} ${c.unreadCount > 0 ? 'unread' : ''}`} onClick={() => open(c.id)}>
-            <Avatar name={c.contactName || c.contactWaId} />
+            <Avatar name={c.contactName || c.contactWaId} size="lg" />
             <span className="thread-main">
-            <span className="thread-head">
-              <strong>{c.contactName || `+${c.contactWaId || ''}`}</strong>
-              {c.unreadCount > 0 && <span className="badge" aria-hidden="true">{c.unreadCount}</span>}
-              {drafts[c.id]?.trim() && <span className="badge badge-draft">draft</span>}
-              <span className="thread-time">{fmtWhen(c.lastMessageAt)}</span>
+              <span className="thread-head">
+                <strong>{c.contactName || `+${c.contactWaId || ''}`}</strong>
+                <span className={`thread-time ${c.unreadCount > 0 ? 'unread-time' : ''}`}>{listTime(c.lastMessageAt)}</span>
+              </span>
+              <span className="thread-preview">
+                {c.lastMessageDirection === 'out' && <span className="preview-ticks" aria-hidden="true">✓✓ </span>}
+                {drafts[c.id]?.trim()
+                  ? <span className="draft-preview">Draft: {drafts[c.id]}</span>
+                  : (c.lastMessagePreview || 'No messages yet')}
+              </span>
+              {(c.botPaused || !c.windowOpen || !c.contactOptedIn || c.status !== 'open' || c.assignedTo) && (
+              <span className="thread-meta">
+                {c.status !== 'open' && <span className="meta-tag">Closed</span>}
+                {c.botPaused && <span className="meta-tag meta-warn">● You</span>}
+                {!c.windowOpen && <span className="meta-tag meta-warn">Window closed</span>}
+                {!c.contactOptedIn && <span className="meta-tag meta-danger">STOP</span>}
+                {c.assignedTo && <span className="meta-assignee" title={`Assigned to ${c.assignedTo}`}>{initialsOf(c.assignedTo.split('@')[0])}</span>}
+              </span>)}
             </span>
-            <span className="muted">{c.lastMessageDirection === 'out' ? 'You: ' : ''}{c.lastMessagePreview || 'No messages yet'}</span>
-            <span className="thread-meta">
-              {c.status !== 'open' && <Pill tone={statusTone(c.status)}>{humanStatus(c.status)}</Pill>}
-              <Pill tone={c.botPaused ? 'warn' : 'brand'}>{c.botPaused ? 'You are handling' : 'Bot replying'}</Pill>
-              {!c.windowOpen && <Pill tone="warn">Window closed</Pill>}
-              {!c.contactOptedIn && <Pill tone="danger">STOP</Pill>}
-              <span className="muted thread-assignee">{c.assignedTo ? c.assignedTo.split('@')[0] : 'Unassigned'}</span>
-            </span>
-            </span>
+            {c.unreadCount > 0 && <span className="badge unread-badge" aria-hidden="true">{c.unreadCount}</span>}
           </button>
         ))}
         {!listLoading && convs.length === 0 && !debouncedSearch && triage === 'all' && (
@@ -1693,54 +1747,57 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
             <Avatar name={conv.contactName || conv.contactWaId} size="lg" />
             <div className="thread-detail-title">
               <strong>{conv.contactName || `+${conv.contactWaId}`}</strong>
-              <small>+{conv.contactWaId} · {conv.contactOptedIn ? 'Opted in' : 'STOP (opted out)'}
-                {' '}· {conv.windowOpen ? '24h window open' : '24h window closed'}</small>
+              <small><span className={`presence-dot ${conv.windowOpen ? 'open' : 'closed'}`} aria-hidden="true" />
+                +{conv.contactWaId} · {conv.contactOptedIn
+                  ? (conv.windowOpen ? '24h window open' : '24h window closed')
+                  : 'Opted out (STOP)'}
+                {conv.assignedTo ? ` · ${conv.assignedTo.split('@')[0]}` : ''}</small>
             </div>
-            <Pill tone={conv.botPaused ? 'warn' : 'brand'}>{conv.botPaused ? 'You are handling' : 'Bot replying'}</Pill>
-          </div>
-          <div className="thread-controls">
-            <label className="field thread-assign"><span>Assign to</span>
-              <select value={conv.assignedTo || ''} disabled={busy} onChange={(e) => act(
-                () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { assignedTo: e.target.value || null } }),
-                'Assignment updated.')}>
-                <option value="">Unassigned</option>
-                {users.map((u) => <option key={u.id} value={u.email}>{u.email} ({u.role})</option>)}
-                {!isAdmin && meEmail && <option value={meEmail}>{meEmail} (me)</option>}
-                {!isAdmin && conv.assignedTo && conv.assignedTo !== meEmail &&
-                  <option value={conv.assignedTo}>{conv.assignedTo}</option>}
-              </select>
-            </label>
-            <IconBtn icon={conv.botPaused ? 'play' : 'pause'} disabled={busy}
-              label={conv.botPaused ? 'Resume bot' : 'Pause bot (human handoff)'} onClick={() => act(
-              () => api(`/conversations/${conv.id}/handoff`, { method: 'POST', body: { paused: !conv.botPaused } }),
-              conv.botPaused ? 'Bot resumed.' : 'Bot paused — human handoff.')} />
-            <IconBtn icon={conv.status === 'open' ? 'check' : 'refresh'} disabled={busy}
-              label={conv.status === 'open' ? 'Close conversation' : 'Reopen conversation'} onClick={() => act(
-              () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { status: conv.status === 'open' ? 'closed' : 'open' } }),
-              conv.status === 'open' ? 'Conversation closed.' : 'Conversation reopened.')} />
+            <span className={`bot-chip ${conv.botPaused ? 'paused' : ''}`}>
+              {conv.botPaused ? 'You are handling' : 'Bot replying'}</span>
+            <span className="thread-head-actions">
+              <IconBtn icon={conv.botPaused ? 'play' : 'pause'} disabled={busy}
+                label={conv.botPaused ? 'Resume bot' : 'Pause bot (human handoff)'} onClick={() => act(
+                () => api(`/conversations/${conv.id}/handoff`, { method: 'POST', body: { paused: !conv.botPaused } }),
+                conv.botPaused ? 'Bot resumed.' : 'Bot paused — human handoff.')} />
+              <IconBtn icon={conv.status === 'open' ? 'check' : 'refresh'} disabled={busy}
+                label={conv.status === 'open' ? 'Close conversation' : 'Reopen conversation'} onClick={() => act(
+                () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { status: conv.status === 'open' ? 'closed' : 'open' } }),
+                conv.status === 'open' ? 'Conversation closed.' : 'Conversation reopened.')} />
+              <IconBtn icon="panel" label={detailsOpen ? 'Hide customer details' : 'Show customer details'}
+                onClick={() => setDetailsOpen(!detailsOpen)} />
+            </span>
           </div>
           <div className="chat" ref={chatRef} aria-label="Message history">
-            {(thread?.messages || []).map((m) => (
-              <p key={m.id} className={m.direction === 'out' ? 'msg-out' : 'msg-in'}>
-                <span>{m.body || `(${m.type})`}</span>
-                <small>{m.direction === 'out' ? `You · ${humanStatus(m.status)}` : 'Customer'} · {fmtWhen(m.createdAt)}
-                  {m.errorMessage ? ` · ${m.errorMessage}` : ''}</small>
-              </p>
-            ))}
+            {(thread?.messages || []).map((m, i, all) => {
+              const showDay = i === 0 || dayLabel(m.createdAt) !== dayLabel(all[i - 1].createdAt);
+              const grouped = i > 0 && !showDay && all[i - 1].direction === m.direction;
+              return (<div key={m.id} className="msg-wrap">
+                {showDay && <div className="day-divider"><span>{dayLabel(m.createdAt)}</span></div>}
+                <div className={`${m.direction === 'out' ? 'msg-out' : 'msg-in'}${grouped ? ' grouped' : ''}`}>
+                  <span className="msg-body">{m.body || `(${m.type})`}</span>
+                  <span className="msg-meta">{msgTime(m.createdAt)}
+                    {m.direction === 'out' && <span className={`msg-ticks ${m.status === 'read' ? 'read' : ''} ${m.status === 'failed' ? 'failed' : ''}`}
+                      title={humanStatus(m.status)} aria-label={humanStatus(m.status)}> {ticks(m.status)}</span>}
+                  </span>
+                  {m.errorMessage && <span className="msg-error">{m.errorMessage}</span>}
+                </div>
+              </div>);
+            })}
             {thread?.messages.length === 0 && <p className="muted">No messages yet.</p>}
           </div>
+          <div className="composer-zone">
           <div className="saved-replies" aria-label="Saved replies — tap to insert into draft, not auto-send">
-            <span className="muted">Saved replies (tap = insert into draft, edit, then send):</span>
-            <div className="chip-row">
+            <span className="saved-label" title="Saved replies — tap inserts into your draft, never auto-sends">
+              <Icon d={ACTION_ICONS.bolt} size={14} /></span>
+            <div className="chip-row saved-chip-row">
               {savedReplies.map((r, i) => (
                 <button key={`${r.label}-${i}`} type="button" className="chip" disabled={!conv.contactOptedIn}
                   onClick={() => insertSaved(r.text)}>{r.label}</button>
               ))}
             </div>
             <details>
-              <summary>{serverReplies
-                ? 'Add / manage team saved replies'
-                : 'Add your own saved reply (this browser)'}</summary>
+              <summary title="Add / manage saved replies">＋ Manage</summary>
               {repliesOffline && (
                 <p className="muted" role="status">Team saved replies could not be loaded —
                   showing this browser's replies. New ones stay in this browser until the
@@ -1820,22 +1877,42 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
                 </div>
               </Modal>)}
           </div>
+          {(!conv.windowOpen || !conv.contactOptedIn) && (
+            <p className="window-banner" role="status">
+              {!conv.contactOptedIn
+                ? 'Customer sent STOP — replies are blocked.'
+                : '24-hour window closed — free-form reply blocked by WhatsApp. Send an approved template.'}
+            </p>)}
+          {showEmoji && (
+            <div className="emoji-row" aria-label="Insert emoji">
+              {['🙏','😊','👍','✅','📅','⏰','📍','💰','🦷','❤️'].map((e) => (
+                <button key={e} type="button" aria-label={`Insert ${e}`}
+                  onClick={() => { setReply(reply + e); replyRef.current?.focus(); }}>{e}</button>
+              ))}
+            </div>)}
           <div className="composer-reply">
-            <label htmlFor="inbox-reply">Reply to {conv.contactName || `+${conv.contactWaId}`}</label>
-            <div className="reply-row">
-            <textarea id="inbox-reply" ref={replyRef} rows={2}
-              placeholder={conv.contactOptedIn ? 'Reply as staff (pauses bot)… Ctrl+Enter to send' : 'Contact opted out — replies blocked'}
+            <button type="button" className="composer-icon" aria-label="Insert emoji" title="Emoji"
+              aria-pressed={showEmoji} onClick={() => setShowEmoji(!showEmoji)}>
+              <Icon d={ACTION_ICONS.smile} size={20} /></button>
+            <button type="button" className="composer-icon" aria-label="Send approved template"
+              title="Approved template (works outside 24h window)" aria-pressed={tplShown}
+              onClick={() => setTplOpen(!tplShown)}>
+              <Icon d={ACTION_ICONS.template} size={19} /></button>
+            <textarea id="inbox-reply" ref={replyRef} rows={1}
+              aria-label={`Reply to ${conv.contactName || `+${conv.contactWaId}`}`}
+              placeholder={conv.contactOptedIn ? 'Type a reply…  Enter to send' : 'Contact opted out — replies blocked'}
               value={reply} disabled={!conv.contactOptedIn || busy}
-              onChange={(e) => setReply(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendReply(); } }} />
-            <button disabled={!reply.trim() || !conv.contactOptedIn || busy} onClick={sendReply}>
-              {busy ? 'Sending…' : <><Icon d={ACTION_ICONS.send} size={16} /> Send reply</>}</button>
-            </div>
+              onChange={(e) => { setReply(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`; }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) { e.preventDefault(); sendReply(); }
+              }} />
+            <button type="button" className="send-btn" aria-label="Send reply" title="Send reply"
+              disabled={!reply.trim() || !conv.contactOptedIn || busy} onClick={sendReply}>
+              {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS.send} size={18} />}
+            </button>
           </div>
-          <p className="muted">{conv.windowOpen
-            ? `24-hour window open${conv.windowExpiresAt ? ` until ${new Date(conv.windowExpiresAt).toLocaleString('en-IN')}` : ''} — free-form reply allowed.`
-            : '24-hour window closed — free-form reply blocked by WhatsApp. Send an approved template below.'}</p>
-          <details className="panel template-send" open={!conv.windowOpen}>
+          </div>
+          {tplShown && <details className="panel template-send" open>
             <summary><strong>Send approved template</strong>
               <span className="muted"> Works outside the 24-hour window.</span></summary>
             <p className="muted">Fill each value — preview shows exactly what the customer gets.</p>
@@ -1870,9 +1947,59 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
               }, 'Template sent. Bot paused for this thread.')}>Send template</button>
             </div>
             {templates.length === 0 && <p className="muted">No approved templates for this project yet — submit the template pack in Templates and wait for Meta approval.</p>}
-          </details>
+          </details>}
         </>}
     </section>
+    {conv && detailsOpen && (
+      <aside className="customer-panel" aria-label="Customer details">
+        <div className="customer-panel-head">
+          <strong>Customer</strong>
+          <IconBtn icon="x" label="Hide customer details" onClick={() => setDetailsOpen(false)} />
+        </div>
+        <div className="customer-card">
+          <Avatar name={conv.contactName || conv.contactWaId} size="lg" />
+          <strong>{conv.contactName || `+${conv.contactWaId}`}</strong>
+          <span className="muted">+{conv.contactWaId}</span>
+          <span className="customer-actions">
+            <button type="button" className="ghost mini" onClick={() => {
+              void navigator.clipboard?.writeText(`+${conv.contactWaId || ''}`).catch(() => {});
+              setMsg('Phone number copied.');
+            }}><Icon d={ACTION_ICONS.copy} size={14} /> Copy number</button>
+            <a className="ghost mini btn-link" href={`https://wa.me/${conv.contactWaId || ''}`}
+              target="_blank" rel="noreferrer">Open in WhatsApp</a>
+          </span>
+        </div>
+        <label className="field customer-assign"><span>Assign to</span>
+          <select value={conv.assignedTo || ''} disabled={busy} onChange={(e) => act(
+            () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { assignedTo: e.target.value || null } }),
+            'Assignment updated.')}>
+            <option value="">Unassigned</option>
+            {users.map((u) => <option key={u.id} value={u.email}>{u.email} ({u.role})</option>)}
+            {!isAdmin && meEmail && <option value={meEmail}>{meEmail} (me)</option>}
+            {!isAdmin && conv.assignedTo && conv.assignedTo !== meEmail &&
+              <option value={conv.assignedTo}>{conv.assignedTo}</option>}
+          </select>
+        </label>
+        <dl className="customer-facts">
+          <div><dt>Status</dt><dd>{humanStatus(conv.status)}</dd></div>
+          <div><dt>Bot</dt><dd>{conv.botPaused ? `Paused${conv.botPausedBy ? ` by ${conv.botPausedBy.split('@')[0]}` : ''}` : 'Replying'}</dd></div>
+          <div><dt>Opt-in</dt><dd>{conv.contactOptedIn ? 'Opted in' : 'STOP (opted out)'}</dd></div>
+          <div><dt>24h window</dt><dd>{conv.windowOpen
+            ? `Open${conv.windowExpiresAt ? ` until ${fmtWhen(conv.windowExpiresAt)}` : ''}` : 'Closed'}</dd></div>
+          <div><dt>Last customer msg</dt><dd>{fmtWhen(conv.lastInboundAt)}</dd></div>
+          <div><dt>Assigned</dt><dd>{conv.assignedTo || 'Unassigned'}</dd></div>
+        </dl>
+        <div className="customer-panel-actions">
+          <button type="button" className="ghost" disabled={busy} onClick={() => act(
+            () => api(`/conversations/${conv.id}/handoff`, { method: 'POST', body: { paused: !conv.botPaused } }),
+            conv.botPaused ? 'Bot resumed.' : 'Bot paused — human handoff.')}>
+            {conv.botPaused ? 'Resume bot' : 'Pause bot'}</button>
+          <button type="button" className="ghost" disabled={busy} onClick={() => act(
+            () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { status: conv.status === 'open' ? 'closed' : 'open' } }),
+            conv.status === 'open' ? 'Conversation closed.' : 'Conversation reopened.')}>
+            {conv.status === 'open' ? 'Close chat' : 'Reopen chat'}</button>
+        </div>
+      </aside>)}
     </div>
   </section>);
 }
