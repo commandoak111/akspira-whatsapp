@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { api, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT } from './api';
+import { api, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT } from './api';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
   pollDelayMs, readyToExchange, signupReducer,
@@ -106,6 +106,40 @@ function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => vo
     <div className="error error-banner" role="alert">
       <span>{message}</span>
       {onRetry && <button type="button" className="ghost mini" onClick={onRetry}>Try again</button>}
+    </div>
+  );
+}
+
+/**
+ * Render cold-start + offline banner. Free hosting sleeps when idle, so
+ * the first request can take up to a minute — say so plainly instead of
+ * leaving a silent spinner that looks broken (and invites double taps).
+ * Driven by WAKING_EVENT from the API client; offline wins over waking.
+ */
+function WakingBanner() {
+  const [waking, setWaking] = useState(false);
+  const [offline, setOffline] = useState(!navigator.onLine);
+  useEffect(() => {
+    const onWaking = (e: Event) =>
+      setWaking((e as CustomEvent<WakingDetail>).detail?.phase === 'waking');
+    const onOnline = () => setOffline(false);
+    const onOffline = () => setOffline(true);
+    window.addEventListener(WAKING_EVENT, onWaking);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener(WAKING_EVENT, onWaking);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+  if (!offline && !waking) return null;
+  return (
+    <div className="waking-banner" role="status" aria-live="polite">
+      <span className="waking-spinner" aria-hidden="true" />
+      <span>{offline
+        ? 'You are offline. Reconnect to continue — nothing is being sent right now.'
+        : 'Waking the server… it sleeps when idle, so the first load can take up to a minute. Please wait — no need to tap again.'}</span>
     </div>
   );
 }
@@ -273,7 +307,7 @@ export default function App() {
     return () => window.removeEventListener(SUSPENDED_EVENT, on);
   }, []);
 
-  if (!token) return <AuthScreen onAuthed={() => setToken(getAccessToken())} />;
+  if (!token) return (<><WakingBanner /><AuthScreen onAuthed={() => setToken(getAccessToken())} /></>);
 
   const project = projects.find((x) => x.id === projectId) || projects[0] || null;
   const isAdmin = me?.user.role === 'owner' || me?.user.role === 'admin';
@@ -301,7 +335,8 @@ export default function App() {
   }
 
   const effectiveRoute: Route = visibleRoutes.includes(route) ? route : 'dashboard';
-  return (
+  return (<>
+    <WakingBanner />
     <div className="shell">
       <a className="skip-link" href="#main-content">Skip to content</a>
       <aside>
@@ -380,10 +415,13 @@ export default function App() {
         </Modal>
       )}
     </div>
-  );
+  </>);
 }
 
 function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
+  // Start waking a sleeping Render instance while the user types, so
+  // login itself is less likely to eat the full cold start.
+  useEffect(() => { wakeServer(); }, []);
   const inviteTokenFromUrl = new URLSearchParams(
     window.location.hash.split('?')[1] || '').get('token') || '';
   const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset' | 'invite'>(
@@ -782,13 +820,19 @@ function InboxPage({ projectId, onUnread, meEmail, isAdmin }: { projectId: strin
   }, [projectId]);
   useEffect(() => {
     if (!live) return;
+    // Never stack polls: during a Render wake a GET can run ~45s, and
+    // firing every 5s regardless would pile up requests (and rate-limit
+    // budget) against a server that is still booting.
+    let polling = false;
     const timer = setInterval(() => {
-      if (document.hidden) return;
-      loadList().catch(() => {});
+      if (document.hidden || polling || !navigator.onLine) return;
+      polling = true;
+      const jobs: Array<Promise<unknown>> = [loadList().catch(() => {})];
       if (selected) {
-        api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${selected}`)
-          .then(setThread).catch(() => {});
+        jobs.push(api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${selected}`)
+          .then(setThread).catch(() => {}));
       }
+      void Promise.allSettled(jobs).finally(() => { polling = false; });
     }, 5000);
     return () => clearInterval(timer);
   }, [live, selected, projectId, filter, debouncedSearch, triage]); // eslint-disable-line

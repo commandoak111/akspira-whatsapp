@@ -263,7 +263,7 @@ test('team-a webhook: flow failure un-marks dedupe; retry answers without double
     };
     const first = await app.call('POST', '/webhook', raw, undefined, { 'x-hub-signature-256': signMeta(raw) });
     assert.equal(first.status, 500);
-    assert.deepEqual(Object.keys(first.json).sort(), ['error', 'message'], 'consistent error shape, no internals');
+    assert.deepEqual(Object.keys(first.json).sort(), ['error', 'message', 'requestId'], 'consistent error shape, no internals');
     assert.equal(app.ctx.store.processedMetaMessageIds.has('wamid.team-a-flowfail'), false);
     const retry = await app.call('POST', '/webhook', raw, undefined, { 'x-hub-signature-256': signMeta(raw) });
     assert.equal(retry.status, 200);

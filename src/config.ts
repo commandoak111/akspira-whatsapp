@@ -62,7 +62,7 @@ export interface AppConfig {
   maxBodyBytes: number;
   /** Webhook events older than this are ignored as replays. 0 = disabled. */
   webhookMaxEventAgeSeconds: number;
-  /** Password-reset email provider: 'console' (dev log) | 'none'. Real SMTP/SES is a later wiring. */
+  /** Email provider: console|none (mock defaults) | http/resend | ses | smtp. Live only when env-configured. */
   emailProvider: string;
   emailFrom: string | null;
   /**
@@ -83,6 +83,22 @@ export interface AppConfig {
   freeServiceMessagesPerMonth: number;
   /** True only after owner verifies rates vs current Meta pricing. Default false. */
   metaRatesVerified: boolean;
+  /**
+   * GST recovery mode (BILLING_GST_MODE). Default 'invoice_only' (SAFE):
+   * wallet debits the ex-GST whole-paise rate and GST appears only as an
+   * invoice breakup. 'wallet' debits rate+GST per message. Owner/CA must
+   * confirm treatment before switching; invalid values fall back to
+   * invoice_only and fail the production guard.
+   */
+  gstMode: 'invoice_only' | 'wallet';
+  /** Per-message wallet debit (whole paise) after GST mode is applied. */
+  walletDebitRatesPaise: Record<'service' | 'utility' | 'marketing' | 'authentication', number>;
+  /** Invoice seller identity (GSTIN unset = document is NOT a tax invoice). */
+  invoiceSellerName: string;
+  invoiceSellerGstin: string | null;
+  invoiceSellerStateCode: string | null;
+  /** How invoice GST splits when place of supply is not captured per buyer. */
+  invoiceGstSplit: 'undetermined' | 'cgst_sgst' | 'igst';
   /** Slice 3 billing. */
   trialDays: number;
   lowBalanceThresholdPaise: number;
@@ -91,11 +107,15 @@ export interface AppConfig {
   /** HMAC secret for payment-provider webhooks. Null = webhook endpoint disabled. */
   paymentWebhookSecret: string | null;
   /** Slice 3 storage/email adapters (mock-safe defaults). */
-  storageProvider: string; // memory | s3
+  storageProvider: string; // memory | s3 | r2 (r2 = s3 adapter + R2 endpoint)
   s3Bucket: string | null; s3Region: string; s3Endpoint: string | null;
   s3AccessKeyId: string | null; s3SecretAccessKey: string | null;
+  s3SessionToken: string | null;
   emailApiKey: string | null; emailApiBaseUrl: string | null;
   sesRegion: string; sesAccessKeyId: string | null; sesSecretAccessKey: string | null;
+  smtpHost: string | null; smtpPort: number; smtpSecure: boolean;
+  smtpUser: string | null; smtpPass: string | null;
+  smtpStartTls: 'auto' | 'required' | 'off'; smtpTimeoutMs: number; smtpAllowInsecureAuth: boolean;
 }
 
 
@@ -130,6 +150,25 @@ function loadRates(env: NodeJS.ProcessEnv) {
   };
 }
 
+/** BILLING_GST_MODE parse: only exact 'wallet' opts in; anything else is the safe default. */
+export function parseGstMode(raw: string | undefined): 'invoice_only' | 'wallet' {
+  return (raw || '').trim().toLowerCase() === 'wallet' ? 'wallet' : 'invoice_only';
+}
+
+/** Whole-paise debit per category for a GST mode (invoice_only = ex-GST rate unchanged). */
+export function walletDebitRates(
+  ratesPaise: Record<'service' | 'utility' | 'marketing' | 'authentication', number>,
+  gstMode: 'invoice_only' | 'wallet', gstRatePercent: number,
+) {
+  const f = gstMode === 'wallet' ? 1 + Math.max(0, gstRatePercent) / 100 : 1;
+  return {
+    service: Math.round(ratesPaise.service * f),
+    utility: Math.round(ratesPaise.utility * f),
+    marketing: Math.round(ratesPaise.marketing * f),
+    authentication: Math.round(ratesPaise.authentication * f),
+  };
+}
+
 /** Parse a bounded integer env var; invalid values fall back, never NaN. */
 export function intEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
   if (raw === undefined || raw.trim() === '') return fallback;
@@ -148,14 +187,29 @@ export function parseTrustProxyHops(raw: string | undefined): number {
   return Number.isInteger(n) && n > 0 && n <= 10 ? n : 0;
 }
 
+/**
+ * Normalise a secret copied into a hosting dashboard (Render etc.):
+ * trim surrounding whitespace/newlines and one pair of surrounding
+ * quotes. Copy-paste from docs/terminals commonly adds these, which
+ * silently breaks exact-match checks (Meta webhook verify 403) while
+ * the value looks correct in the dashboard.
+ */
+export function normalizeSecret(raw: string | undefined): string {
+  let v = (raw ?? '').trim();
+  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+    v = v.slice(1, -1).trim();
+  }
+  return v;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     port: Number(env.PORT || 4174),
     nodeEnv: (env.NODE_ENV || 'development').toLowerCase(),
     allowFlowSimulate: env.NODE_ENV !== 'production' && env.ALLOW_FLOW_SIMULATE !== 'false',
-    jwtSecret: env.JWT_SECRET || 'dev-only-change-me',
-    webhookVerifyToken: env.WEBHOOK_VERIFY_TOKEN || 'dev-only-verify-token',
-    metaAppSecret: env.META_APP_SECRET || 'dev-only-app-secret',
+    jwtSecret: normalizeSecret(env.JWT_SECRET) || 'dev-only-change-me',
+    webhookVerifyToken: normalizeSecret(env.WEBHOOK_VERIFY_TOKEN) || 'dev-only-verify-token',
+    metaAppSecret: normalizeSecret(env.META_APP_SECRET) || 'dev-only-app-secret',
     databaseUrl: env.DATABASE_URL || null,
     redisUrl: env.REDIS_URL || null,
     metaAccessToken: env.META_ACCESS_TOKEN || null,
@@ -170,7 +224,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     idempotencyMaxRecords: intEnv(env.IDEMPOTENCY_MAX_RECORDS, 10_000, 10, 1_000_000),
     metaGraphVersion: env.META_GRAPH_VERSION || 'v21.0',
     metaApiBaseUrl: env.META_API_BASE_URL || 'https://graph.facebook.com',
-    tokenEncryptionKey: env.TOKEN_ENCRYPTION_KEY || null,
+    tokenEncryptionKey: normalizeSecret(env.TOKEN_ENCRYPTION_KEY) || null,
     devMode: env.DEV_MODE === 'true',
     broadcastRatePerMinute: Math.max(1, Number(env.BROADCAST_RATE_PER_MINUTE || 60)),
     metaAppId: env.META_APP_ID || null,
@@ -183,21 +237,45 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     emailFrom: env.EMAIL_FROM || null,
     ...loadRates(env),
     metaRatesVerified: env.META_RATES_VERIFIED === 'true',
+    gstMode: parseGstMode(env.BILLING_GST_MODE),
+    walletDebitRatesPaise: walletDebitRates(
+      loadRates(env).messageRatesPaise, parseGstMode(env.BILLING_GST_MODE),
+      Math.max(0, Number(env.META_GST_RATE_PERCENT ?? 18))),
+    invoiceSellerName: (env.INVOICE_SELLER_NAME || 'Akspira').trim() || 'Akspira',
+    invoiceSellerGstin: (env.INVOICE_SELLER_GSTIN || '').trim().toUpperCase() || null,
+    invoiceSellerStateCode: (env.INVOICE_SELLER_STATE_CODE || '').trim() || null,
+    invoiceGstSplit: (['cgst_sgst', 'igst'].includes((env.INVOICE_GST_SPLIT || '').trim().toLowerCase())
+      ? (env.INVOICE_GST_SPLIT as string).trim().toLowerCase()
+      : 'undetermined') as AppConfig['invoiceGstSplit'],
     trialDays: Math.max(0, Number(env.TRIAL_DAYS ?? 14)),
     lowBalanceThresholdPaise: Math.max(0, Number(env.LOW_BALANCE_THRESHOLD_PAISE ?? 20_000)),
     platformAdminEmails: (env.PLATFORM_ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
-    paymentWebhookSecret: env.PAYMENT_WEBHOOK_SECRET || null,
+    paymentWebhookSecret: normalizeSecret(env.PAYMENT_WEBHOOK_SECRET) || null,
     storageProvider: (env.STORAGE_PROVIDER || 'memory').toLowerCase(),
     s3Bucket: env.S3_BUCKET || null,
-    s3Region: env.S3_REGION || 'ap-south-1',
+    // R2 signs with region 'auto'; default to it when an R2 endpoint is set
+    // and no explicit region was given (ap-south-1 would fail R2 SigV4).
+    s3Region: env.S3_REGION
+      || ((env.S3_ENDPOINT || '').includes('r2.cloudflarestorage.com') ? 'auto' : 'ap-south-1'),
     s3Endpoint: env.S3_ENDPOINT || null,
     s3AccessKeyId: env.S3_ACCESS_KEY_ID || null,
     s3SecretAccessKey: env.S3_SECRET_ACCESS_KEY || null,
+    s3SessionToken: env.S3_SESSION_TOKEN || null,
     emailApiKey: env.EMAIL_API_KEY || null,
     emailApiBaseUrl: env.EMAIL_API_BASE_URL || null,
     sesRegion: env.SES_REGION || env.S3_REGION || 'ap-south-1',
     sesAccessKeyId: env.SES_ACCESS_KEY_ID || null,
     sesSecretAccessKey: env.SES_SECRET_ACCESS_KEY || null,
+    smtpHost: env.SMTP_HOST || null,
+    smtpPort: intEnv(env.SMTP_PORT, env.SMTP_SECURE === 'true' ? 465 : 587, 1, 65535),
+    smtpSecure: env.SMTP_SECURE === 'true',
+    smtpUser: env.SMTP_USER || null,
+    smtpPass: env.SMTP_PASS || null,
+    smtpStartTls: (['auto', 'off'].includes((env.SMTP_STARTTLS || '').trim().toLowerCase())
+      ? (env.SMTP_STARTTLS as string).trim().toLowerCase()
+      : 'required') as AppConfig['smtpStartTls'],
+    smtpTimeoutMs: intEnv(env.SMTP_TIMEOUT_MS, 15_000, 1000, 120_000),
+    smtpAllowInsecureAuth: env.SMTP_ALLOW_INSECURE_AUTH === 'true',
   };
 }
 
@@ -212,7 +290,7 @@ export function productionConfigProblems(env: NodeJS.ProcessEnv = process.env): 
   if (env.NODE_ENV !== 'production') return [];
   const problems: string[] = [];
   const need = (name: string, minLen = 1) => {
-    const v = env[name];
+    const v = normalizeSecret(env[name]);
     if (!v || DEV_DEFAULTS.has(v) || v.startsWith('CHANGE_ME')) problems.push(`${name} is missing or still a placeholder`);
     else if (v.length < minLen) problems.push(`${name} must be at least ${minLen} characters`);
   };
@@ -234,8 +312,19 @@ export function productionConfigProblems(env: NodeJS.ProcessEnv = process.env): 
   if (env.TRUST_PROXY !== undefined && env.TRUST_PROXY.trim() !== '' && parseTrustProxyHops(env.TRUST_PROXY) === 0
     && !['false', '0'].includes(env.TRUST_PROXY.trim().toLowerCase())) problems.push('TRUST_PROXY must be true, false, or a positive hop count (1 = Render only, 2 = Cloudflare + Render)');
   if (env.META_ACCESS_TOKEN && !env.META_PLATFORM_PHONE_NUMBER_ID) problems.push('META_ACCESS_TOKEN is set without META_PLATFORM_PHONE_NUMBER_ID: the env token must be bound to the platform-owned number, never usable for tenant-typed phoneNumberIds');
-  if (env.EMAIL_PROVIDER && !['console','none','http','resend','ses'].includes(env.EMAIL_PROVIDER.toLowerCase())) problems.push('EMAIL_PROVIDER must be console|none|http|resend|ses');
-  if ((env.STORAGE_PROVIDER || 'memory').toLowerCase() === 's3' && (!env.S3_BUCKET || !env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY)) problems.push('STORAGE_PROVIDER=s3 requires S3_BUCKET + S3_ACCESS_KEY_ID + S3_SECRET_ACCESS_KEY');
+  if (env.EMAIL_PROVIDER && !['console','none','http','resend','ses','smtp'].includes(env.EMAIL_PROVIDER.toLowerCase())) problems.push('EMAIL_PROVIDER must be console|none|http|resend|ses|smtp');
+  const emailKind = (env.EMAIL_PROVIDER || 'console').toLowerCase();
+  if (['http', 'resend'].includes(emailKind) && (!env.EMAIL_API_KEY || !env.EMAIL_FROM)) problems.push('EMAIL_PROVIDER=http|resend requires EMAIL_API_KEY + EMAIL_FROM');
+  if (emailKind === 'ses' && (!env.EMAIL_FROM || !env.SES_ACCESS_KEY_ID || !env.SES_SECRET_ACCESS_KEY)) problems.push('EMAIL_PROVIDER=ses requires EMAIL_FROM + SES_ACCESS_KEY_ID + SES_SECRET_ACCESS_KEY');
+  if (emailKind === 'smtp' && (!env.SMTP_HOST || !env.EMAIL_FROM)) problems.push('EMAIL_PROVIDER=smtp requires SMTP_HOST + EMAIL_FROM');
+  if (emailKind === 'smtp' && Boolean(env.SMTP_USER) !== Boolean(env.SMTP_PASS)) problems.push('SMTP_USER and SMTP_PASS must be set together (or both unset for an unauthenticated relay)');
+  const storageKind = (env.STORAGE_PROVIDER || 'memory').toLowerCase();
+  if (!['memory', 's3', 'r2'].includes(storageKind)) problems.push('STORAGE_PROVIDER must be memory|s3|r2');
+  if (['s3', 'r2'].includes(storageKind) && (!env.S3_BUCKET || !env.S3_ACCESS_KEY_ID || !env.S3_SECRET_ACCESS_KEY)) problems.push('STORAGE_PROVIDER=s3|r2 requires S3_BUCKET + S3_ACCESS_KEY_ID + S3_SECRET_ACCESS_KEY');
+  if (storageKind === 'r2' && !env.S3_ENDPOINT) problems.push('STORAGE_PROVIDER=r2 requires S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com');
+  if (env.BILLING_GST_MODE && !['invoice_only', 'wallet'].includes(env.BILLING_GST_MODE.trim().toLowerCase())) problems.push('BILLING_GST_MODE must be invoice_only (default, safe) or wallet');
+  if (env.INVOICE_GST_SPLIT && !['undetermined', 'cgst_sgst', 'igst'].includes(env.INVOICE_GST_SPLIT.trim().toLowerCase())) problems.push('INVOICE_GST_SPLIT must be undetermined|cgst_sgst|igst');
+  if (env.INVOICE_SELLER_GSTIN && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(env.INVOICE_SELLER_GSTIN.trim().toUpperCase())) problems.push('INVOICE_SELLER_GSTIN does not look like a 15-character GSTIN');
   return problems;
 }
 

@@ -198,3 +198,33 @@ English:
   limits apply. Pace first sends.
 - Any per-message rate as final until verified in Meta's own dashboard for
   that account (research rates are a planning basis, flagged verify).
+
+
+## 5. Day-1 vertical packs in code (dental / boutique / salon)
+
+`src/modules/day1-packs.ts` ships JSON-shaped packs (`DAY1_PACKS`) plus
+`validateDay1Pack` / `parseDay1Pack` / `importDay1Pack`. Importing a pack
+into a project provisions the generic pack (§2 names) **plus** three
+vertical templates, a flow record and saved replies — all templates
+**pending**, re-import is a no-op and never resets Meta approval state.
+Sample settings/products are applied only on explicit opt-in (mock demo,
+or owner-confirmed); demo self-approval outside the local mock seed is
+rejected in code. There is no HTTP/UI import button yet — onboarding calls
+the function (or the demo seed does) until that surface is built.
+
+| Vertical | Extra templates (category) | Audience tags |
+|---|---|---|
+| Dental | `cleaning_due_reminder` (marketing), `post_treatment_care` (utility), `winback_checkup_offer` (marketing) | regular, cleaning-due, braces |
+| Boutique | `new_collection_alert` (marketing), `order_ready_pickup` (utility), `stitching_ready_reminder` (utility) | regular, new-collection, stitching |
+| Salon | `rebook_reminder_offer` (marketing), `package_balance_reminder` (utility), `bridal_enquiry_followup` (marketing) | regular, rebook-due, bridal, package |
+
+Validation mirrors §3 before any write: lowercase_underscore names, no
+generic-pack collision, sequential `{{1}}..{{n}}` each once with matching
+`paramLabels` + realistic `sampleParams`, marketing bodies carry the STOP
+line, no `!!!`/shortened links, body ≤1024 chars and never starting/ending
+with a variable. Bodies are Tanglish (Roman Tamil) like the generic pack —
+submit under the language you declare and expect Meta to judge category
+and approval (§1/§4 still apply; budget review/win-back/rebook as
+marketing). Each pack also carries a `guidedDemo` talk track and a
+`sampleNote`; sample prices/address/review link must be replaced with the
+owner's real details before live use.

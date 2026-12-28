@@ -564,3 +564,13 @@ h2{margin-bottom:12px}
   .actions button{min-height:42px}
   .page>.muted{margin-top:-4px}
 }
+
+/* ---------- Team D: Render wake / offline banner ---------- */
+.waking-banner{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:90;
+  display:flex;gap:10px;align-items:center;max-width:min(560px,calc(100vw - 24px));
+  background:#fff8ec;color:var(--ink);border:1px solid #ecd9ae;border-left:4px solid var(--marigold);
+  border-radius:12px;padding:11px 14px;font-size:13.5px;line-height:1.45;box-shadow:var(--shadow-lg)}
+.waking-spinner{flex:0 0 auto;width:16px;height:16px;border-radius:50%;
+  border:2.5px solid #ecd9ae;border-top-color:var(--brand);animation:waking-spin .8s linear infinite}
+@keyframes waking-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.waking-spinner{animation:none}}

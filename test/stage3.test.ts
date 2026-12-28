@@ -25,17 +25,18 @@ function fakePool() {
     async query(text: string, params: unknown[] = []) {
       queries.push({ text, params });
       const t = text.trim().toLowerCase();
-      if (t.startsWith('--') || t.startsWith('create table') || t.startsWith('alter table') || t.startsWith('create index') || t.startsWith('create extension')) {
+      if (['begin','commit','rollback'].includes(t) || t.startsWith('select pg_advisory') || t.startsWith('--') || t.startsWith('create table') || t.startsWith('alter table') || t.startsWith('create index') || t.startsWith('create extension')) {
         return { rows: [] };
       }
-      if (t.startsWith('select name from schema_migrations')) {
+      if (t.startsWith('select name') && t.includes('from schema_migrations')) {
         return { rows: [...table('schema_migrations').values()] };
       }
       const insMig = t.match(/^insert into schema_migrations/);
       if (insMig) {
-        table('schema_migrations').set(String(params[0]), { name: params[0] });
+        table('schema_migrations').set(String(params[0]), { name: params[0], checksum: params[1] ?? null });
         return { rows: [] };
       }
+      if (t.startsWith('update schema_migrations')) { const r=table('schema_migrations').get(String(params[1])); if(r) r.checksum=params[0]; return {rows:[]}; }
       const ins = text.match(/insert into (\w+) \(([^)]+)\) values/i);
       if (ins) {
         const cols = ins[2].split(',').map((c) => c.trim());

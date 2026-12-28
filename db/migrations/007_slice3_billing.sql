@@ -11,9 +11,14 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS plan_assigned_by text;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS plan_assigned_at timestamptz;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS suspended_reason text;
 -- Pre-billing tenants keep working: backfill as active (new registrations
--- are set to trial by the app layer).
+-- are set to trial by the app layer, always with trial_ends_at set). The
+-- subscription_status='trial' guard (Team B, 2026-12-29) makes a re-apply
+-- safe: without it, re-running this file would flip a later-suspended
+-- pre-billing tenant (plan_assigned_by/trial_ends_at still NULL) back to
+-- active.
 UPDATE tenants SET subscription_status = 'active'
-  WHERE plan_assigned_by IS NULL AND trial_ends_at IS NULL;
+  WHERE subscription_status = 'trial'
+    AND plan_assigned_by IS NULL AND trial_ends_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS billing_orders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

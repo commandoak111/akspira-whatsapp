@@ -31,7 +31,7 @@ import { createEmailProvider } from './modules/email.service.ts';
 import { BillingService } from './modules/billing.service.ts';
 import { createMediaStorage } from './modules/storage.service.ts';
 import { hashPassword } from './core/password.ts';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { BusinessSettingsService } from './modules/business-settings.service.ts';
 import { BookingsService } from './modules/bookings.service.ts';
 import { TemplatePackService, bookingTemplateParams } from './modules/template-pack.service.ts';
@@ -70,7 +70,8 @@ export interface AppContext {
   billing: BillingService;
   /** Stage 3: set when DATABASE_URL configured; write-through to Postgres. */
   persister: StorePersister | null;
-  ready: () => Promise<{ ok: boolean; store: string; queue: string; checks: Record<string, string> }>;
+  ready: () => Promise<{ ok: boolean; store: string; queue: string; checks: Record<string, string>; durationMs: number }>;
+
 }
 
 export interface ContextOptions {
@@ -81,11 +82,31 @@ export interface ContextOptions {
   pgPool?: PgPoolLike;
 }
 
+/** Per-dependency budget for /ready probes (Team D monitoring). */
+export const READY_CHECK_TIMEOUT_MS = 3_000;
+class ReadyTimeoutError extends Error {}
+function isReadyTimeout(e: unknown): boolean { return e instanceof ReadyTimeoutError; }
+async function withReadyTimeout<T>(p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ReadyTimeoutError('ready check timed out')), READY_CHECK_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } finally { if (timer) clearTimeout(timer); }
+}
+
 export function createContext(config: AppConfig = loadConfig(), opts: ContextOptions = {}): AppContext {
   const store = new Store();
   const queue = opts.queue || createQueue(config.redisUrl);
-  const wallet = new WalletService(store, config.messageRatesPaise,
-    { freeServicePerMonth: config.freeServiceMessagesPerMonth });
+  // Wallet + campaign costs use GST-mode debit rates so preview == debit;
+  // messageRatesPaise stays the ex-GST canonical rate for display/reports.
+  const wallet = new WalletService(store, config.walletDebitRatesPaise,
+    { freeServicePerMonth: config.freeServiceMessagesPerMonth,
+      gstMode: config.gstMode, gstRatePercent: config.metaGstRatePercent });
   const billing = new BillingService(store, wallet, {
     trialDays: config.trialDays,
     lowBalanceThresholdPaise: config.lowBalanceThresholdPaise,
@@ -95,6 +116,12 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
     rates: config.messageRatesPaise,
     ratesMilliPaise: config.messageRatesMilliPaise,
     gstRatePercent: config.metaGstRatePercent,
+    gstMode: config.gstMode,
+    walletDebitRatesPaise: config.walletDebitRatesPaise,
+    invoiceSellerName: config.invoiceSellerName,
+    invoiceSellerGstin: config.invoiceSellerGstin,
+    invoiceSellerStateCode: config.invoiceSellerStateCode,
+    invoiceGstSplit: config.invoiceGstSplit,
   });
   const auth = new AuthService(store, config.jwtSecret, {
     devMode: config.devMode,
@@ -102,6 +129,10 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
       from: config.emailFrom, apiKey: config.emailApiKey, apiBaseUrl: config.emailApiBaseUrl,
       sesRegion: config.sesRegion, sesAccessKeyId: config.sesAccessKeyId,
       sesSecretAccessKey: config.sesSecretAccessKey,
+      smtpHost: config.smtpHost, smtpPort: config.smtpPort, smtpSecure: config.smtpSecure,
+      smtpUser: config.smtpUser, smtpPass: config.smtpPass,
+      smtpStartTls: config.smtpStartTls, smtpTimeoutMs: config.smtpTimeoutMs,
+      smtpAllowInsecureAuth: config.smtpAllowInsecureAuth,
     }),
     publicBaseUrl: config.publicBaseUrl, trialDays: config.trialDays,
     platformAdminEmails: config.platformAdminEmails,
@@ -134,11 +165,12 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
   const flow = new FlowEngine(store, contacts, sender, queue, settings, bookings, templatePack);
   const webhook = new WebhookService(store, contacts, flow, config.webhookVerifyToken, config.metaAppSecret,
     { maxEventAgeSeconds: config.webhookMaxEventAgeSeconds });
-  const campaigns = new CampaignsService(store, contacts, sender, wallet, queue, config.messageRatesPaise,
+  const campaigns = new CampaignsService(store, contacts, sender, wallet, queue, config.walletDebitRatesPaise,
     { ratePerMinute: config.broadcastRatePerMinute, settings, billing,
       ratesMilliPaise: config.messageRatesMilliPaise,
       gstRatePercent: config.metaGstRatePercent,
-      metaRatesVerified: config.metaRatesVerified });
+      metaRatesVerified: config.metaRatesVerified,
+      gstMode: config.gstMode });
   const templateSync = new TemplateSyncService(store, contacts, sender);
   const contactsCsv = new ContactsCsvService(store, contacts);
   const reports = new ReportsService(store, config.messageRatesPaise,
@@ -194,27 +226,39 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
     settings, bookings, templatePack, billing,
     persister: null,
     ready: async () => {
+      // Team D: each dependency check is time-bounded and they run in
+      // parallel — a hung Postgres/Redis must make /ready answer 503
+      // quickly (so monitors/Render see "not ready"), never hang the
+      // probe itself. Check values stay coarse ('down', 'down: timeout'):
+      // no hostnames, URLs or driver errors leak to unauthenticated
+      // callers; detail goes to the server log only.
+      const started = Date.now();
       const checks: Record<string, string> = {};
-      let ok = true;
-      if (ctxRef.persister) {
-        try { await ctxRef.persister.check(); checks.store = 'ok'; }
+      const checkStore = async (): Promise<boolean> => {
+        if (!ctxRef.persister) { checks.store = 'in-memory'; return true; }
+        try { await withReadyTimeout(ctxRef.persister.check()); checks.store = 'ok'; return true; }
         catch (e) {
-          ok = false; checks.store = 'down';
+          checks.store = isReadyTimeout(e) ? 'down: timeout' : 'down';
           logger.error('ready.store_down', { error: e instanceof Error ? e.message : 'unknown' });
+          return false;
         }
-      } else checks.store = 'in-memory';
-      if (config.redisUrl) {
+      };
+      const checkQueue = async (): Promise<boolean> => {
+        if (!config.redisUrl) { checks.queue = 'in-memory'; return true; }
         try {
-          const pong = queue.ping ? await queue.ping() : false;
+          const pong = queue.ping ? await withReadyTimeout(queue.ping()) : false;
           checks.queue = pong ? 'ok' : 'down: no PONG';
-          if (!pong) ok = false;
+          return pong;
         } catch (e) {
-          ok = false; checks.queue = 'down';
+          checks.queue = isReadyTimeout(e) ? 'down: timeout' : 'down';
           logger.error('ready.queue_down', { error: e instanceof Error ? e.message : 'unknown' });
+          return false;
         }
-      } else checks.queue = 'in-memory';
+      };
+      const [storeOk, queueOk] = await Promise.all([checkStore(), checkQueue()]);
       return {
-        ok,
+        durationMs: Date.now() - started,
+        ok: storeOk && queueOk,
         store: ctxRef.persister ? 'postgres' : 'in-memory',
         queue: config.redisUrl ? 'redis/bullmq' : 'in-memory',
         checks,
@@ -277,6 +321,10 @@ export const SECURITY_HEADERS: Record<string, string> = {
   'strict-transport-security': 'max-age=31536000; includeSubDomains',
   'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=()',
   'x-permitted-cross-domain-policies': 'none',
+  // API serves JSON/CSV/legal HTML only and never opens popups, so strict
+  // COOP is safe here (the WEB app needs same-origin-allow-popups instead,
+  // for the FB.login Embedded Signup popup — see web/public/_headers).
+  'cross-origin-opener-policy': 'same-origin',
 };
 
 /** CORS: echo origin only if allowlisted (empty allowlist = dev '*'). */
@@ -294,6 +342,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown,
     ...(allow ? { 'access-control-allow-origin': allow, vary: 'Origin' } : {}),
     'access-control-allow-headers': 'content-type,authorization,idempotency-key',
     'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
+    'access-control-expose-headers': 'x-request-id',
     ...extraHeaders,
   });
   res.end(JSON.stringify(body));
@@ -369,6 +418,18 @@ export function createHandler(ctx: AppContext) {
   // for the multi-instance Redis caveat.
   const rateLimiter = new FixedWindowRateLimiter();
   return async (req: IncomingMessage, res: ServerResponse) => {
+    // Correlation id on every response (x-request-id header + error
+    // bodies) so a user-reported "ref xxxxxxxx" matches one log line.
+    // Server-generated only — a client-supplied id is never echoed into
+    // logs (log-injection / spoofed correlation).
+    const requestId = randomUUID();
+    const requestStartedAt = Date.now();
+    const logPath = (req.url || '/').split('?')[0];
+    try { res.setHeader('x-request-id', requestId); } catch { /* mocked res in tests */ }
+    const logRequest = () => logger.info('http.request', {
+      requestId, method: req.method, path: logPath,
+      status: res.statusCode, ms: Date.now() - requestStartedAt,
+    });
     // Slice 3 write-through with failure surfacing: capture status/headers/body,
     // persist to Postgres BEFORE flushing on mutating requests. If persist
     // fails, a would-be success becomes 503 persistence_failed so clients
@@ -396,21 +457,21 @@ export function createHandler(ctx: AppContext) {
       if (ctx.persister && mutating) {
         ctx.persister.persist()
           .then(() => {
-            logger.info('http.request', { method: req.method, path: req.url, status: res.statusCode });
+            logRequest();
             flush();
           })
           .catch((e) => {
             logger.error('store.persist_failed', { error: e instanceof Error ? e.message : 'unknown' });
             if (res.statusCode < 400) {
               flush(503, JSON.stringify({
-                error: 'persistence_failed',
+                error: 'persistence_failed', requestId,
                 message: 'Write could not be persisted; please retry. No success was recorded.',
               }));
             } else flush();
           });
         return res;
       }
-      logger.info('http.request', { method: req.method, path: req.url, status: res.statusCode });
+      logRequest();
       return flush();
     };
     const url = new URL(req.url || '/', 'http://localhost');
@@ -439,11 +500,26 @@ export function createHandler(ctx: AppContext) {
       const publicPath = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
       if (publicPath === '/health' && (method === 'GET' || method === 'HEAD')) {
         if (method === 'HEAD') { res.writeHead(200, { 'content-type': 'application/json', ...SECURITY_HEADERS }); return res.end(); }
-        return json(200, { ok: true, service: 'akspira-whatsapp-ts', stage: APP_STAGE, version: APP_VERSION });
+        // Liveness only (process up) — no dependency checks, so a DB
+        // outage does not make Render kill/restart a healthy process.
+        // uptimeSeconds lets monitors tell "just woke from sleep"
+        // (small uptime) apart from a crash loop. Nothing sensitive:
+        // no env, host, counts or tenant data.
+        return json(200, {
+          ok: true, service: 'akspira-whatsapp-ts', stage: APP_STAGE, version: APP_VERSION,
+          uptimeSeconds: Math.floor(process.uptime()), time: new Date().toISOString(),
+        });
       }
-      if (publicPath === '/ready' && method === 'GET') {
+      if (publicPath === '/ready' && (method === 'GET' || method === 'HEAD')) {
         const r = await ctx.ready();
-        return json(r.ok ? 200 : 503, { ...r, stage: APP_STAGE, version: APP_VERSION });
+        if (method === 'HEAD') {
+          res.writeHead(r.ok ? 200 : 503, { 'content-type': 'application/json', ...SECURITY_HEADERS });
+          return res.end();
+        }
+        return json(r.ok ? 200 : 503, {
+          ...r, stage: APP_STAGE, version: APP_VERSION,
+          uptimeSeconds: Math.floor(process.uptime()), checkedAt: new Date().toISOString(),
+        });
       }
       if ((method === 'GET' || method === 'HEAD')
         && (publicPath === '/privacy' || publicPath === '/terms' || publicPath === '/data-deletion')) {
@@ -451,12 +527,12 @@ export function createHandler(ctx: AppContext) {
           : publicPath === '/terms' ? TERMS_HTML : DATA_DELETION_HTML;
         return sendHtml(res, html, method === 'HEAD');
       }
-      if (path === '/webhook' && method === 'GET') {
+      if (publicPath === '/webhook' && method === 'GET') {
         const challenge = ctx.webhook.handleVerify(url.searchParams);
-        res.writeHead(200, { 'content-type': 'text/plain', ...SECURITY_HEADERS });
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
         return res.end(challenge);
       }
-      const isWebhookPost = method === 'POST' && (path === '/webhook' || segPaymentWebhook(path));
+      const isWebhookPost = method === 'POST' && (publicPath === '/webhook' || segPaymentWebhook(path));
       if (!isWebhookPost) {
         // General per-IP ceiling before body parsing (shed load early),
         // plus a stricter bucket for credential endpoints.
@@ -472,7 +548,7 @@ export function createHandler(ctx: AppContext) {
         && /^\/projects\/[^/]+\/media\/(upload|resumable-upload)$/.test(path);
       const raw = (method === 'GET' || method === 'HEAD') ? ''
         : await readBody(req, isMediaUpload ? ctx.config.mediaMaxBodyBytes : ctx.config.maxBodyBytes);
-      if (path === '/webhook' && method === 'POST') {
+      if (publicPath === '/webhook' && method === 'POST') {
         const result = await ctx.webhook.handleEvent(raw, req.headers['x-hub-signature-256'] as string | undefined);
         return json(200, result);
       }
@@ -1216,10 +1292,10 @@ export function createHandler(ctx: AppContext) {
       }
       throw notFound(`No route ${method} ${path}`);
     } catch (err) {
-      if (err instanceof AppError) return sendJson(res, err.status, { error: err.code, message: err.message }, cors, err.headers || {});
-      if (err instanceof SyntaxError) return json(400, { error: 'bad_json', message: 'Request body is not valid JSON' });
-      logger.error('http.internal_error', { method, path, error: err instanceof Error ? err.message : 'unknown', ms: Date.now() - startedAt });
-      return json(500, { error: 'internal', message: 'Internal error' });
+      if (err instanceof AppError) return sendJson(res, err.status, { error: err.code, message: err.message, requestId }, cors, err.headers || {});
+      if (err instanceof SyntaxError) return json(400, { error: 'bad_json', message: 'Request body is not valid JSON', requestId });
+      logger.error('http.internal_error', { requestId, method, path, error: err instanceof Error ? err.message : 'unknown', ms: Date.now() - startedAt });
+      return json(500, { error: 'internal', message: 'Internal error', requestId });
     }
   };
 }

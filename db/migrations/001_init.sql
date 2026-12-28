@@ -1,15 +1,24 @@
 -- Akspira WhatsApp (TypeScript stack) — PostgreSQL schema, Stage 1
 -- Rule: every tenant-owned row carries tenant_id; every query scopes by it.
+-- Idempotent (Team B pre-approval, 2026-12-29): IF NOT EXISTS throughout, so
+-- re-applying the full 001-011 set is a no-op. This matters because
+-- docker-compose.yml also mounts db/migrations into Postgres
+-- docker-entrypoint-initdb.d (applied on first boot WITHOUT recording
+-- schema_migrations rows); the API migration runner then re-applies every
+-- file once to record it, and a non-idempotent 001 crashed that boot with
+-- 'relation "tenants" already exists'. Caveat: IF NOT EXISTS skips a table
+-- that exists with a different shape — shape drift is caught by the runner
+-- checksum for files it applied, not by this file.
 create extension if not exists pgcrypto;
 
-create table tenants (
+create table if not exists tenants (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   plan text not null default 'starter' check (plan in ('starter','growth','premium')),
   created_at timestamptz not null default now()
 );
 
-create table users (
+create table if not exists users (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   email text not null unique,
@@ -17,9 +26,9 @@ create table users (
   role text not null default 'agent' check (role in ('owner','admin','agent')),
   created_at timestamptz not null default now()
 );
-create index idx_users_tenant on users(tenant_id);
+create index if not exists idx_users_tenant on users(tenant_id);
 
-create table projects (
+create table if not exists projects (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   name text not null,
@@ -34,9 +43,9 @@ create table projects (
   meta_token_encrypted text, -- Stage 2: encrypted at rest, never plaintext
   created_at timestamptz not null default now()
 );
-create index idx_projects_tenant on projects(tenant_id);
+create index if not exists idx_projects_tenant on projects(tenant_id);
 
-create table contacts (
+create table if not exists contacts (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   project_id uuid not null references projects(id) on delete cascade,
@@ -51,10 +60,10 @@ create table contacts (
   created_at timestamptz not null default now(),
   unique (project_id, wa_id)
 );
-create index idx_contacts_tenant_project on contacts(tenant_id, project_id);
-create index idx_contacts_tags on contacts using gin(tags);
+create index if not exists idx_contacts_tenant_project on contacts(tenant_id, project_id);
+create index if not exists idx_contacts_tags on contacts using gin(tags);
 
-create table conversations (
+create table if not exists conversations (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   project_id uuid not null references projects(id) on delete cascade,
@@ -64,9 +73,9 @@ create table conversations (
   last_message_at timestamptz,
   created_at timestamptz not null default now()
 );
-create index idx_conversations_tenant on conversations(tenant_id, last_message_at desc);
+create index if not exists idx_conversations_tenant on conversations(tenant_id, last_message_at desc);
 
-create table messages (
+create table if not exists messages (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   project_id uuid not null references projects(id) on delete cascade,
@@ -80,10 +89,10 @@ create table messages (
   meta_message_id text unique,
   created_at timestamptz not null default now()
 );
-create index idx_messages_conversation on messages(conversation_id, created_at);
-create index idx_messages_tenant on messages(tenant_id, created_at desc);
+create index if not exists idx_messages_conversation on messages(conversation_id, created_at);
+create index if not exists idx_messages_tenant on messages(tenant_id, created_at desc);
 
-create table templates (
+create table if not exists templates (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   project_id uuid not null references projects(id) on delete cascade,
@@ -95,9 +104,9 @@ create table templates (
   created_at timestamptz not null default now(),
   unique (project_id, name, language)
 );
-create index idx_templates_tenant on templates(tenant_id);
+create index if not exists idx_templates_tenant on templates(tenant_id);
 
-create table flows (
+create table if not exists flows (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   project_id uuid not null references projects(id) on delete cascade,
@@ -107,9 +116,9 @@ create table flows (
   active boolean not null default false,
   created_at timestamptz not null default now()
 );
-create index idx_flows_tenant on flows(tenant_id);
+create index if not exists idx_flows_tenant on flows(tenant_id);
 
-create table bookings (
+create table if not exists bookings (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   project_id uuid not null references projects(id) on delete cascade,
@@ -120,9 +129,9 @@ create table bookings (
   status text not null default 'confirmed' check (status in ('confirmed','cancelled','completed')),
   created_at timestamptz not null default now()
 );
-create index idx_bookings_tenant_time on bookings(tenant_id, appointment_at);
+create index if not exists idx_bookings_tenant_time on bookings(tenant_id, appointment_at);
 
-create table campaigns (
+create table if not exists campaigns (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   project_id uuid not null references projects(id) on delete cascade,
@@ -135,9 +144,9 @@ create table campaigns (
   scheduled_at timestamptz,
   created_at timestamptz not null default now()
 );
-create index idx_campaigns_tenant on campaigns(tenant_id);
+create index if not exists idx_campaigns_tenant on campaigns(tenant_id);
 
-create table campaign_recipients (
+create table if not exists campaign_recipients (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   campaign_id uuid not null references campaigns(id) on delete cascade,
@@ -148,7 +157,7 @@ create table campaign_recipients (
   unique (campaign_id, contact_id)
 );
 
-create table wallet_ledger (
+create table if not exists wallet_ledger (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   project_id uuid not null references projects(id) on delete cascade,
@@ -158,9 +167,9 @@ create table wallet_ledger (
   balance_after_paise int not null,
   created_at timestamptz not null default now()
 );
-create index idx_wallet_tenant_project on wallet_ledger(tenant_id, project_id, created_at desc);
+create index if not exists idx_wallet_tenant_project on wallet_ledger(tenant_id, project_id, created_at desc);
 
-create table audit_log (
+create table if not exists audit_log (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   actor text not null,
@@ -168,4 +177,4 @@ create table audit_log (
   detail text not null default '',
   created_at timestamptz not null default now()
 );
-create index idx_audit_tenant on audit_log(tenant_id, created_at desc);
+create index if not exists idx_audit_tenant on audit_log(tenant_id, created_at desc);

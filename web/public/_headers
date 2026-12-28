@@ -1,4 +1,7 @@
-# Cloudflare Pages response headers (Wave4). Vite copies web/public/* to
+# Cloudflare Pages response headers (Wave4; Team B CSP audit 2026-12-29).
+# web/nginx.conf mirrors the /* block for the self-hosted Docker web image;
+# test/preapproval-migrations-csp.test.ts asserts the two CSPs stay identical.
+# Vite copies web/public/* to
 # dist root, so this file deploys as /_headers. Verify after deploy:
 #   curl -sI https://akspira-whatsapp.pages.dev/ | grep -iE 'content-security|x-frame|strict-transport|referrer|permissions'
 #   curl -sI https://akspira-whatsapp.pages.dev/apple-touch-icon.png  # must be image/png, not text/html
@@ -14,7 +17,10 @@
 # - connect-src: our API origins (staging Render + future api.akspira.in —
 #   UPDATE THIS LIST if VITE_API_BASE moves, or the UI cannot call the API)
 #   + graph/www/connect.facebook.com (SDK calls).
-# - img-src: facebook/fbcdn for SDK assets; data:/blob: for local previews.
+# - img-src: facebook/fbcdn/staticxx for SDK assets; data:/blob: for local
+#   previews. Merchant product image_url hosts are NOT allowed (no blanket
+#   https:) — catalogue images must be fbcdn/self-hosted or they will not
+#   render; widen per-host only with a named merchant need.
 # - style-src 'unsafe-inline': legal pages carry an inline <style> block and
 #   the FB SDK injects styles; removing it unstyles /privacy /terms.
 # - Cross-Origin-Opener-Policy same-origin-allow-popups (NOT same-origin):
@@ -26,7 +32,7 @@
 #   add preload only on an owned domain after HTTPS is proven everywhere.
 
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://connect.facebook.net https://staticxx.facebook.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://www.facebook.com https://*.fbcdn.net; font-src 'self' data:; connect-src 'self' https://akspira-whatsapp-api.onrender.com https://api.akspira.in https://graph.facebook.com https://www.facebook.com https://connect.facebook.net; frame-src https://www.facebook.com https://web.facebook.com https://staticxx.facebook.com; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self' https://www.facebook.com; frame-ancestors 'none'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://connect.facebook.net https://staticxx.facebook.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://www.facebook.com https://staticxx.facebook.com https://*.fbcdn.net; font-src 'self' data:; connect-src 'self' https://akspira-whatsapp-api.onrender.com https://api.akspira.in https://graph.facebook.com https://www.facebook.com https://connect.facebook.net; frame-src https://www.facebook.com https://web.facebook.com https://staticxx.facebook.com; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self' https://www.facebook.com; frame-ancestors 'none'; upgrade-insecure-requests
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin

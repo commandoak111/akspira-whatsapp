@@ -1,4 +1,4 @@
-# Demo Tenant Script — Dental + Boutique (Mock Mode, 10 Minutes)
+# Demo Tenant Script — Dental + Boutique + Salon Pack (Mock Mode, 10 Minutes)
 
 A repeatable 10-minute client demo on staging
 (web: https://akspira-whatsapp.pages.dev · API:
@@ -139,12 +139,39 @@ so "excluded" in preview is visible and explainable.
 
 ### H. Local seeded alternative (zero setup, booking guaranteed)
 
-Locally (`SEED_DEMO` not false, empty store) the app seeds
-"Akspira Dental Care (Demo)" on Growth with services, approved
-reminder/review/offer templates, products and one demo contact — login is
-documented in the README (local only). Best fallback if staging simulator
-or plan state is uncertain. This seed does **not** exist on production
-staging (`SEED_DEMO=false` is enforced there) — don't try that login live.
+Locally (`SEED_DEMO` not false, empty store) the app seeds one demo tenant
+on Growth with **two** mock projects — "Akspira Dental Care (Demo)" and
+"Akspira Boutique (Demo)" — through the same day-1 pack import a real setup
+uses (`src/modules/day1-packs.ts`): sample settings/products, saved replies,
+demo contacts/bookings/threads, some templates demo-approved and some left
+pending so both states are visible. Login is documented in the README
+(local only). Seeding is one-shot/idempotent: a second seed changes nothing.
+Best fallback if staging simulator or plan state is uncertain. This seed
+does **not** exist on production staging (`SEED_DEMO=false` is enforced
+there) — don't try that login live.
+
+**Mock labelling to point at, not hide:** business names carry "(Demo)",
+phone/WABA ids start `demo-`, contacts are "… Demo" with `demo-seed`
+opt-in source, review links are `example.com`, timings say "(Sample demo)",
+and no Meta token is connected. If any of that is missing on screen, you
+are not looking at the demo tenant — stop and check before showing data.
+
+### I. Salon variant (pack import, not a third seeded project)
+
+For a salon prospect, import the salon day-1 pack into a fresh project
+(`importDay1Pack(ctx, project, 'salon', …)`; no UI button yet — see
+`pre-approval-work-2026-12-29.md` Team A gaps). For a mock demo only, apply
+the sample settings/products (`mockDemo: true`); for a real client, import
+templates/flow/saved replies only and confirm the owner's real prices,
+location and review link before applying any suggested settings. Salon
+templates (`rebook_reminder_offer`, `package_balance_reminder`,
+`bridal_enquiry_followup`) start **pending** like every real template.
+Guided salon run: simulator `hi` → Price List (haircut/colour/facial/bridal
+trial) → Book Appointment → name → Facial → future slot → Bookings page;
+then Templates (pending = Meta approval wait) and a campaign **preview
+only** of `rebook_reminder_offer` to the `rebook-due` tag. Pack trigger
+words like "bridal"/"collection" are demo-script cues; the live engine
+menu is hi/price/book/location/human/STOP — don't promise extra triggers.
 
 ## The 10-minute talk track (Tanglish, natural — not an ad)
 

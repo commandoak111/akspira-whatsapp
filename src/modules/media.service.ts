@@ -18,6 +18,8 @@ import type { MetaSendService } from './meta-send.service.ts';
 export interface MediaStorage {
   put(key: string, bytes: Uint8Array, mimeType: string): Promise<void>;
   get(key: string): Promise<Uint8Array | null>;
+  /** Optional: remove stored bytes (data-deletion / retention). */
+  delete?(key: string): Promise<void>;
 }
 
 /** Default in-memory media ceiling; oldest blobs evict first (Wave3 BUG-7c). */
@@ -45,6 +47,10 @@ export class MemoryMediaStorage implements MediaStorage {
   }
   async get(key: string): Promise<Uint8Array | null> {
     return this.blobs.get(key)?.bytes ?? null;
+  }
+  async delete(key: string): Promise<void> {
+    const prev = this.blobs.get(key);
+    if (prev) { this.totalBytes -= prev.bytes.length; this.blobs.delete(key); }
   }
   get size(): number { return this.blobs.size; }
   get bytesStored(): number { return this.totalBytes; }
@@ -295,7 +301,7 @@ export class MediaService {
     const asset = this.store.mediaAssets.get(assetId);
     if (!asset || asset.tenantId !== tenantId) throw notFound('Media asset not found');
     const bytes = await this.storage.get(asset.storageKey);
-    if (!bytes) throw notFound('Media bytes no longer in storage (in-memory storage clears on restart)');
+    if (!bytes) throw notFound('Media bytes no longer in storage (in-memory storage clears on restart; check STORAGE_PROVIDER)');
     return { asset, bytes };
   }
 }

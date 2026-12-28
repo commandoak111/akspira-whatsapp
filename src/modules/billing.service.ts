@@ -45,7 +45,42 @@ export interface BillingOptions {
   rates?: Record<string, number>;
   ratesMilliPaise?: Record<string, number>;
   gstRatePercent?: number;
+  /** GST recovery mode; default 'invoice_only' (safe — wallet debit ex-GST). */
+  gstMode?: 'invoice_only' | 'wallet';
+  /** Whole-paise debit rates after GST mode (config.walletDebitRatesPaise). */
+  walletDebitRatesPaise?: Record<string, number>;
+  invoiceSellerName?: string;
+  invoiceSellerGstin?: string | null;
+  invoiceSellerStateCode?: string | null;
+  invoiceGstSplit?: 'undetermined' | 'cgst_sgst' | 'igst';
   nowFn?: () => number;
+}
+
+/** Indian-format rupee string from paise, e.g. 250000 -> "Rs.2,500.00" (ASCII-safe for PDFs/logs). */
+export function formatInr(paise: number): string {
+  return `Rs.${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * GST breakup of a GST-INCLUSIVE total (order amountPaise is what the
+ * client pays; taxable value is backed out so breakup always sums to the
+ * charged total). Split fields stay null until place-of-supply treatment
+ * is configured (INVOICE_GST_SPLIT) — never invent CGST/SGST vs IGST.
+ */
+export function gstBreakup(totalPaise: number, gstRatePercent: number,
+  split: 'undetermined' | 'cgst_sgst' | 'igst' = 'undetermined') {
+  const rate = Math.max(0, gstRatePercent);
+  const taxableValuePaise = rate === 0 ? totalPaise : Math.round(totalPaise / (1 + rate / 100));
+  const gstAmountPaise = totalPaise - taxableValuePaise;
+  const cgstPaise = split === 'cgst_sgst' ? Math.ceil(gstAmountPaise / 2) : split === 'igst' ? 0 : null;
+  const sgstPaise = split === 'cgst_sgst' ? gstAmountPaise - Math.ceil(gstAmountPaise / 2) : split === 'igst' ? 0 : null;
+  const igstPaise = split === 'igst' ? gstAmountPaise : split === 'cgst_sgst' ? 0 : null;
+  return {
+    taxTreatment: 'gst_inclusive' as const,
+    gstRatePercent: rate,
+    taxableValuePaise, gstAmountPaise, cgstPaise, sgstPaise, igstPaise,
+    gstSplit: split, totalPaise,
+  };
 }
 
 export class BillingService {
@@ -59,6 +94,12 @@ export class BillingService {
   rates: Record<string, number>;
   ratesMilliPaise: Record<string, number>;
   gstRatePercent: number;
+  gstMode: 'invoice_only' | 'wallet';
+  walletDebitRatesPaise: Record<string, number>;
+  invoiceSellerName: string;
+  invoiceSellerGstin: string | null;
+  invoiceSellerStateCode: string | null;
+  invoiceGstSplit: 'undetermined' | 'cgst_sgst' | 'igst';
   nowFn: () => number;
   constructor(store: Store, wallet: WalletService, opts: BillingOptions = {}) {
     this.store = store; this.wallet = wallet;
@@ -70,6 +111,12 @@ export class BillingService {
     this.rates = opts.rates || {};
     this.ratesMilliPaise = opts.ratesMilliPaise || {};
     this.gstRatePercent = opts.gstRatePercent ?? 18;
+    this.gstMode = opts.gstMode ?? 'invoice_only';
+    this.walletDebitRatesPaise = opts.walletDebitRatesPaise || { ...this.rates };
+    this.invoiceSellerName = opts.invoiceSellerName || 'Akspira';
+    this.invoiceSellerGstin = opts.invoiceSellerGstin || null;
+    this.invoiceSellerStateCode = opts.invoiceSellerStateCode || null;
+    this.invoiceGstSplit = opts.invoiceGstSplit ?? 'undetermined';
     this.nowFn = opts.nowFn || (() => Date.now());
   }
 
@@ -246,7 +293,7 @@ export class BillingService {
   createOrder(tenantId: string, input: {
     kind: string; plan?: string; projectId?: string; amountPaise?: number;
     reference?: string; method?: string; provider?: string; providerOrderId?: string;
-  }, actor: string): BillingOrder {
+  }, actor: string) {
     this.tenant(tenantId);
     if (!['subscription', 'wallet_topup'].includes(input.kind)) {
       throw badRequest('kind must be subscription or wallet_topup');
@@ -276,7 +323,7 @@ export class BillingService {
       const existing = [...this.store.billingOrders.values()].find(
         (o) => o.tenantId === tenantId && o.reference === reference
           && ['pending', 'paid'].includes(o.status));
-      if (existing) return existing;
+      if (existing) return this.orderView(existing);
     }
     const order: BillingOrder = {
       id: this.store.id(), tenantId, projectId,
@@ -294,7 +341,72 @@ export class BillingService {
     this.store.billingOrders.set(order.id, order);
     this.store.auditLog(tenantId, actor, 'billing.order_created',
       `${order.invoiceNumber} ${order.kind} ${amountPaise}p`);
-    return order;
+    return this.orderView(order);
+  }
+
+  /**
+   * Invoice document data for an order (API/UI/PDF source). Honest by
+   * default: without INVOICE_SELLER_GSTIN this is a proforma/receipt, NOT
+   * a GST tax invoice; pending orders are proforma even with a GSTIN.
+   * Amount is GST-inclusive; breakup backs out taxable value + GST.
+   */
+  invoiceFor(order: BillingOrder) {
+    const tenant = this.store.tenants.get(order.tenantId);
+    const breakup = gstBreakup(order.amountPaise, this.gstRatePercent, this.invoiceGstSplit);
+    const description = order.kind === 'subscription' && order.plan
+      ? `${PLAN_CATALOG[order.plan].label} — monthly subscription (${order.periodDays} days)`
+      : 'WhatsApp message wallet top-up (Meta per-message charges)';
+    const isTaxInvoice = Boolean(this.invoiceSellerGstin) && order.status === 'paid';
+    return {
+      invoiceNumber: order.invoiceNumber,
+      documentType: isTaxInvoice ? 'tax_invoice'
+        : order.status === 'paid' ? 'payment_receipt' : 'proforma_invoice',
+      isTaxInvoice,
+      status: order.status,
+      issuedAt: order.createdAt,
+      paidAt: order.approvedAt,
+      currency: order.currency,
+      seller: {
+        name: this.invoiceSellerName,
+        gstin: this.invoiceSellerGstin,
+        stateCode: this.invoiceSellerStateCode,
+      },
+      buyer: {
+        tenantId: order.tenantId,
+        name: tenant?.name ?? null,
+        gstin: null, // not captured yet — collect before issuing tax invoices
+        stateCode: null,
+      },
+      lineItems: [{
+        description, quantity: 1,
+        taxableValuePaise: breakup.taxableValuePaise,
+        gstRatePercent: breakup.gstRatePercent,
+        gstAmountPaise: breakup.gstAmountPaise,
+        totalPaise: breakup.totalPaise,
+      }],
+      subtotalExGstPaise: breakup.taxableValuePaise,
+      ...breakup,
+      amountPaise: order.amountPaise,
+      totalFormatted: formatInr(order.amountPaise),
+      taxableValueFormatted: formatInr(breakup.taxableValuePaise),
+      gstAmountFormatted: formatInr(breakup.gstAmountPaise),
+      gstMode: this.gstMode,
+      paymentReference: order.reference,
+      notes: [
+        ...(isTaxInvoice ? [] : [this.invoiceSellerGstin
+          ? 'Proforma: becomes a tax invoice once payment is approved.'
+          : 'Not a GST tax invoice: seller GSTIN not configured (INVOICE_SELLER_GSTIN).']),
+        ...(this.invoiceGstSplit === 'undetermined'
+          ? ['CGST/SGST vs IGST split undetermined: place of supply not captured (set INVOICE_GST_SPLIT after CA confirmation).'] : []),
+        ...(order.kind === 'wallet_topup'
+          ? ['Wallet top-up is an advance against Meta per-message charges; GST treatment to confirm with CA.'] : []),
+      ],
+    };
+  }
+
+  /** Order + computed invoice block (stored order itself stays unchanged). */
+  orderView(order: BillingOrder) {
+    return { ...order, invoice: this.invoiceFor(order) };
   }
 
   getOrder(tenantId: string, orderId: string): BillingOrder {
@@ -303,13 +415,14 @@ export class BillingService {
     return o;
   }
 
-  listOrders(tenantId: string): BillingOrder[] {
+  listOrders(tenantId: string) {
     return [...this.store.billingOrders.values()]
       .filter((o) => o.tenantId === tenantId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((o) => this.orderView(o));
   }
 
-  submitReference(tenantId: string, orderId: string, reference: string, actor: string): BillingOrder {
+  submitReference(tenantId: string, orderId: string, reference: string, actor: string) {
     const order = this.getOrder(tenantId, orderId);
     if (order.status !== 'pending') throw badRequest(`Order is ${order.status}; reference cannot change`);
     if (!reference?.trim()) throw badRequest('reference (UPI/bank transaction id) is required');
@@ -322,7 +435,7 @@ export class BillingService {
     order.reference = ref;
     order.updatedAt = this.store.now();
     this.store.auditLog(tenantId, actor, 'billing.reference_submitted', order.invoiceNumber);
-    return order;
+    return this.orderView(order);
   }
 
   /** Apply a paid order exactly once: plan activation or wallet credit. */
@@ -343,7 +456,7 @@ export class BillingService {
   }
 
   /** Manual payment approval — platform owner only, never the tenant itself. */
-  approveOrder(orderId: string, actor: string): BillingOrder {
+  approveOrder(orderId: string, actor: string) {
     this.requirePlatformAdmin(actor);
     const order = this.store.billingOrders.get(orderId);
     if (!order) throw notFound('Billing order not found');
@@ -351,10 +464,10 @@ export class BillingService {
       throw badRequest('Manual order has no payment reference yet; ask the client to submit the UPI/bank reference first');
     }
     this.applyPaid(order, actor);
-    return order;
+    return this.orderView(order);
   }
 
-  rejectOrder(orderId: string, actor: string, reason?: string): BillingOrder {
+  rejectOrder(orderId: string, actor: string, reason?: string) {
     this.requirePlatformAdmin(actor);
     const order = this.store.billingOrders.get(orderId);
     if (!order) throw notFound('Billing order not found');
@@ -364,7 +477,7 @@ export class BillingService {
     order.rejectionReason = reason?.slice(0, 500) || null;
     order.updatedAt = this.store.now();
     this.store.auditLog(order.tenantId, actor, 'billing.order_rejected', order.invoiceNumber);
-    return order;
+    return this.orderView(order);
   }
 
   /**
@@ -490,7 +603,7 @@ export class BillingService {
     }
     if (!this.metaRatesVerified) {
       out.push({ type: 'meta_rates_unverified', severity: 'warning',
-        message: 'Meta per-message rates are researched India placeholders (ex-GST) and NOT verified by Karuna against Meta yet. Verify before billing clients.' });
+        message: `Meta per-message rates are researched India placeholders (ex-GST) and NOT verified by Karuna against Meta yet. Verify before billing clients. GST mode: ${this.gstMode} (wallet debit ${this.gstMode === 'wallet' ? 'includes' : 'excludes'} GST).` });
     }
     return out;
   }
@@ -513,8 +626,22 @@ export class BillingService {
       metaGstRatePercent: this.gstRatePercent,
       metaRatesExcludingGst: true,
       metaRatesVerified: this.metaRatesVerified,
+      // Aliases + GST truth for UI data consumers (backend-only surface).
+      ratesVerified: this.metaRatesVerified,
+      gstMode: this.gstMode,
+      gstInWalletDebit: this.gstMode === 'wallet',
+      walletDebitRatesPaise: this.walletDebitRatesPaise,
+      gstNote: this.gstMode === 'wallet'
+        ? `Wallet debits include GST ${this.gstRatePercent}% on top of the ex-GST Meta rate (BILLING_GST_MODE=wallet).`
+        : `Wallet debits are ex-GST; GST ${this.gstRatePercent}% is shown on the invoice breakup only (BILLING_GST_MODE=invoice_only, safe default).`,
+      invoiceSeller: {
+        name: this.invoiceSellerName,
+        gstinConfigured: Boolean(this.invoiceSellerGstin),
+        stateCode: this.invoiceSellerStateCode,
+        gstSplit: this.invoiceGstSplit,
+      },
       ...(this.metaRatesVerified ? {} : {
-        metaRatesWarning: 'UNVERIFIED researched rates (marketing 86.31p, utility/auth/service 11.5p ex-GST; wallet debits whole-paise rounded ex-GST) — Karuna must confirm Meta India pricing + GST treatment and set META_RATES_VERIFIED=true before charging clients.',
+        metaRatesWarning: `UNVERIFIED researched rates (marketing 86.31p, utility/auth/service 11.5p ex-GST; wallet debits whole-paise rounded ${this.gstMode === 'wallet' ? 'incl. GST' : 'ex-GST, GST invoice-only'}) — Karuna must confirm Meta India pricing + GST treatment and set META_RATES_VERIFIED=true before charging clients.`,
       }),
       lowBalanceThresholdPaise: this.lowBalanceThresholdPaise,
       manualPaymentNote: 'Pay by UPI/bank, submit the transaction reference on the order; Akspira approves after verifying receipt. Wallet/plan activates only after approval.',

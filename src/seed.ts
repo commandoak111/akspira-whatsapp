@@ -1,9 +1,13 @@
 import type { AppContext } from './app.ts';
-import type { Booking, Contact, Project } from './store/types.ts';
+import { importDay1Pack } from './modules/day1-packs.ts';
+import type { Booking, Contact, Project, Template } from './store/types.ts';
 
 /**
- * Demo seed (Wave3 rich demo): ONE demo tenant with TWO mock projects —
- * a dental clinic and a boutique — so every screen (inbox + saved
+ * Demo seed (Wave3 rich demo + pre-approval day-1 packs): ONE demo tenant
+ * with TWO mock projects — a dental clinic and a boutique, seeded through
+ * the same importDay1Pack path a real day-1 setup uses (salon pack is
+ * importable the same way; it is not a third seeded project) — so every
+ * screen (inbox + saved
  * replies, bookings, templates, campaigns audience tags, catalogue,
  * reports) demos with realistic Tanglish data out of the box.
  *
@@ -97,62 +101,24 @@ export function seedDemo(ctx: AppContext) {
   project.displayPhone = '+91 90000 00000';
   ctx.wallet.creditApprovedOrder(tenant.id, project.id, 100_000, 'seed-demo-topup', 'seed'); // Rs.1,000 demo wallet
 
-  ctx.settings.update(tenant.id, project.id, {
-    businessName: 'Akspira Dental Care (Demo)',
-    greeting: 'Vanakkam! Akspira Dental Care (Demo) ku welcome nga. Eppadi help pannanum?',
-    services: [
-      { name: 'Cleaning', pricePaise: 99_900, durationMinutes: 30, description: 'Ultrasonic cleaning + polish' },
-      { name: 'Filling', pricePaise: 150_000, durationMinutes: 45, description: 'Tooth-coloured filling' },
-      { name: 'Root Canal', pricePaise: 450_000, durationMinutes: 60, description: 'Single-visit RCT + crown guidance' },
-      { name: 'Braces Consultation', pricePaise: 0, durationMinutes: 30, description: 'Free first consultation' },
-      { name: 'Teeth Whitening', pricePaise: 799_900, durationMinutes: 60, description: 'In-clinic whitening session' },
-    ],
-    location: '12, 2nd Avenue, Anna Nagar, Chennai 600040',
-    timingsText: 'Open Mon-Sat 10 AM-8 PM, Sunday holiday. (Sample demo)',
-    hours: [0, 1, 2, 3, 4, 5, 6].map((day) => ({ day, open: '10:00', close: '20:00', closed: day === 0 })),
-    timezone: 'Asia/Kolkata',
-    bookingEnabled: true, remindersEnabled: true, reviewEnabled: true,
-    slotDurationMinutes: 30, slotCapacity: 1,
-    humanHelpKeyword: 'human', language: 'tanglish',
-    reviewLink: 'https://example.com/akspira-dental-demo-review',
-  }, 'seed');
-
-  // Default template pack (pending), then demo-only: mark reminder/review/
-  // offer approved so the local demo can exercise sends. Confirmation stays
-  // pending to show that state honestly. Real tenants stay pending until
-  // Meta approves.
-  const pack = ctx.templatePack.provision(project);
-  const byName = (name: string) => [...pack.created, ...pack.existing].find((t) => t.name === name)!;
-  const reminder = byName('appointment_reminder');
-  const review = byName('review_request');
-  const offer = byName('festive_offer');
-  const confirmation = byName('appointment_confirmation');
-  for (const t of [reminder, review, offer]) t.status = 'approved';
-  const cleaningDue = ctx.campaigns.createTemplate(tenant.id, {
-    projectId: project.id, name: 'cleaning_due_reminder', category: 'marketing',
-    body: 'Vanakkam {{1}}! {{2}} la unga 6-month cleaning due aagiduchu. Indha week book panna special price. Reply STOP to opt out.',
-    paramLabels: ['customer name', 'business name'],
-  }, { initialStatus: 'approved' }); // demo-only self-approval; API-created templates stay pending
-
-  ctx.store.flows.set(ctx.store.id(), {
-    id: ctx.store.id(), tenantId: tenant.id, projectId: project.id,
-    name: 'Generic booking flow', triggerKeywords: ['hi', 'menu', 'book', 'price', 'location'],
-    definition: { steps: ['menu', 'name', 'service', 'datetime', 'confirm', 'reminder', 'review'] },
-    active: true,
+  // Day-1 dental pack (mock demo): sample settings/products applied,
+  // cleaning_due_reminder demo-approved; every other vertical template
+  // stays pending. Generic pack: reminder/review/offer demo-approved so
+  // the local demo can exercise sends, confirmation stays pending to show
+  // that state honestly. Real tenants stay pending until Meta approves.
+  const dentalPack = importDay1Pack(ctx, project, 'dental', {
+    actorEmail: 'demo@akspira.local', mockDemo: true,
+    demoApprovedTemplateNames: ['cleaning_due_reminder'],
+    includeSampleProducts: true, applySuggestedSettings: true,
   });
-  for (const p of [
-    { retailerId: 'DENTAL-CLEANING', name: 'Teeth Cleaning', description: 'Ultrasonic cleaning + polish (sample)', pricePaise: 99_900 },
-    { retailerId: 'DENTAL-CONSULT', name: 'Braces Consultation', description: 'Free first consultation (sample)', pricePaise: 0 },
-    { retailerId: 'DENTAL-WHITENING', name: 'Teeth Whitening', description: 'In-clinic whitening session (sample)', pricePaise: 799_900 },
-  ]) ctx.catalogue.createProduct(tenant.id, { projectId: project.id, ...p });
-
-  // Wave5: team-shared saved replies (server-side) demoed in the inbox.
-  for (const r of [
-    { label: 'Offer', body: 'Vanakkam nga! Indha week cleaning ku special offer irukku. Book panna indha message-ke reply pannunga.' },
-    { label: 'Pain advice', body: 'Vali adhigama irundha, warm salt water la vaai koppalichuttu paarunga nga. Vali korayalana clinic ku vandhurunga, doctor paathuruvaanga.' },
-    { label: 'Reports', body: 'Unga report ready nga. Clinic ku vandhu collect pannikalam, illa indha number-ke photo anupava?' },
-  ]) ctx.savedReplies.create(tenant.id, { email: 'demo@akspira.local', role: 'owner' },
-    { projectId: project.id, ...r });
+  const templateByName = (projectId: string, name: string): Template =>
+    [...ctx.store.templates.values()].find((t) => t.projectId === projectId && t.name === name)!;
+  const reminder = templateByName(project.id, 'appointment_reminder');
+  const review = templateByName(project.id, 'review_request');
+  const offer = templateByName(project.id, 'festive_offer');
+  const confirmation = templateByName(project.id, 'appointment_confirmation');
+  const cleaningDue = templateByName(project.id, 'cleaning_due_reminder');
+  for (const t of [reminder, review, offer]) t.status = 'approved';
 
   const contact = addContact(project, '919876543210', 'Demo Customer', ['demo', 'regular']);
   const priya = addContact(project, '919000000101', 'Priya Demo', ['demo', 'cleaning-due', 'regular']);
@@ -183,60 +149,17 @@ export function seedDemo(ctx: AppContext) {
   boutique.displayPhone = '+91 90000 00001';
   ctx.wallet.creditApprovedOrder(tenant.id, boutique.id, 50_000, 'seed-demo-boutique-topup', 'seed'); // Rs.500 demo wallet
 
-  ctx.settings.update(tenant.id, boutique.id, {
-    businessName: 'Akspira Boutique (Demo)',
-    greeting: 'Vanakkam! Akspira Boutique (Demo) ku welcome nga. New collection paakalaama, illa stitching/trial booking venuma?',
-    services: [
-      { name: 'Blouse Stitching', pricePaise: 60_000, durationMinutes: 30, description: 'Lining blouse, 3-day delivery' },
-      { name: 'Churidar Stitching', pricePaise: 90_000, durationMinutes: 30, description: 'Full set stitching' },
-      { name: 'Saree Trial Session', pricePaise: 0, durationMinutes: 45, description: 'Free in-store trial with stylist help' },
-      { name: 'Alteration', pricePaise: 20_000, durationMinutes: 15, description: 'Same-day small alterations' },
-    ],
-    location: '45, Gandhi Road, Velachery, Chennai 600042',
-    timingsText: 'Open all days 10 AM-9 PM. (Sample demo)',
-    hours: [0, 1, 2, 3, 4, 5, 6].map((day) => ({ day, open: '10:00', close: '21:00', closed: false })),
-    timezone: 'Asia/Kolkata',
-    bookingEnabled: true, remindersEnabled: true, reviewEnabled: true,
-    slotDurationMinutes: 30, slotCapacity: 2,
-    humanHelpKeyword: 'human', language: 'tanglish',
-    reviewLink: 'https://example.com/akspira-boutique-demo-review',
-  }, 'seed');
-
-  const boutiquePack = ctx.templatePack.provision(boutique);
-  const boutiqueByName = (name: string) =>
-    [...boutiquePack.created, ...boutiquePack.existing].find((t) => t.name === name)!;
-  for (const t of [boutiqueByName('appointment_confirmation'),
-    boutiqueByName('appointment_reminder'), boutiqueByName('festive_offer')]) {
-    t.status = 'approved';
-  } // review_request stays pending here (opposite of dental: both states demoed)
-  const newCollection = ctx.campaigns.createTemplate(tenant.id, {
-    projectId: boutique.id, name: 'new_collection_alert', category: 'marketing',
-    body: 'Vanakkam {{1}}! {{2}} la new festive collection vandhurukku: {{3}} Reply STOP to opt out.',
-    paramLabels: ['customer name', 'business name', 'offer text'],
-  }, { initialStatus: 'approved' });
-  ctx.campaigns.createTemplate(tenant.id, {
-    projectId: boutique.id, name: 'order_ready_pickup', category: 'utility',
-    body: 'Vanakkam {{1}}, unga order {{2}} la ready nga. Store timings kulla vandhu collect pannunga.',
-    paramLabels: ['customer name', 'business name'],
-  }); // pending: shows the Meta-approval waiting state
-
-  ctx.store.flows.set(ctx.store.id(), {
-    id: ctx.store.id(), tenantId: tenant.id, projectId: boutique.id,
-    name: 'Generic booking flow', triggerKeywords: ['hi', 'menu', 'book', 'price', 'location', 'collection'],
-    definition: { steps: ['menu', 'name', 'service', 'datetime', 'confirm', 'reminder', 'review'] },
-    active: true,
+  // Day-1 boutique pack (mock demo), same rules as dental above:
+  // new_collection_alert demo-approved, order_ready_pickup stays pending.
+  const boutiquePack = importDay1Pack(ctx, boutique, 'boutique', {
+    actorEmail: 'demo@akspira.local', mockDemo: true,
+    demoApprovedTemplateNames: ['new_collection_alert'],
+    includeSampleProducts: true, applySuggestedSettings: true,
   });
-  for (const p of [
-    { retailerId: 'BOUTIQUE-SAREE-001', name: 'Festive Silk Saree (Sample)', description: 'Sample catalogue item — colours in store', pricePaise: 499_900 },
-    { retailerId: 'BOUTIQUE-KURTI-001', name: 'Cotton Kurti Set (Sample)', description: 'Sample catalogue item — sizes S-XXL', pricePaise: 149_900 },
-    { retailerId: 'BOUTIQUE-BLOUSE-STITCH', name: 'Blouse Stitching', description: 'Lining blouse, 3-day delivery (sample)', pricePaise: 60_000 },
-  ]) ctx.catalogue.createProduct(tenant.id, { projectId: boutique.id, ...p });
-
-  for (const r of [
-    { label: 'New collection', body: 'Vanakkam nga! New festive collection vandhurukku. Store ku vandhu paarunga, trial session free dhaan.' },
-    { label: 'Delivery', body: 'Unga order ready nga. Store timings kulla vandhu collect pannikalam. Address venumna sollunga, anupuren.' },
-  ]) ctx.savedReplies.create(tenant.id, { email: 'demo@akspira.local', role: 'owner' },
-    { projectId: boutique.id, ...r });
+  for (const name of ['appointment_confirmation', 'appointment_reminder', 'festive_offer']) {
+    templateByName(boutique.id, name).status = 'approved';
+  } // review_request stays pending here (opposite of dental: both states demoed)
+  const newCollection = templateByName(boutique.id, 'new_collection_alert');
 
   const divya = addContact(boutique, '919000000201', 'Divya Demo', ['demo', 'new-collection', 'regular']);
   const kavitha = addContact(boutique, '919000000202', 'Kavitha Demo', ['demo', 'stitching']);
@@ -267,5 +190,6 @@ export function seedDemo(ctx: AppContext) {
     },
     dentalContacts: { priya, arun, meena },
     dentalBookings,
+    day1Packs: { dental: dentalPack, boutique: boutiquePack },
   };
 }

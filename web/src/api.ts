@@ -2,8 +2,52 @@
 // token, one automatic refresh-and-retry on 401, logout revocation.
 // API base: VITE_API_BASE at build time; localhost dev defaults to the local
 // API; any other host defaults to same-origin (never hard-coded localhost).
+import {
+  WAKE_ATTEMPT_TIMEOUT_MS, WAKE_PING_TIMEOUT_MS, WAKE_SLOW_MS,
+  createInFlightDeduper, friendlyNetworkMessage, isIdempotentMethod,
+  shouldWakeRetry, wakeBackoffMs,
+} from './wake-retry';
+
 const API_BASE = (import.meta.env.VITE_API_BASE as string)
   || (['localhost', '127.0.0.1'].includes(window.location.hostname) ? 'http://localhost:4174' : '');
+
+/**
+ * Render cold-start visibility: fired when any request runs longer than
+ * WAKE_SLOW_MS (probable sleeping free instance) and again when the last
+ * slow request settles. The shell renders a "waking server" banner from
+ * this; detail.phase is 'waking' | 'awake' | 'failed'.
+ */
+export const WAKING_EVENT = 'akspira:server-waking';
+export interface WakingDetail { phase: 'waking' | 'awake' | 'failed' }
+let slowInFlight = 0;
+function emitWaking(phase: WakingDetail['phase']) {
+  window.dispatchEvent(new CustomEvent<WakingDetail>(WAKING_EVENT, { detail: { phase } }));
+}
+/**
+ * Watch one logical request: if it is still running after WAKE_SLOW_MS,
+ * count it as slow (banner on); the returned finisher counts it back
+ * down (banner off when none remain). Parallel slow requests share one
+ * banner instead of flickering per request.
+ */
+function watchSlow(): (ok: boolean) => void {
+  let counted = false;
+  let finished = false;
+  const timer = setTimeout(() => {
+    if (finished || !navigator.onLine) return;
+    counted = true;
+    slowInFlight += 1;
+    if (slowInFlight === 1) emitWaking('waking');
+  }, WAKE_SLOW_MS);
+  return (ok: boolean) => {
+    finished = true;
+    clearTimeout(timer);
+    if (!counted) return;
+    counted = false;
+    slowInFlight = Math.max(0, slowInFlight - 1);
+    if (slowInFlight === 0) emitWaking(ok ? 'awake' : 'failed');
+  };
+}
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const ACCESS_KEY = 'akspira_token';
 const REFRESH_KEY = 'akspira_refresh_token';
@@ -23,9 +67,12 @@ export interface Session { token: string; refreshToken: string; user?: User; ten
 
 /** Typed API error: status + machine code (e.g. subscription_suspended). */
 export class ApiError extends Error {
-  status: number; code: string;
-  constructor(message: string, status: number, code = '') {
-    super(message); this.name = 'ApiError'; this.status = status; this.code = code;
+  status: number; code: string; requestId: string;
+  constructor(message: string, status: number, code = '', requestId = '') {
+    // Server errors carry a request id (x-request-id) so a user report
+    // can be matched to one log line; show a short ref, never a stack.
+    super(status >= 500 && requestId ? `${message} (ref ${requestId.slice(0, 8)})` : message);
+    this.name = 'ApiError'; this.status = status; this.code = code; this.requestId = requestId;
   }
 }
 export const isSuspendedError = (e: unknown): boolean =>
@@ -48,24 +95,33 @@ async function refreshSession(): Promise<boolean> {
   refreshInFlight = (async () => {
     const refreshToken = localStorage.getItem(REFRESH_KEY);
     if (!refreshToken) return false;
+    // Bounded wait (a sleeping Render instance must not hang the shell
+    // forever) but NEVER auto-retry: refresh tokens rotate, and replaying
+    // one is treated as reuse/theft by the server.
+    const finishWatch = watchSlow();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), WAKE_ATTEMPT_TIMEOUT_MS);
     try {
       const res = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
+        body: JSON.stringify({ refreshToken }), signal: ctrl.signal,
       });
-      if (!res.ok) { clearSession(); return false; }
+      if (!res.ok) { clearSession(); finishWatch(false); return false; }
       saveSession(await res.json() as Session);
+      finishWatch(true);
       return true;
-    } catch { return false; } finally { refreshInFlight = null; }
+    } catch { finishWatch(false); return false; }
+    finally { clearTimeout(timer); refreshInFlight = null; }
   })();
   return refreshInFlight;
 }
 
-async function rawFetch(path: string, opts: { method?: string; body?: unknown; idempotencyKey?: string }): Promise<Response> {
+type FetchOpts = { method?: string; body?: unknown; idempotencyKey?: string };
+
+async function singleAttempt(path: string, opts: FetchOpts): Promise<Response> {
   const token = getAccessToken();
-  // 20s ceiling: flaky mobile data must fail visibly, not spin forever.
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 20_000);
+  const timer = setTimeout(() => ctrl.abort(), WAKE_ATTEMPT_TIMEOUT_MS);
   try {
     return await fetch(API_BASE + path, {
       method: opts.method || 'GET',
@@ -77,23 +133,88 @@ async function rawFetch(path: string, opts: { method?: string; body?: unknown; i
       },
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     });
-  } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') {
-      throw new Error('Request timed out — check your connection and try again. Nothing was confirmed sent.');
-    }
-    throw e;
   } finally { clearTimeout(timer); }
 }
 
-export async function api<T>(path: string, opts: { method?: string; body?: unknown; idempotencyKey?: string } = {}): Promise<T> {
+/**
+ * One logical request with Render wake handling (see wake-retry.ts):
+ * slow requests surface the waking banner; only idempotent GET/HEAD are
+ * retried, bounded, on network/timeout/502/503/504. Mutations get the
+ * long wake-tolerant timeout + banner but exactly one attempt.
+ */
+async function rawFetch(path: string, opts: FetchOpts): Promise<Response> {
+  const method = (opts.method || 'GET').toUpperCase();
+  if (!navigator.onLine) throw new Error(friendlyNetworkMessage(method, { offline: true }));
+  const finishWatch = watchSlow();
+  let attemptsMade = 0;
+  try {
+    for (;;) {
+      attemptsMade += 1;
+      try {
+        const res = await singleAttempt(path, opts);
+        if (shouldWakeRetry({ method, attemptsMade, status: res.status, offline: !navigator.onLine })) {
+          await res.text().catch(() => undefined); // free the connection
+          await sleep(wakeBackoffMs(attemptsMade));
+          continue;
+        }
+        finishWatch(res.ok);
+        return res;
+      } catch (e) {
+        const timedOut = e instanceof DOMException && e.name === 'AbortError';
+        if (shouldWakeRetry({ method, attemptsMade, networkError: true, offline: !navigator.onLine })) {
+          await sleep(wakeBackoffMs(attemptsMade));
+          continue;
+        }
+        finishWatch(false);
+        throw new Error(friendlyNetworkMessage(method, { offline: !navigator.onLine, timedOut }));
+      }
+    }
+  } catch (e) {
+    finishWatch(false); // idempotent: finisher counts down at most once
+    throw e;
+  }
+}
+
+let wakePingInFlight: Promise<void> | null = null;
+/**
+ * Fire-and-forget GET /health so a sleeping Render instance starts
+ * waking while the user is still typing their password on the login
+ * screen. Deduped, bounded, silent on failure (the real request that
+ * follows reports its own error); slow ping shows the waking banner.
+ */
+export function wakeServer(): void {
+  if (wakePingInFlight || !navigator.onLine) return;
+  const finishWatch = watchSlow();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), WAKE_PING_TIMEOUT_MS);
+  wakePingInFlight = fetch(`${API_BASE}/health`, { signal: ctrl.signal })
+    .then((res) => { finishWatch(res.ok); })
+    .catch(() => { finishWatch(false); })
+    .finally(() => { clearTimeout(timer); wakePingInFlight = null; });
+}
+
+// Identical concurrent GETs share one network call (shell + page load).
+const getDeduper = createInFlightDeduper<unknown>();
+
+export async function api<T>(path: string, opts: FetchOpts = {}): Promise<T> {
+  if (isIdempotentMethod(opts.method) && opts.body === undefined) {
+    const key = `${getAccessToken() || 'anon'}|${path}`;
+    return getDeduper.run(key, () => apiInner<T>(path, opts)) as Promise<T>;
+  }
+  return apiInner<T>(path, opts);
+}
+
+async function apiInner<T>(path: string, opts: FetchOpts): Promise<T> {
   let res = await rawFetch(path, opts);
   if (res.status === 401 && !path.startsWith('/auth/') && await refreshSession()) {
     res = await rawFetch(path, opts); // retry once with the rotated token
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const d = data as { message?: string; error?: string };
-    const err = new ApiError(d.message || `Request failed ${res.status}`, res.status, d.error || '');
+    const d = data as { message?: string; error?: string; requestId?: string };
+    const err = new ApiError(
+      d.message || `Request failed ${res.status}`, res.status, d.error || '',
+      d.requestId || res.headers.get('x-request-id') || '');
     // Wave3: suspended tenant — mutations 402, reads/billing stay open.
     // Notify the shell once per failure so it shows the Billing banner
     // wherever the mutation was attempted.
@@ -109,10 +230,16 @@ export async function logout() {
   const refreshToken = localStorage.getItem(REFRESH_KEY);
   try {
     if (refreshToken) {
-      await fetch(`${API_BASE}/auth/logout`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
-      });
+      // Short bound: logout must never hang on a sleeping server — the
+      // local session is cleared regardless, revocation is best-effort.
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8_000);
+      try {
+        await fetch(`${API_BASE}/auth/logout`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ refreshToken }), signal: ctrl.signal,
+        });
+      } finally { clearTimeout(timer); }
     }
   } catch { /* local logout regardless */ }
   clearSession();
@@ -128,7 +255,7 @@ export async function downloadReportCsv(projectId?: string | null, range?: { fro
   if (res.status === 401 && await refreshSession()) res = await rawFetch(`/reports/export.csv?${q.toString()}`, {});
   if (!res.ok) {
     const data = await res.json().catch(() => ({})) as { message?: string };
-    throw new ApiError(data.message || `Export failed ${res.status}`, res.status, (data as { error?: string }).error || '');
+    throw new ApiError(data.message || `Export failed ${res.status}`, res.status, (data as { error?: string }).error || '', res.headers.get('x-request-id') || '');
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -144,7 +271,7 @@ export async function downloadContactsCsv(projectId?: string | null) {
   if (res.status === 401 && await refreshSession()) res = await rawFetch(`/contacts/export${q}`, {});
   if (!res.ok) {
     const data = await res.json().catch(() => ({})) as { message?: string };
-    throw new ApiError(data.message || `Export failed ${res.status}`, res.status, (data as { error?: string }).error || '');
+    throw new ApiError(data.message || `Export failed ${res.status}`, res.status, (data as { error?: string }).error || '', res.headers.get('x-request-id') || '');
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);

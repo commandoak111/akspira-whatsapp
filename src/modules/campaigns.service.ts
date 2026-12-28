@@ -25,6 +25,8 @@ export interface CampaignsOptions {
   ratesMilliPaise?: Record<string, number>;
   gstRatePercent?: number;
   metaRatesVerified?: boolean;
+  /** GST mode the debit `rates` were built with (default invoice_only). */
+  gstMode?: 'invoice_only' | 'wallet';
 }
 
 /**
@@ -50,6 +52,7 @@ export class CampaignsService {
   ratesMilliPaise: Record<string, number>;
   gstRatePercent: number;
   metaRatesVerified: boolean;
+  gstMode: 'invoice_only' | 'wallet';
   constructor(
     store: Store, contacts: ContactsService, sender: MetaSendService,
     wallet: WalletService, queue: JobQueue, rates: Record<string, number>,
@@ -64,6 +67,7 @@ export class CampaignsService {
     this.ratesMilliPaise = opts.ratesMilliPaise || {};
     this.gstRatePercent = opts.gstRatePercent ?? 18;
     this.metaRatesVerified = Boolean(opts.metaRatesVerified);
+    this.gstMode = opts.gstMode ?? 'invoice_only';
     this.bucket = new TokenBucket({ capacity: rate, refillPerMinute: rate, nowFn: this.nowFn });
   }
 
@@ -227,12 +231,18 @@ export class CampaignsService {
       totalCostMilliPaise: optedIn.length * (this.ratesMilliPaise[template.category] ?? unitCostPaise * 1000),
       gstRatePercent: this.gstRatePercent,
       ratesExcludingGst: true,
+      // unitCostPaise/totalCostPaise are the actual wallet debit: ex-GST in
+      // invoice_only mode, GST-inclusive in wallet mode.
+      gstMode: this.gstMode,
+      gstInWalletDebit: this.gstMode === 'wallet',
+      unitCostExGstPaise: Math.round(
+        (this.ratesMilliPaise[template.category] ?? unitCostPaise * 1000) / 1000),
       totalCostWithGstPaise: Math.round(
         optedIn.length * (this.ratesMilliPaise[template.category] ?? unitCostPaise * 1000)
         * (1 + this.gstRatePercent / 100) / 1000),
       metaRatesVerified: this.metaRatesVerified,
       ...(this.metaRatesVerified ? {} : {
-        metaRatesWarning: 'Rates are researched India placeholders, NOT verified by Karuna against Meta yet. Wallet debit is whole-paise rounded, ex-GST.',
+        metaRatesWarning: `Rates are researched India placeholders, NOT verified by Karuna against Meta yet. Wallet debit is whole-paise rounded, ${this.gstMode === 'wallet' ? 'incl. GST' : 'ex-GST (GST invoice-only)'}.`,
       }),
       walletBalancePaise,
       walletSufficient: walletBalancePaise >= totalCostPaise,

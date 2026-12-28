@@ -68,7 +68,12 @@ Legend: **Req-prod** = production boot guard refuses to start without it
 | `LOW_BALANCE_THRESHOLD_PAISE` | optional | `20000` (=₹200) | Default ₹200 low-balance alert |
 | `META_RATE_<CAT>_MILLI_PAISE` | optional | marketing `86310`, others `11500` | Canonical ex-GST rates in milli-paise (86.31p / 11.5p researched, NOT verified); wallet debits whole-paise rounded (86p / 12p). `<CAT>` = SERVICE/UTILITY/MARKETING/AUTHENTICATION |
 | `META_RATE_<CAT>_PAISE` | optional (legacy) | — | Whole-paise override, used only when the milli-paise var is unset |
-| `META_GST_RATE_PERCENT` | optional | `18` | GST Meta adds on top of ex-GST rates; exposed in API, not yet in wallet debit (owner decision pending) |
+| `META_GST_RATE_PERCENT` | optional | `18` | GST % on top of ex-GST rates; used by invoice breakup and (in `wallet` GST mode) wallet debit |
+| `BILLING_GST_MODE` | optional | `invoice_only` (default, safe) \| `wallet` | `invoice_only`: wallet debit ex-GST, GST only on invoice breakup. `wallet`: debit rate+GST per message (preview == debit). Invalid value = guard refuses + falls back to `invoice_only`. Owner/CA confirm before `wallet` |
+| `INVOICE_SELLER_NAME` | optional | `Akspira` | Seller name on invoice document data |
+| `INVOICE_SELLER_GSTIN` | optional | 15-char GSTIN | Unset = orders are proforma/receipt, **not** a GST tax invoice. Malformed value = guard refuses |
+| `INVOICE_SELLER_STATE_CODE` | optional | `33` (TN) | Seller state code shown on invoice |
+| `INVOICE_GST_SPLIT` | optional | `undetermined` (default) \| `cgst_sgst` \| `igst` | `undetermined` = CGST/SGST/IGST fields null (place of supply not captured). Set only after CA confirmation |
 | `META_FREE_SERVICE_PER_MONTH` | optional | `1000` | Free service replies per project per IST calendar month |
 | `META_RATES_VERIFIED` | optional | `false` → `true` only after owner checks official Meta rates | `false` shows unverified-rates warning in API/UI; **do not bill clients on unverified rates** |
 
@@ -76,24 +81,32 @@ Legend: **Req-prod** = production boot guard refuses to start without it
 
 | Var | Req? | Secret? | Example | If missing/wrong |
 |---|---|---|---|---|
-| `EMAIL_PROVIDER` | optional | no | `none` staging; `http`/`resend`/`ses` live; `console` dev | Invalid value = guard refuses. `none`/`console` = no real reset email reaches users |
+| `EMAIL_PROVIDER` | optional | no | `none` staging; `http`/`resend`/`ses`/`smtp` live; `console` dev mock | Invalid/incomplete live config = guard refuses. `none`/`console` = no real reset/invite email reaches users |
 | `EMAIL_FROM` | if provider live | no | `support@<domain>` | Sends fail / land in spam without verified sender domain (SPF/DKIM) |
 | `EMAIL_API_KEY` | if `http` | **secret** | Resend-style API key | Reset email send fails |
 | `EMAIL_API_BASE_URL` | optional | no | provider base URL | Provider default used |
 | `SES_REGION` | if `ses` | no | `ap-south-1` | Falls back to `S3_REGION`, then ap-south-1 |
 | `SES_ACCESS_KEY_ID` | if `ses` | **secret** | AWS access key id | SES send fails |
 | `SES_SECRET_ACCESS_KEY` | if `ses` | **secret** | AWS secret | SES send fails |
+| `SMTP_HOST` | if `smtp` | no | `smtp.<provider>` | Guard refuses `smtp` without host + `EMAIL_FROM` |
+| `SMTP_PORT` | optional | no | `587` STARTTLS, `465` implicit TLS | Defaults 587 (465 if `SMTP_SECURE=true`) |
+| `SMTP_SECURE` | optional | no | `true` = implicit TLS | Default false (STARTTLS upgrade) |
+| `SMTP_USER` / `SMTP_PASS` | together or neither | **secret** (pass) | provider credentials | Guard refuses one-without-other; neither = unauthenticated relay |
+| `SMTP_STARTTLS` | optional | no | `required` (default) \| `auto` \| `off` | `required` fails the send if server doesn't offer STARTTLS |
+| `SMTP_ALLOW_INSECURE_AUTH` | optional | no | `false` | Credentials refused over plaintext unless `true` (local relay only) |
+| `SMTP_TIMEOUT_MS` | optional | no | `15000` | Per-reply SMTP timeout |
 
 ## Media storage — pick one
 
 | Var | Req? | Secret? | Example | If missing/wrong |
 |---|---|---|---|---|
-| `STORAGE_PROVIDER` | optional | no | `memory` staging; `s3` live | `memory` = media lost on every restart/sleep |
+| `STORAGE_PROVIDER` | optional | no | `memory` staging; `s3`/`r2` live | `memory` = media lost on every restart/sleep. `r2` requires `S3_ENDPOINT`; invalid value = guard refuses |
 | `S3_BUCKET` | if `s3` | no | bucket name | Guard refuses `s3` without bucket+keys |
-| `S3_REGION` | optional | no | `ap-south-1` | Default ap-south-1 |
+| `S3_REGION` | optional | no | `ap-south-1`; R2 `auto` | Default ap-south-1, or `auto` when `S3_ENDPOINT` is an R2 endpoint and region unset (R2 SigV4 requires `auto`) |
 | `S3_ENDPOINT` | optional (R2/MinIO) | no | `https://<acct>.r2.cloudflarestorage.com` | Unset = AWS S3 endpoint |
 | `S3_ACCESS_KEY_ID` | if `s3` | **secret** | access key id | Guard refuses / uploads fail |
-| `S3_SECRET_ACCESS_KEY` | if `s3` | **secret** | secret key | Guard refuses / uploads fail |
+| `S3_SECRET_ACCESS_KEY` | if `s3`/`r2` | **secret** | secret key | Guard refuses / uploads fail |
+| `S3_SESSION_TOKEN` | optional | **secret** | STS/R2 temporary token | Sent as signed `x-amz-security-token`; unset for long-lived keys |
 
 ## Web build (Cloudflare Pages, build-time — baked into JS bundle)
 

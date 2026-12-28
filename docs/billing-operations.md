@@ -38,9 +38,27 @@ campaigns/month (at send), outbound messages/month (at send + campaign
 audience). Premium = unlimited. 402 `plan_quota_exceeded`.
 
 ## Meta rates — UNVERIFIED
-`META_RATE_*_PAISE` env-configurable; defaults are placeholders.
-`META_RATES_VERIFIED=false` surfaces a warning in API/UI/alerts. Owner must
+`META_RATE_*_MILLI_PAISE` env-configurable (legacy `META_RATE_*_PAISE`
+honoured); defaults are researched placeholders.
+`META_RATES_VERIFIED=false` surfaces `metaRatesVerified`/`ratesVerified`
++ warning in `GET /billing`, alerts and campaign preview. Owner must
 confirm current Meta India per-message pricing before charging clients.
+
+## GST mode + invoice breakup (Team C, 2026-12-29)
+- `BILLING_GST_MODE=invoice_only` (default, safe): wallet debits the
+  ex-GST whole-paise rate; GST appears only on the invoice breakup.
+  `BILLING_GST_MODE=wallet`: debit = round(rate x (1+GST%)) per message;
+  campaign preview/balance checks use the same debit rates, so
+  preview == debit in both modes. Ledger reason states the treatment.
+  Switch only after owner/CA confirms GST recovery.
+- Every order API response carries `invoice`: document type
+  (`proforma_invoice` unpaid, `payment_receipt` paid without GSTIN,
+  `tax_invoice` only when paid + `INVOICE_SELLER_GSTIN` set), seller/buyer,
+  line items, GST-inclusive breakup (`subtotalExGstPaise`,
+  `gstAmountPaise`, `cgstPaise`/`sgstPaise`/`igstPaise` — null while
+  `INVOICE_GST_SPLIT=undetermined`), formatted totals, honesty notes.
+  Breakup always sums to the charged `amountPaise`. Buyer GSTIN/state are
+  not captured yet — collect before issuing real tax invoices.
 
 ## Persistence hardening
 - Mutating requests persist to Postgres **before** the response flushes;
@@ -58,8 +76,14 @@ confirm current Meta India per-message pricing before charging clients.
   staging host.
 
 ## Storage / email adapters (mock-safe)
-- Media storage: `STORAGE_PROVIDER=memory|s3` (S3/R2/MinIO, SigV4, fetch
-  injectable for tests). Default memory loses media on restart.
-- Email: `EMAIL_PROVIDER=console|none|http|ses`. http = Resend-style JSON
-  API (`EMAIL_API_KEY`, `EMAIL_FROM`); ses = Amazon SES v2 SigV4
-  (`SES_*`). No real sending unless configured with real credentials.
+- Media storage: `STORAGE_PROVIDER=memory|s3|r2` (SDK-free SigV4;
+  AWS virtual-hosted, R2/MinIO path-style via `S3_ENDPOINT`, R2 region
+  `auto`, optional `S3_SESSION_TOKEN`, put/get/delete, fetch injectable).
+  Default memory loses media on restart. `storageStatus(config)` is the
+  secret-free ops surface.
+- Email: `EMAIL_PROVIDER=console|none|http|resend|ses|smtp`. Mock
+  default (console/none, `delivered:false`); resend = JSON API, ses =
+  SES v2 SigV4, smtp = SDK-free SMTP (STARTTLS required by default,
+  AUTH LOGIN, credentials refused over plaintext, header-injection
+  stripping, dot-stuffing). No real sending unless env-configured.
+  `emailStatus(config)` is the secret-free ops surface.

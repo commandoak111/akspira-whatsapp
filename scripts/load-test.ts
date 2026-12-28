@@ -29,13 +29,17 @@ const contacts = await fetch(`${base}/contacts`, {
 const contactId = contacts[0]?.id || seeded.contact.id;
 
 const latencies: number[] = [];
+const byEndpoint = new Map<string, { n: number; errors: number; latencies: number[] }>();
+const statusCounts = new Map<number, number>();
 let errors = 0; let done = 0;
 const started = Date.now();
 async function worker() {
   while (done < total) {
     const i = done++;
     if (i >= total) break;
+    const endpoint = i % 2 === 0 ? 'GET /dashboard' : 'POST /flows/simulate';
     const t0 = Date.now();
+    let failed = false;
     try {
       const res = i % 2 === 0
         ? await fetch(`${base}/dashboard`, { headers: { authorization: `Bearer ${login.token}` } })
@@ -45,20 +49,39 @@ async function worker() {
             body: JSON.stringify({ contactId, text: 'hi' }),
           });
       await res.text();
-      if (!res.ok) errors += 1;
-    } catch { errors += 1; }
-    latencies.push(Date.now() - t0);
+      statusCounts.set(res.status, (statusCounts.get(res.status) || 0) + 1);
+      if (!res.ok) failed = true;
+    } catch { failed = true; }
+    const ms = Date.now() - t0;
+    if (failed) errors += 1;
+    latencies.push(ms);
+    const bucket = byEndpoint.get(endpoint) || { n: 0, errors: 0, latencies: [] };
+    bucket.n += 1; bucket.errors += failed ? 1 : 0; bucket.latencies.push(ms);
+    byEndpoint.set(endpoint, bucket);
   }
 }
 await Promise.all(Array.from({ length: concurrency }, worker));
 const elapsedMs = Date.now() - started;
 latencies.sort((a, b) => a - b);
-const pct = (p: number) => latencies[Math.min(latencies.length - 1, Math.floor(p * latencies.length))] || 0;
+const pctOf = (xs: number[], p: number) =>
+  xs[Math.min(xs.length - 1, Math.floor(p * xs.length))] || 0;
+const summarize = (xs: number[]) => {
+  const sorted = [...xs].sort((a, b) => a - b);
+  return {
+    mean: Math.round(sorted.reduce((a, b) => a + b, 0) / Math.max(1, sorted.length)),
+    p50: pctOf(sorted, 0.5), p95: pctOf(sorted, 0.95),
+    p99: pctOf(sorted, 0.99), max: sorted[sorted.length - 1] || 0,
+  };
+};
 console.log(JSON.stringify({
   mode: 'mock (in-process, no Meta/Postgres/Redis)',
   requests: total, concurrency, errors,
+  statusCounts: Object.fromEntries([...statusCounts.entries()].sort()),
   elapsedMs, requestsPerSecond: Math.round((total / elapsedMs) * 1000),
-  latencyMs: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), max: latencies[latencies.length - 1] || 0 },
+  latencyMs: summarize(latencies),
+  byEndpoint: Object.fromEntries([...byEndpoint.entries()].map(([name, b]) => [
+    name, { requests: b.n, errors: b.errors, latencyMs: summarize(b.latencies) },
+  ])),
 }, null, 2));
 server.closeAllConnections(); server.close();
 process.exit(errors > total * 0.05 ? 1 : 0);

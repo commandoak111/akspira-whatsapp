@@ -14,7 +14,9 @@
     "worker": "node src/worker.ts",
     "migrate": "node src/migrate.ts",
     "load-test": "LOG_LEVEL=error node scripts/load-test.ts",
-    "backup:smoke": "LOG_LEVEL=error node scripts/backup-restore-smoke.ts"
+    "backup:smoke": "LOG_LEVEL=error node scripts/backup-restore-smoke.ts",
+    "migrate:clone-check": "LOG_LEVEL=error node scripts/migration-clone-check.ts",
+    "uptime-check": "node scripts/uptime-check.ts"
   },
   "devDependencies": {
     "typescript": "^5.7.0",

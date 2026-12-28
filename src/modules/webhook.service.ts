@@ -4,6 +4,8 @@ import { forbidden } from '../core/errors.ts';
 import type { ContactsService } from './contacts.service.ts';
 import type { FlowEngine } from './flow.engine.ts';
 import { applyMessageStatus, mapTemplateStatus } from './meta-client.ts';
+import { normalizeSecret } from '../config.ts';
+import { logger } from '../core/logger.ts';
 
 export function verifySignature(rawBody: string, signatureHeader: string | undefined, appSecret: string): boolean {
   if (!signatureHeader?.startsWith('sha256=')) return false;
@@ -43,7 +45,7 @@ export class WebhookService {
   constructor(store: Store, contacts: ContactsService, flow: FlowEngine, verifyToken: string, appSecret: string,
     opts: { maxEventAgeSeconds?: number; nowFn?: () => number } = {}) {
     this.store = store; this.contacts = contacts; this.flow = flow;
-    this.verifyToken = verifyToken; this.appSecret = appSecret;
+    this.verifyToken = normalizeSecret(verifyToken); this.appSecret = normalizeSecret(appSecret);
     // Stage 4 replay window: stale events (old timestamp) are ignored even
     // with a valid signature. 0 disables. Dedupe by message id still applies.
     this.maxEventAgeSeconds = opts.maxEventAgeSeconds ?? 0;
@@ -63,14 +65,27 @@ export class WebhookService {
   }
 
   handleVerify(params: URLSearchParams): string {
-    // Timing-safe verify-token compare (hash both sides so length leaks
-    // nothing and timingSafeEqual always sees equal-length buffers).
-    const supplied = params.get('hub.verify_token') || '';
+    // Meta GET verify: hub.mode=subscribe, hub.verify_token=<our token>,
+    // hub.challenge=<echo back plain text 200>. Normalise copy-paste
+    // whitespace/quotes on BOTH sides (dashboard env value and the token
+    // typed into Meta's form) — a trailing space/newline/quote was the
+    // likely cause of repeated 403s with a visually correct token.
+    const supplied = normalizeSecret(params.get('hub.verify_token') || '');
+    const mode = (params.get('hub.mode') || '').trim();
+    const challenge = params.get('hub.challenge');
+    // Timing-safe compare (hash both sides, equal-length buffers).
     const a = createHash('sha256').update(supplied).digest();
     const b = createHash('sha256').update(this.verifyToken).digest();
-    if (params.get('hub.mode') === 'subscribe' && timingSafeEqual(a, b)) {
-      return params.get('hub.challenge') || 'ok';
+    if (mode === 'subscribe' && supplied !== '' && timingSafeEqual(a, b)) {
+      return challenge ?? 'ok';
     }
+    // Safe diagnostics only: lengths/presence, never token values.
+    logger.warn('webhook.verify_failed', {
+      mode: mode || '(missing)',
+      suppliedTokenLength: supplied.length,
+      expectedTokenLength: this.verifyToken.length,
+      challengePresent: challenge !== null,
+    });
     throw forbidden('Webhook verification failed');
   }
 

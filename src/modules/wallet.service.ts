@@ -21,6 +21,14 @@ export interface WalletOptions {
   nowFn?: () => number;
   /** Free service replies per project per IST calendar month (Meta: 1,000/number). */
   freeServicePerMonth?: number;
+  /**
+   * GST mode the debit rates were built with (config.walletDebitRatesPaise).
+   * 'invoice_only' (default, safe): rates are ex-GST, GST is invoice-only.
+   * 'wallet': rates already include GST. Metadata for ledger/UI truth —
+   * the debit math itself just uses `rates`.
+   */
+  gstMode?: 'invoice_only' | 'wallet';
+  gstRatePercent?: number;
 }
 
 /** IST calendar-month key (YYYY-MM) for an instant — Meta free-service window. */
@@ -36,12 +44,16 @@ export class WalletService {
   rates: Record<MessageCategory, number>;
   nowFn: () => number;
   freeServicePerMonth: number;
+  gstMode: 'invoice_only' | 'wallet';
+  gstRatePercent: number;
   private locks = new Map<string, Promise<unknown>>();
   constructor(store: Store, rates: Record<MessageCategory, number>, opts: WalletOptions = {}) {
     this.store = store;
     this.rates = rates;
     this.nowFn = opts.nowFn || (() => Date.now());
     this.freeServicePerMonth = opts.freeServicePerMonth ?? 1000;
+    this.gstMode = opts.gstMode ?? 'invoice_only';
+    this.gstRatePercent = opts.gstRatePercent ?? 18;
   }
 
   /**
@@ -75,6 +87,8 @@ export class WalletService {
       month: istMonthKey(this.nowFn()),
       timezone: 'Asia/Kolkata',
       nextServiceCostPaise: used < this.freeServicePerMonth ? 0 : (this.rates.service ?? 0),
+      gstMode: this.gstMode,
+      gstInWalletDebit: this.gstMode === 'wallet',
     };
   }
 
@@ -144,7 +158,9 @@ export class WalletService {
     this.store.walletBalances.set(projectId, after);
     this.store.walletLedger.push({
       id: this.store.id(), tenantId, projectId, amountPaise: -cost, category,
-      reason: freeService ? `${reason} (free service allowance)` : reason,
+      reason: freeService ? `${reason} (free service allowance)`
+        : this.gstMode === 'wallet' ? `${reason} (incl. GST ${this.gstRatePercent}%)`
+        : `${reason} (ex-GST; GST invoice-only)`, 
       balanceAfterPaise: after, createdAt: new Date(this.nowFn()).toISOString(),
       referenceId: referenceId ?? null,
     });

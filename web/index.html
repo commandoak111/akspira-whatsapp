@@ -5,6 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Akspira WhatsApp — WhatsApp automation for local businesses</title>
     <meta name="description" content="Akspira WhatsApp helps local businesses reply to customers, take bookings, send reminders, collect reviews and run opted-in campaigns on the official WhatsApp Business Platform." />
+    <!-- Warm DNS+TLS to the API while the bundle loads, so the first
+         request (often also the Render wake-up) skips connection setup.
+         Update if VITE_API_BASE moves (same list as connect-src in
+         web/public/_headers). -->
+    <link rel="preconnect" href="https://akspira-whatsapp-api.onrender.com" crossorigin />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
