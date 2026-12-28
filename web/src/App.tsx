@@ -34,7 +34,9 @@ function Icon({ d, size = 17 }: { d: string; size?: number }) {
 }
 
 /** Consistent page header: breadcrumb, title, one-line purpose. */
-function PageHead({ route, projectName }: { route: Route; projectName?: string | null }) {
+function PageHead({ route, projectName, actions }: {
+  route: Route; projectName?: string | null; actions?: ReactNode;
+}) {
   const m = NAV_META[route];
   return (<header className="page-head">
     <div className="page-head-text">
@@ -42,8 +44,21 @@ function PageHead({ route, projectName }: { route: Route; projectName?: string |
       <h2>{m.title}</h2>
       <p className="page-desc">{m.desc}</p>
     </div>
+    {actions && <div className="page-head-actions">{actions}</div>}
   </header>);
 }
+
+/** Status pill — one component replaces dot-soup status text everywhere. */
+function Pill({ tone = 'neutral', children }: {
+  tone?: 'ok' | 'warn' | 'danger' | 'neutral' | 'brand'; children: ReactNode;
+}) {
+  return <span className={`pill pill-${tone}`}><span className="pill-dot" aria-hidden="true" />{children}</span>;
+}
+const statusTone = (st: string): 'ok' | 'warn' | 'danger' | 'neutral' =>
+  /approved|active|confirmed|completed|paid|sent|delivered|connected|in stock/i.test(st) ? 'ok'
+  : /pending|draft|scheduled|queued|trial|mock/i.test(st) ? 'warn'
+  : /rejected|failed|cancelled|inactive|out of stock|suspended|opted out/i.test(st) ? 'danger'
+  : 'neutral';
 
 function useHashRoute(): [Route, (r: Route) => void] {
   const read = (): Route => {
@@ -66,33 +81,52 @@ function useHashRoute(): [Route, (r: Route) => void] {
 }
 
 
-/** Original Akspira in-app modal — replaces native prompt/alert/confirm.
- *  Desktop: centred card. Mobile: bottom sheet. Focus trapped, Escape closes,
- *  focus restored to the opener, labelled for screen readers. */
-function Modal({ title, description, onClose, busy, children }: {
+/** Original Akspira modal system — every dialog gets the same modern
+ *  header (icon tile + title + subtitle + close) and sticky footer
+ *  (cancel / primary / danger), body scrolls between them.
+ *  Desktop: centred card (sm 400 / md 520 / lg 640). Mobile: bottom sheet
+ *  with swipe-down-to-dismiss. Focus trapped + restored, Escape/backdrop
+ *  close (blocked while busy), danger opens focused on the safe action. */
+const MODAL_ICONS = {
+  default: 'M12 11v6M12 7h.01M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z',
+  danger: 'M12 4L2 20h20zM12 10v5M12 18h.01',
+  warning: 'M12 4L2 20h20zM12 10v5M12 18h.01',
+  success: 'M5 13l4 4L19 7',
+} as const;
+function Modal({ title, description, onClose, busy, children, variant = 'default',
+  size = 'md', icon }: {
   title: string; description?: string; onClose: () => void; busy?: boolean;
-  children: ReactNode;
+  children: ReactNode; variant?: keyof typeof MODAL_ICONS;
+  size?: 'sm' | 'md' | 'lg'; icon?: string;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useRef(`modal-title-${Math.random().toString(36).slice(2, 8)}`).current;
   const descId = `${titleId}-desc`;
+  const closeRef = useRef(onClose); closeRef.current = onClose;
+  const busyRef = useRef(busy); busyRef.current = busy;
+  const touchY = useRef<number | null>(null);
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
     const focusables = () => Array.from(panel?.querySelectorAll<HTMLElement>(
-      'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])') || []);
-    // Focus first field if present, else first button.
-    const first = panel?.querySelector<HTMLElement>('input:not([disabled]), textarea:not([disabled]), select:not([disabled])') || focusables()[0];
-    first?.focus();
+      'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], summary, [tabindex]:not([tabindex="-1"])') || [])
+      .filter((el) => el.offsetParent !== null || el === document.activeElement);
+    const safe = panel?.querySelector<HTMLElement>('.modal-actions .ghost:not([disabled])');
+    const field = panel?.querySelector<HTMLElement>(
+      'input:not([disabled]):not([type="checkbox"]), textarea:not([disabled]), select:not([disabled])');
+    const primary = panel?.querySelector<HTMLElement>('.modal-actions button:not(.ghost):not([disabled])');
+    (variant === 'danger' ? safe || field : field || primary || safe || focusables()[0])?.focus();
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !busy) { e.preventDefault(); onClose(); }
+      if (e.key === 'Escape' && !busyRef.current) { e.preventDefault(); closeRef.current(); }
       if (e.key === 'Tab') {
         const items = focusables();
         if (!items.length) return;
         const firstEl = items[0]; const lastEl = items[items.length - 1];
-        if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus(); }
+        if (!panel?.contains(document.activeElement)) {
+          e.preventDefault(); (e.shiftKey ? lastEl : firstEl).focus();
+        } else if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus(); }
         else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus(); }
       }
     }
@@ -102,18 +136,34 @@ function Modal({ title, description, onClose, busy, children }: {
       document.body.style.overflow = prevOverflow;
       opener?.focus?.();
     };
-  }, [onClose, busy]);
+    // Mount-once: inline onClose arrows must not steal focus mid-typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   return (
-    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
-      <div ref={panelRef} className="modal-sheet" role="dialog" aria-modal="true"
+    <div className="modal-overlay"
+      onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      <div ref={panelRef} className={`modal-sheet modal-${size} modal-variant-${variant}`}
+        role={variant === 'danger' ? 'alertdialog' : 'dialog'} aria-modal="true" aria-busy={!!busy}
         aria-labelledby={titleId} aria-describedby={description ? descId : undefined}>
-        <div className="modal-head">
-          <h3 id={titleId}>{title}</h3>
+        <div className="modal-head"
+          onTouchStart={(e) => { touchY.current = e.touches[0].clientY; }}
+          onTouchEnd={(e) => {
+            if (touchY.current !== null && !busy
+              && e.changedTouches[0].clientY - touchY.current > 80) onClose();
+            touchY.current = null;
+          }}>
+          <span className="modal-grab" aria-hidden="true" />
+          <span className="modal-icon" aria-hidden="true">
+            <Icon d={icon || MODAL_ICONS[variant]} size={19} /></span>
+          <div className="modal-head-text">
+            <h3 id={titleId}>{title}</h3>
+            {description && <p id={descId} className="modal-subtitle">{description}</p>}
+          </div>
           <button type="button" className="modal-close" aria-label={`Close ${title}`}
-            disabled={busy} onClick={onClose}>×</button>
+            disabled={busy} onClick={onClose}>
+            <Icon d="M6 6l12 12M18 6L6 18" size={17} /></button>
         </div>
-        {description && <p id={descId} className="muted modal-desc">{description}</p>}
-        {children}
+        <div className="modal-body">{children}</div>
       </div>
     </div>
   );
@@ -129,6 +179,8 @@ function EmptyState({ title, children, action }: {
 }) {
   return (
     <div className="empty-state">
+      <span className="empty-icon" aria-hidden="true">
+        <Icon d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8" size={22} /></span>
       <strong>{title}</strong>
       {children && <p className="muted">{children}</p>}
       {action}
@@ -186,9 +238,11 @@ const TOAST_ICONS: Record<ToastKind, string> = {
 };
 function ToastViewport() {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const dismissRef = useRef<(id: number) => void>(() => {});
   const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
   useEffect(() => {
     const dismiss = (id: number) => {
+      dismissRef.current = dismiss;
       const t = timers.current.get(id);
       if (t) clearTimeout(t);
       timers.current.delete(id);
@@ -211,6 +265,12 @@ function ToastViewport() {
     <div className="toast-stack" aria-label="Notifications">
       {items.map((t) => (
         <div key={t.id} className={`toast-card toast-${t.kind}`}
+          onMouseEnter={() => { const tm = timers.current.get(t.id); if (tm) clearTimeout(tm); }}
+          onMouseLeave={() => { timers.current.set(t.id,
+            setTimeout(() => dismissRef.current(t.id), 4000)); }}
+          onFocus={() => { const tm = timers.current.get(t.id); if (tm) clearTimeout(tm); }}
+          onBlur={() => { timers.current.set(t.id,
+            setTimeout(() => dismissRef.current(t.id), 4000)); }}
           role={t.kind === 'error' ? 'alert' : 'status'}
           aria-live={t.kind === 'error' ? 'assertive' : 'polite'}>
           <span className="toast-icon" aria-hidden="true"><Icon d={TOAST_ICONS[t.kind]} size={16} /></span>
@@ -421,6 +481,7 @@ export default function App() {
   const [walletPaise, setWalletPaise] = useState<number | null>(null);
   const [cmd, setCmd] = useState('');
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdIdx, setCmdIdx] = useState(0);
   const [userMenu, setUserMenu] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
 
@@ -483,6 +544,25 @@ export default function App() {
     return () => window.removeEventListener(WALLET_REFRESH_EVENT, on);
   }, [projectId]); // eslint-disable-line
   // Any mutation that hits 402 subscription_suspended banners here.
+  // Popovers: outside-click + Escape close (account menu).
+  useEffect(() => {
+    if (!userMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest('.user-menu-wrap')) setUserMenu(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setUserMenu(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey); };
+  }, [userMenu]);
+  // Route change: move focus to main so keyboard/SR users land on content.
+  const firstRouteRef = useRef(true);
+  useEffect(() => {
+    if (firstRouteRef.current) { firstRouteRef.current = false; return; }
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0 });
+  }, [route]);
   useEffect(() => {
     const on = (e: Event) => setSuspendedMsg(
       (e as CustomEvent<{ message?: string }>).detail?.message
@@ -532,7 +612,7 @@ export default function App() {
       <aside>
         <div className="brand">
           <img src="/favicon.svg" alt="" width="34" height="34" />
-          <div className="brand-text"><strong>Akspira</strong><span>WhatsApp</span></div>
+          <h1 className="brand-text"><strong>Akspira</strong><span>WhatsApp</span></h1>
         </div>
         <nav aria-label="Main">
         {NAV_GROUPS.map((group) => {
@@ -574,20 +654,24 @@ export default function App() {
         </div>
         <div className="topbar-search">
           <Icon d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l5 5" size={16} />
-          <input type="search" value={cmd} placeholder="Search or jump to…  (Inbox, Billing)"
-            aria-label="Search or jump to a section"
+          <input type="search" value={cmd} placeholder="Jump to section…  (Inbox, Billing)"
+            aria-label="Jump to a section" role="combobox" aria-expanded={cmdOpen && !!cmd.trim()}
+            aria-controls="cmd-menu" aria-activedescendant={cmdMatches[cmdIdx] ? `cmd-${cmdMatches[cmdIdx]}` : undefined}
             onFocus={() => setCmdOpen(true)}
             onBlur={() => setTimeout(() => setCmdOpen(false), 150)}
-            onChange={(e) => { setCmd(e.target.value); setCmdOpen(true); }}
+            onChange={(e) => { setCmd(e.target.value); setCmdOpen(true); setCmdIdx(0); }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && cmdMatches[0]) { go(cmdMatches[0]); setCmd(''); setCmdOpen(false); }
+              if (e.key === 'ArrowDown') { e.preventDefault(); setCmdIdx((i) => Math.min(i + 1, cmdMatches.length - 1)); }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setCmdIdx((i) => Math.max(i - 1, 0)); }
+              if (e.key === 'Enter' && cmdMatches[cmdIdx]) { go(cmdMatches[cmdIdx]); setCmd(''); setCmdOpen(false); }
               if (e.key === 'Escape') { setCmd(''); setCmdOpen(false); }
             }} />
           {cmdOpen && cmd.trim() && (
-            <div className="cmd-menu" role="listbox" aria-label="Sections">
+            <div className="cmd-menu" id="cmd-menu" role="listbox" aria-label="Sections">
               {cmdMatches.length === 0 && <p className="cmd-empty">No section matches “{cmd}”.</p>}
-              {cmdMatches.map((r) => (
-                <button key={r} type="button" role="option" aria-selected={effectiveRoute === r}
+              {cmdMatches.map((r, i) => (
+                <button key={r} id={`cmd-${r}`} type="button" role="option" aria-selected={i === cmdIdx}
+                  onMouseEnter={() => setCmdIdx(i)}
                   onMouseDown={(e) => { e.preventDefault(); go(r); setCmd(''); setCmdOpen(false); }}>
                   <Icon d={NAV_META[r].icon} size={15} /> {NAV_META[r].label}
                   <small>{NAV_META[r].group}</small>
@@ -627,7 +711,8 @@ export default function App() {
                   <small>{me?.user.email} · {me?.user.role}</small></p>
                 <button type="button" role="menuitem" onClick={() => { setUserMenu(false); go('settings'); }}>Settings</button>
                 {isAdmin && <button type="button" role="menuitem" onClick={() => { setUserMenu(false); go('billing'); }}>Billing & wallet</button>}
-                <button type="button" role="menuitem" onClick={async () => { await logout(); setToken(null); setMe(null); }}>Logout</button>
+                <hr />
+                <button type="button" role="menuitem" className="menu-danger" onClick={async () => { await logout(); setToken(null); setMe(null); }}>Logout</button>
               </div>
             )}
           </div>
@@ -668,20 +753,21 @@ export default function App() {
       </main>
       </div>
       {helpOpen && (
-        <Modal title="Help — getting around" onClose={() => setHelpOpen(false)}
+        <Modal size="lg" icon="M9 9a3 3 0 1 1 4.6 2.3c-.9.5-1.6 1.2-1.6 2.7M12 18h.01M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z" title="Help — getting around" onClose={() => setHelpOpen(false)}
           description="Akspira WhatsApp replies, bookings, reminders and reviews for your business.">
           <div className="help-body">
             <p><strong>Mock mode</strong> means no real WhatsApp messages go out yet — safe to explore and load demo data.</p>
             <p><strong>Search</strong> in the top bar jumps to any section. The bell opens your inbox; wallet opens Billing.</p>
             <p>Support: WhatsApp <a href="https://wa.me/919123540915">+91 91235 40915</a></p>
             <div className="modal-actions">
+              <button type="button" className="ghost" onClick={() => setHelpOpen(false)}>Close</button>
               <button type="button" onClick={() => { setHelpOpen(false); go('dashboard'); }}>Go to Dashboard</button>
             </div>
           </div>
         </Modal>
       )}
       {projectModal && (
-        <Modal title="New project" busy={projectBusy}
+        <Modal icon="M12 5v14M5 12h14" title="New project" busy={projectBusy}
           description="One project per business / WhatsApp number. You can configure services, prices and timings after creating it."
           onClose={() => setProjectModal(false)}>
           <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void createProject(); }}>
@@ -714,6 +800,7 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
   const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset' | 'invite'>(
     inviteTokenFromUrl ? 'invite' : 'login');
   const [form, setForm] = useState({ tenantName: '', email: '', password: '', token: inviteTokenFromUrl, newPassword: '', claimCode: '' });
+  const [showPw, setShowPw] = useState(false);
   const [showClaim, setShowClaim] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -788,6 +875,19 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
     : mode === 'reset' ? 'Paste the reset token and set a new password.'
     : 'Set your password to join your workspace.';
   return (
+    <div className="auth-wrap">
+      <div className="auth-brand" aria-hidden="true">
+        <img src="/favicon.svg" alt="" width="52" height="52" style={{ borderRadius: 13 }} />
+        <h1>Reply, booking, reminder and review — on WhatsApp.</h1>
+        <p>Akspira WhatsApp helps Chennai local businesses answer customers,
+          take bookings and bring them back, in Tamil-first flows.</p>
+        <ul>
+          <li>✓ Instant replies, price & timing</li>
+          <li>✓ Booking, reminder & review requests</li>
+          <li>✓ Meta charges at actuals, no markup</li>
+        </ul>
+      </div>
+      <div className="auth-main">
     <main className="login">
       <img className="login-icon" src="/favicon.svg" alt="" width="56" height="56" />
       <h1>{heading}</h1>
@@ -798,8 +898,12 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
         {mode !== 'reset' && <><label htmlFor="auth-email">Email</label>
           <input id="auth-email" autoComplete="email" placeholder="you@business.in" type="email" inputMode="email" value={form.email} onChange={set('email')} /></>}
         {(mode === 'login' || mode === 'register') && <><label htmlFor="auth-password">Password</label>
-          <input id="auth-password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder="Minimum 8 characters" type="password" value={form.password}
-            onChange={set('password')} /></>}
+          <span className="pw-wrap">
+            <input id="auth-password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder="Minimum 8 characters" type={showPw ? 'text' : 'password'} value={form.password}
+              onChange={set('password')} />
+            <button type="button" className="pw-toggle" aria-pressed={showPw}
+              onClick={() => setShowPw((v) => !v)}>{showPw ? 'Hide' : 'Show'}</button>
+          </span></>}
         {mode === 'register' && showClaim && <><label htmlFor="auth-claim">Owner claim code</label>
           <input id="auth-claim" autoComplete="one-time-code" autoFocus placeholder="Paste PLATFORM_OWNER_CLAIM_CODE from Render" value={form.claimCode} onChange={set('claimCode')} />
           <p className="muted">This email is the platform owner email. Paste the claim code you set in Render Environment, then tap Create account again. Your password above stays as typed.</p></>}
@@ -841,6 +945,8 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
       </nav>
       {mode === 'login' && <p className="auth-invite-hint">Got a teammate invite? <button type="button" className="link" onClick={() => go('invite')}>Accept invite</button></p>}
     </main>
+      </div>
+    </div>
   );
 }
 
@@ -905,7 +1011,11 @@ function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () 
       {!confirming && msg && <p className="muted" role="status">{msg}</p>}
       {!confirming && <ErrorBanner message={err} />}
       {confirming && (
-        <Modal busy={busy} onClose={() => setConfirming(null)}
+        <Modal busy={busy} size="sm" onClose={() => setConfirming(null)}
+          variant={done ? (err ? 'danger' : 'success') : confirming === 'reset' ? 'warning' : 'default'}
+          description={done ? undefined : confirming === 'reset'
+            ? 'Refresh demo dates to today. No messages are sent.'
+            : 'Mock sample data only. No WhatsApp messages are sent.'}
           title={done
             ? (err ? 'Demo data failed' : 'Demo data loaded ✓')
             : confirming === 'reset' ? 'Reset demo data?' : 'Load demo data?'}>
@@ -1002,7 +1112,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
         One project = one business and one WhatsApp number.
       </EmptyState>)}
     {showChecklist && (
-      <div className="panel checklist">
+      <div className="panel checklist dashboard-checklist">
         <strong>Getting started — {doneCount} of {totalCount} required done</strong>
         {apiSteps
           ? <span className="muted"> {completeness!.percentComplete}% complete
@@ -1040,7 +1150,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
     <div className="cards">
       <Card label="Contacts" value={extra.contacts ?? data?.contacts} hint="This project" onClick={() => go('contacts')} />
       <Card label="Conversations" value={data?.conversations} hint="Chats so far" onClick={() => go('inbox')} />
-      <Card label="Unread chats" value={data?.unreadConversations} hint="Waiting for a reply" onClick={() => go('inbox')} />
+      <Card tone={(data?.unreadConversations ?? 0) > 0 ? 'warn' : undefined} label="Unread chats" value={data?.unreadConversations} hint="Waiting for a reply" onClick={() => go('inbox')} />
       <Card label="Bookings" value={data?.bookings} hint="Appointments taken" onClick={() => go('bookings')} />
       {isAdmin && <Card label="Wallet balance" value={walletValue}
         hint={extra.freeServiceLeft !== null
@@ -1048,20 +1158,21 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
           : extra.walletPaise !== null ? 'This project — Meta charges' : 'All projects — Meta charges'}
         onClick={() => go('billing')} />}
       {isAdmin && <Card label="Messages waiting" value={data?.queuedJobs} hint="Queued to send" />}
-      {isAdmin && <Card label="Failed messages" value={data?.failedMessages} hint="See Reports to retry" onClick={() => go('reports')} />}
+      {isAdmin && <Card tone={(data?.failedMessages ?? 0) > 0 ? 'alert' : undefined} label="Failed messages" value={data?.failedMessages} hint="See Reports to retry" onClick={() => go('reports')} />}
     </div>)}
     {isAdmin && (data?.billingAlerts || []).map((a, i) => (
-      <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</p>
+      <div key={i} className={a.severity === 'critical' ? 'error error-banner' : 'panel next-step'} role={a.severity === 'critical' ? 'alert' : undefined}><span>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</span></div>
     ))}
     {isOwner && project && <DemoSeedPanel project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} />}
     {isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
   </>);
 }
-function Card({ label, value, hint, onClick }: { label: string; value?: number | string; hint?: string; onClick?: () => void }) {
+function Card({ label, value, hint, onClick, tone }: { label: string; value?: number | string; hint?: string; onClick?: () => void; tone?: 'alert' | 'warn' }) {
   const inner = <><span>{label}</span><strong>{value ?? '…'}</strong>{hint && <small className="card-hint">{hint}</small>}</>;
+  const cls = `card${tone ? ` card-${tone}` : ''}`;
   return onClick
-    ? <button type="button" className="card card-button" onClick={onClick} aria-label={`${label}: ${value ?? ''}. ${hint || ''}`}>{inner}</button>
-    : <div className="card">{inner}</div>;
+    ? <button type="button" className={`${cls} card-button`} onClick={onClick} aria-label={`${label}: ${value ?? ''}. ${hint || ''}`}>{inner}</button>
+    : <div className={cls}>{inner}</div>;
 }
 
 const SAVED_REPLIES_KEY = 'akspira_saved_replies';
@@ -1388,7 +1499,13 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
               <span className="thread-time">{fmtWhen(c.lastMessageAt)}</span>
             </span>
             <span className="muted">{c.lastMessageDirection === 'out' ? 'You: ' : ''}{c.lastMessagePreview || 'No messages yet'}</span>
-            <span className="muted">{humanStatus(c.status)}{c.botPaused ? ' · bot paused (you are handling)' : ' · bot replying'}{c.assignedTo ? ` · ${c.assignedTo}` : ' · unassigned'}{c.windowOpen ? '' : ' · window closed'}{c.contactOptedIn ? '' : ' · STOP'}</span>
+            <span className="thread-meta">
+              <Pill tone={statusTone(c.status)}>{humanStatus(c.status)}</Pill>
+              <Pill tone={c.botPaused ? 'warn' : 'brand'}>{c.botPaused ? 'You are handling' : 'Bot replying'}</Pill>
+              {!c.windowOpen && <Pill tone="warn">Window closed</Pill>}
+              {!c.contactOptedIn && <Pill tone="danger">STOP</Pill>}
+              <span className="muted">{c.assignedTo || 'Unassigned'}</span>
+            </span>
           </button>
         ))}
         {!listLoading && convs.length === 0 && !debouncedSearch && triage === 'all' && (
@@ -1506,7 +1623,7 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
               </div>}
             </details>
             {editingReply && (
-              <Modal title={`Edit saved reply — ${editingReply.label}`} busy={replyBusy}
+              <Modal icon="M5 5h14v10H9l-4 4z" title={`Edit saved reply — ${editingReply.label}`} busy={replyBusy}
                 description="This changes the reply for your whole team. It is only inserted into drafts — never auto-sent."
                 onClose={() => setEditingReply(null)}>
                 <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEditedReply(); }}>
@@ -1526,7 +1643,7 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
                 </form>
               </Modal>)}
             {deleteReplyTarget && (
-              <Modal title={`Delete saved reply — ${deleteReplyTarget.label}?`} busy={replyBusy}
+              <Modal variant="danger" size="sm" title={`Delete saved reply — ${deleteReplyTarget.label}?`} busy={replyBusy}
                 description="This removes it for your whole team. Messages already sent are not affected."
                 onClose={() => setDeleteReplyTarget(null)}>
                 <p className="muted">{deleteReplyTarget.body}</p>
@@ -1688,7 +1805,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
       || c.tags.join(' ').toLowerCase().includes(needle)));
   return (<><PageHead route="contacts" projectName={projectName} />
     <ErrorBanner message={error} onRetry={reload} />
-    <div className="panel">
+    <div className="panel create-panel">
       <strong>Add one contact</strong>
       <span className="muted"> Counter/walk-in customer — no CSV needed.</span>
       <div className="composer">
@@ -1708,7 +1825,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
           {addBusy ? 'Saving…' : 'Add contact'}</button>
       </div>
     </div>
-    <div className="panel">
+    <div className="panel create-panel">
       <strong>Import contacts (CSV)</strong>
       <span className="muted"> One customer per line: name, phone, tags. Only import people who agreed to receive WhatsApp messages from your business — anyone who replies STOP is opted out automatically.</span>
       {!isAdmin && <p className="muted">Bulk import is owner/admin only. You can still add one contact above.</p>}
@@ -1755,12 +1872,12 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
     <div role="list" aria-label="Contacts">
     {rows.map((c) => (
       <div className="row" role="listitem" key={c.id}>
-        <span>{c.name || 'No name'}</span><span>+{c.waId}</span>
+        <span className="row-main"><strong>{c.name || 'No name'}</strong><small>+{c.waId}</small></span>
         <span>{c.tags.length
           ? c.tags.map((t) => <button key={t} type="button" className="chip chip-small"
               onClick={() => setTagFilter(t)} aria-label={`Filter by tag ${t}`}>{t}</button>)
           : 'No tags'}</span>
-        <span>{c.optedIn ? 'Opted in — can receive campaigns' : 'STOP — opted out'}</span>
+        {c.optedIn ? <Pill tone="ok">Opted in</Pill> : <Pill tone="danger">STOP — opted out</Pill>}
         <span className="actions">
           <button className="ghost mini" disabled={rowBusy === c.id}
             onClick={() => { setEditing(c); setEditForm({ name: c.name || '', tags: c.tags.join(', ') }); }}>Edit</button>
@@ -1781,7 +1898,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
       <EmptyState title="No contacts match"
         action={<button className="ghost mini" onClick={() => { setSearch(''); setTagFilter(''); }}>Clear search & tag</button>} />)}
     {editing && (
-      <Modal title={`Edit ${editing.name || `+${editing.waId}`}`} busy={editBusy}
+      <Modal icon="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM3 21c0-3 3-5 6-5s6 2 6 5" title={`Edit ${editing.name || `+${editing.waId}`}`} busy={editBusy}
         description="Name and tags only — the WhatsApp number cannot change. Tags decide campaign audiences."
         onClose={() => setEditing(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEdit(); }}>
@@ -1952,7 +2069,6 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
   const quickButtons = ['hi', 'Price List', 'Book Appointment', 'Location & Timings', humanKw];
 
   return (<><PageHead route="flows" projectName={projectName} />
-    <p className="muted">Try your customer chat flow here before going live (demo only — disabled in production). It uses this project's business settings from the Settings page. Try: hi → Price List → Book Appointment → your name → 1 → a future date/time inside opening hours. The human-help keyword hands off to staff. STOP opts out.</p>
     <ErrorBanner message={error || settingsError} onRetry={() => { reload(); loadSettings(); }} />
 
     <div className="panel">
@@ -2032,7 +2148,7 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
         {busy ? 'Sending…' : 'Send'}</button>
     </div>
     {presetTarget && (
-      <Modal title={`Apply ${presetTarget.label} preset?`} busy={busy}
+      <Modal variant="warning" title={`Apply ${presetTarget.label} preset?`} busy={busy}
         description="This replaces services & prices, greeting, timings, opening hours and slot settings for this project. Business name, location, review link and language are kept."
         onClose={() => setPresetTarget(null)}>
         <p className="muted">{presetTarget.blurb}</p>
@@ -2102,9 +2218,8 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   return (<><PageHead route="templates" projectName={projectName} />
-    <p className="muted">Pre-approved messages for outside the 24-hour window. Meta approves each template; marketing costs more than utility.</p>
     <ErrorBanner message={error} onRetry={reload} />
-    {isAdmin && <div className="panel"><strong>New template</strong>
+    {isAdmin && <div className="panel create-panel"><strong>New template</strong>
       <span className="muted"> Status is set by Meta approval — it starts pending, never self-approved.</span>
       <div className="composer">
         <label className="sr-only" htmlFor="tpl-name">Template name, lowercase with underscores</label>
@@ -2153,7 +2268,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     <div role="list" aria-label="Templates">
     {rows.map((t) => <div className="row row-template" role="listitem" key={t.id}>
       <span>{t.name}</span><span>{humanStatus(t.category)}{t.language ? ` · ${t.language}` : ''}</span>
-      <span>{humanStatus(t.status)}{t.status === 'approved' ? ' — ready to send' : t.status === 'pending' ? ' — waiting for Meta' : t.status === 'rejected' ? ' — fix and resubmit' : ''}</span>
+      <Pill tone={statusTone(t.status)}>{humanStatus(t.status)}{t.status === 'approved' ? ' — ready' : t.status === 'pending' ? ' — waiting for Meta' : ''}</Pill>
       {t.status === 'rejected' && <span className="error">Meta rejected{t.rejectionReason ? `: ${t.rejectionReason}` : ' (no reason given)'} — clone it below, fix the wording, create and submit again.</span>}
       <TemplateBubble body={t.body} labels={labelsFor(t)} caption={labelsFor(t).length
         ? `Fill-ins: ${labelsFor(t).map((l, i) => `{{${i + 1}}} ${l}`).join(' · ')}` : 'No fill-ins'} />
@@ -2309,9 +2424,8 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
   const confirmPreview = confirming?.preview;
   const confirmCanSend = !!confirmPreview && confirmPreview.canSend && !confirmBusy;
   return (<><PageHead route="campaigns" projectName={projectName} />
-    <p className="muted">Send an approved template to opted-in customers. Preview the draft and cost before sending.</p>
     <ErrorBanner message={error} onRetry={reload} />
-    {isAdmin && <div className="panel"><strong>New campaign</strong>
+    {isAdmin && <div className="panel create-panel"><strong>New campaign</strong>
       <span className="muted"> Tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
       <div className="composer">
         <label className="sr-only" htmlFor="camp-name">Campaign name</label>
@@ -2384,7 +2498,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
       const sendable = ['draft', 'scheduled'].includes(c.status);
       const previewRecipients = c.previewRecipientCount ?? c.recipientCount;
       const previewCost = c.previewCostPaise ?? c.costPaise;
-      return <div className="row" role="listitem" key={c.id}><span>{c.name}</span><span>{humanStatus(c.status)}</span>
+      return <div className="row" role="listitem" key={c.id}><span className="row-main"><strong>{c.name}</strong></span><Pill tone={statusTone(c.status)}>{humanStatus(c.status)}</Pill>
       {!isAdmin
         ? <span>{c.audienceTag ? `Audience tag “${c.audienceTag}”` : 'All opted-in contacts'} · cost details are owner/admin only</span>
         : draftLike
@@ -2417,7 +2531,11 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
         the wallet balance is checked before anything goes out.
       </EmptyState>)}
     {confirming && (
-      <Modal busy={confirmBusy} onClose={() => setConfirming(null)}
+      <Modal busy={confirmBusy} size="lg" onClose={() => setConfirming(null)}
+        variant={confirming.action === 'cancel' ? 'danger' : 'warning'}
+        description={confirming.action === 'cancel'
+          ? 'Messages already sent cannot be recalled.'
+          : 'Check recipients and cost before you approve. Messages already sent cannot be recalled.'}
         title={confirming.action === 'send' ? 'Send this campaign?' : 'Cancel this campaign?'}>
         {confirming.action === 'cancel'
           ? <p className="modal-desc">“{confirming.campaign.name}” will stop. Messages already sent cannot be recalled.</p>
@@ -2446,7 +2564,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
             onClick={() => void runConfirmed()}>
             {confirmBusy ? 'Please wait…'
               : confirming.action === 'send'
-                ? confirmPreview ? `Yes, send to ${confirmPreview.recipientCount} (est. ${rs(confirmPreview.totalCostPaise)} ex-GST)` : 'Yes, send campaign'
+                ? confirmPreview ? `Send to ${confirmPreview.recipientCount} · est. ${rs(confirmPreview.totalCostPaise)} ex-GST` : 'Yes, send campaign'
                 : 'Yes, cancel campaign'}
           </button>
         </div>
@@ -2530,7 +2648,6 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const editImageInvalid = !!editing?.imageUrl.trim() && !/^https:\/\//.test(editing.imageUrl.trim());
 
   return (<><PageHead route="products" projectName={projectName} />
-    <p className="muted">Products customers can browse inside WhatsApp. Add them here, then sync to your Meta catalogue.</p>
     <ErrorBanner message={error} onRetry={reload} />
     {readiness && (
       <div className="panel checklist">
@@ -2551,7 +2668,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
               </li>))}</ol>}
       </div>)}
     {isAdmin ? (
-    <div className="panel"><strong>Add product</strong>
+    <div className="panel create-panel"><strong>Add product</strong>
       <div className="composer">
         <input aria-label="SKU (retailer id)" placeholder="SKU (retailer id)" value={form.retailerId} onChange={(e) => setForm({ ...form, retailerId: e.target.value })} />
         <input aria-label="Name" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
@@ -2582,10 +2699,14 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
         deleting and syncing products needs an owner/admin login.</p>
       </div>)}
     {loading && !data && <SkeletonRows />}
-    {(data || []).map((p) => <div className="row" key={p.id}><span>{p.name}</span><span>SKU {p.retailerId}</span>
-      <span>{rs(p.pricePaise)}</span><span>{humanStatus(p.availability)}</span><span>{p.active ? 'Active' : 'Inactive'}</span>
-      <span>{report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || p.catalogSyncStatus || 'never synced'}</span>
-      {!p.imageUrl && <span className="muted">no image</span>}
+    {(data || []).map((p) => <div className="row" key={p.id}>
+      {p.imageUrl ? <img className="thumb" src={p.imageUrl} alt="" loading="lazy" />
+        : <span className="thumb thumb-empty" aria-hidden="true">{p.name.slice(0, 1).toUpperCase()}</span>}
+      <span className="row-main"><strong>{p.name}</strong><small>SKU {p.retailerId}</small></span>
+      <span className="row-amount">{rs(p.pricePaise)}</span>
+      <Pill tone={statusTone(p.availability)}>{humanStatus(p.availability)}</Pill>
+      <Pill tone={p.active ? 'ok' : 'danger'}>{p.active ? 'Active' : 'Inactive'}</Pill>
+      <span className="muted">{report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || p.catalogSyncStatus || 'never synced'}</span>
       {isAdmin && <span className="actions">
         <button type="button" className="ghost mini" aria-label={`Edit product ${p.name}`}
           onClick={() => setEditing({ product: p, name: p.name, price: String(p.pricePaise / 100),
@@ -2601,7 +2722,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
           : 'Your owner/admin has not added products yet. Once added and synced, customers can browse them in WhatsApp.'}
       </EmptyState>)}
     {editing && (
-      <Modal title={`Edit product — ${editing.product.name}`} busy={busy}
+      <Modal size="lg" icon="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8" title={`Edit product — ${editing.product.name}`} busy={busy}
         description={`SKU ${editing.product.retailerId} stays the same (Meta identifies the item by it). Changes publish on the next catalogue sync.`}
         onClose={() => setEditing(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEdit(); }}>
@@ -2636,7 +2757,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
         </form>
       </Modal>)}
     {deleteTarget && (
-      <Modal title={`Delete product — ${deleteTarget.name}?`} busy={busy}
+      <Modal variant="danger" size="sm" title={`Delete product — ${deleteTarget.name}?`} busy={busy}
         description="This removes it from Akspira and frees the SKU for re-use. If it was already synced to Meta, deactivate + sync first to remove it from WhatsApp at once."
         onClose={() => setDeleteTarget(null)}>
         <p className="muted">SKU {deleteTarget.retailerId} · {rs(deleteTarget.pricePaise)} · {humanStatus(deleteTarget.availability)}</p>
@@ -2702,7 +2823,6 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
       Ask your workspace owner/admin if you need a number from here.
     </EmptyState></>);
   return (<><PageHead route="reports" projectName={projectName} />
-    <p className="muted">Messages, bookings and Meta charges. Dates in IST.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
     <div className="actions" role="group" aria-label="Report period">
       {([['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['all', 'All time'], ['custom', 'Custom']] as const).map(([v, label]) => (
@@ -2851,7 +2971,6 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       Ask your workspace owner/admin for billing changes.
     </EmptyState></>);
   return (<><PageHead route="billing" projectName={projectName} />
-    <p className="muted">Akspira package = our service fee. Wallet = Meta message charges at actuals, no markup. Pay by UPI/bank.</p>
     <ErrorBanner message={error} onRetry={load} />
     <div className="panel">
       <strong>How payment works</strong>
@@ -2971,7 +3090,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
     {(data?.orders || []).map((o) => (
       <div className="row" role="listitem" key={o.id}><span>{o.invoiceNumber}</span>
         <span>{o.kind === 'wallet_topup' ? 'Wallet top-up' : `Package${o.plan ? ` — ${humanStatus(o.plan)}` : ''}`}</span>
-        <span>{rs(o.amountPaise)}</span><span>{humanStatus(o.status)}</span>
+        <span className="row-amount">{rs(o.amountPaise)}</span><Pill tone={statusTone(o.status)}>{humanStatus(o.status)}</Pill>
         <span className="muted">{fmtIst(o.createdAt)}</span>
         <span>{o.reference ? `Ref: ${o.reference}` : 'No payment reference yet'}</span>
         {isAdmin && o.status === 'pending' && (
@@ -2991,7 +3110,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
         here with its payment status.
       </EmptyState>)}
     {pendingOrder && (
-      <Modal title="Submit payment reference" busy={referenceBusy}
+      <Modal icon="M4 6h16v12H4zM4 10h16M8 15h4" title="Submit payment reference" busy={referenceBusy}
         description={`${pendingOrder.label} invoice ${pendingOrder.invoiceNumber}. Pay by UPI/bank, then enter the transaction reference. Activation happens after Akspira verifies receipt. You can also submit later from the invoice list — do not create a duplicate invoice.`}
         onClose={skipReference}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReference(); }}>
@@ -3057,7 +3176,6 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
     void load(0, { actor: '', action: '', from: '', to: '' });
   }
   return (<><PageHead route="audit" projectName={projectName} />
-    <p className="muted">Who did what, and when — useful if a setting or campaign changed and you want to know by whom.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
     <div className="composer">
       <label>Person
@@ -3233,15 +3351,14 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const bookingRow = (b: Booking) => <div className="row" role="listitem" key={b.id}>
     <span>{fmtIst(b.appointmentAt)} IST</span>
     <span>{b.customerName}{phoneOf(b) ? ` · +${phoneOf(b)}` : ''}</span>
-    <span>{b.serviceName || b.treatment}</span><span>{humanStatus(b.status)}</span>
+    <span>{b.serviceName || b.treatment}</span><Pill tone={statusTone(b.status)}>{humanStatus(b.status)}</Pill>
     {b.status === 'confirmed' && <span className="actions">
       <button className="ghost" onClick={() => openReschedule(b)}>Reschedule</button>
       <button className="ghost" onClick={() => act(b.id, 'complete')}>Mark complete</button>
-      <button className="ghost" onClick={() => setCancelling(b)}>Cancel booking</button>
+      <button className="ghost btn-danger-ghost" onClick={() => setCancelling(b)}>Cancel booking</button>
     </span>}
   </div>;
   return (<><PageHead route="bookings" projectName={projectName} />
-    <p className="muted">WhatsApp + phone/walk-in appointments, IST. Reminders send only when readiness checks pass.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
     {readiness.length > 0
       ? <div className="panel readiness" role="alert"><strong>⚠ Reminder readiness</strong>
@@ -3276,7 +3393,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
           : 'Bookings in this state will appear here.'}
       </EmptyState>)}
     {creating && (
-      <Modal title="Add booking (phone / walk-in)" busy={createBusy}
+      <Modal size="lg" icon="M5 5h14v15H5zM5 10h14M9 3v4M15 3v4" title="Add booking (phone / walk-in)" busy={createBusy}
         description="For customers who called or walked in. The slot is checked against opening hours and existing bookings."
         onClose={() => setCreating(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitCreate(); }}>
@@ -3320,7 +3437,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
       </Modal>
     )}
     {cancelling && (
-      <Modal title="Cancel this booking?" busy={cancelBusy}
+      <Modal variant="danger" size="sm" title="Cancel this booking?" busy={cancelBusy}
         description={`${cancelling.customerName} · ${cancelling.serviceName || cancelling.treatment} · ${fmtIst(cancelling.appointmentAt)} IST. The slot frees up for other customers. The customer is NOT notified automatically — message them from Inbox. This cannot be undone.`}
         onClose={() => setCancelling(null)}>
         <div className="modal-actions">
@@ -3335,7 +3452,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
       </Modal>
     )}
     {rescheduling && (
-      <Modal title="Reschedule booking" busy={rescheduleBusy}
+      <Modal size="sm" icon="M5 5h14v15H5zM5 10h14M9 3v4M15 3v4" title="Reschedule booking" busy={rescheduleBusy}
         description={`${rescheduling.customerName} · ${rescheduling.serviceName || rescheduling.treatment} · currently ${fmtIst(rescheduling.appointmentAt)} IST. Pick a new slot inside opening hours. The customer is NOT notified automatically — message them from Inbox.`}
         onClose={() => setRescheduling(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReschedule(); }}>
@@ -3616,6 +3733,12 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
   const busy = ['loading_sdk', 'awaiting_login', 'exchanging', 'polling'].includes(state.phase);
   const pinInvalid = pin.length > 0 && pin.length !== 6;
   return (<><PageHead route="settings" projectName={project?.name || null} />
+    <nav className="subnav" aria-label="Settings sections">
+      <a href="#settings-business">Business</a>
+      <a href="#settings-connection">WhatsApp connection</a>
+      <a href="#settings-team">Team</a>
+    </nav>
+    <section id="settings-business" aria-label="Business">
     <div className="row"><span>Business</span><span>{data?.tenant.name || '…'}</span></div>
     <div className="row"><span>Package</span><span>{data ? humanStatus(data.tenant.plan) : '…'}</span></div>
     <div className="row"><span>Signed in as</span><span>{data ? `${data.user.email} (${humanStatus(data.user.role)})` : '…'}</span></div>
@@ -3627,6 +3750,8 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
     )}
     {data?.user.role === 'owner' && project && <DemoSeedPanel project={project} />}
     {project && <BusinessSettingsForm projectId={project.id} isAdmin={isAdmin} />}
+    </section>
+    <section id="settings-connection" aria-label="WhatsApp connection">
     {isAdmin && <h3>WhatsApp connection — {project?.name || 'no project selected'} (embedded signup)</h3>}
     {!isAdmin && <p className="muted">WhatsApp connection, team invites and billing are managed by your workspace owner/admin.</p>}
     {isAdmin && <div className="row"><span>Connection status</span><span>{humanStatus(state.phase === 'complete' ? 'complete' : onboarding?.onboardingStatus || project?.onboardingStatus || 'not_started')}</span></div>}
@@ -3684,6 +3809,9 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         </div>
       </div>
     )}
+    </section>
+    <section id="settings-team" aria-label="Team">
     {isAdmin && <TeamPanel isAdmin={isAdmin} />}
+    </section>
   </>);
 }
