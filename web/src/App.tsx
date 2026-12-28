@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT } from './api';
+import { classifyToast, pushToast, toastDurationMs, TOAST_TITLES, type ToastInput, type ToastKind } from './toast';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
   pollDelayMs, readyToExchange, signupReducer,
@@ -137,6 +138,13 @@ function EmptyState({ title, children, action }: {
 
 /** Error with a way out — never a dead-end message. */
 function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const retryRef = useRef(onRetry);
+  retryRef.current = onRetry;
+  useEffect(() => {
+    if (!message) return;
+    toast.error(message, retryRef.current
+      ? { action: { label: 'Try again', onClick: () => retryRef.current?.() } } : {});
+  }, [message]);
   if (!message) return null;
   return (
     <div className="error error-banner" role="alert">
@@ -145,6 +153,97 @@ function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => vo
     </div>
   );
 }
+
+
+/* ---- Professional toast notifications ----
+ * Global emitter so any screen (auth, CRUD, import, billing, demo-seed,
+ * network wake) can notify without prop drilling. Stack: top-right on
+ * desktop, bottom (above mobile nav) on phones. Auto-dismiss, close,
+ * optional retry action, aria-live (assertive for errors). Field-level
+ * validation stays inline next to the field. */
+interface ToastItem extends ToastInput { id: number }
+let toastSeq = 0;
+const toastListeners = new Set<(t: ToastItem) => void>();
+function emitToast(input: ToastInput) {
+  if (!input.message?.trim()) return;
+  const item: ToastItem = { ...input, id: ++toastSeq };
+  toastListeners.forEach((fn) => fn(item));
+}
+const toast = {
+  success: (message: string, opts: Partial<ToastInput> = {}) => emitToast({ kind: 'success', message, ...opts }),
+  error: (message: string, opts: Partial<ToastInput> = {}) => emitToast({ kind: 'error', message, ...opts }),
+  warning: (message: string, opts: Partial<ToastInput> = {}) => emitToast({ kind: 'warning', message, ...opts }),
+  info: (message: string, opts: Partial<ToastInput> = {}) => emitToast({ kind: 'info', message, ...opts }),
+  /** Classify an existing plain-language status message. */
+  fromMessage: (message: string, opts: Partial<ToastInput> = {}) =>
+    emitToast({ kind: classifyToast(message), message, ...opts }),
+};
+const TOAST_ICONS: Record<ToastKind, string> = {
+  success: 'M5 13l4 4L19 7',
+  error: 'M6 6l12 12M18 6L6 18',
+  warning: 'M12 4L2 20h20zM12 10v5M12 18h.01',
+  info: 'M12 11v6M12 7h.01M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z',
+};
+function ToastViewport() {
+  const [items, setItems] = useState<ToastItem[]>([]);
+  const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const dismiss = (id: number) => {
+      const t = timers.current.get(id);
+      if (t) clearTimeout(t);
+      timers.current.delete(id);
+      setItems((xs) => xs.filter((x) => x.id !== id));
+    };
+    const onToast = (item: ToastItem) => {
+      setItems((xs) => pushToast(xs, item));
+      const ms = item.durationMs ?? toastDurationMs(item.kind, item.message);
+      if (ms > 0) {
+        const old = timers.current.get(item.id);
+        if (old) clearTimeout(old);
+        timers.current.set(item.id, setTimeout(() => dismiss(item.id), ms));
+      }
+    };
+    toastListeners.add(onToast);
+    return () => { toastListeners.delete(onToast); };
+  }, []);
+  if (!items.length) return null;
+  return (
+    <div className="toast-stack" aria-label="Notifications">
+      {items.map((t) => (
+        <div key={t.id} className={`toast-card toast-${t.kind}`}
+          role={t.kind === 'error' ? 'alert' : 'status'}
+          aria-live={t.kind === 'error' ? 'assertive' : 'polite'}>
+          <span className="toast-icon" aria-hidden="true"><Icon d={TOAST_ICONS[t.kind]} size={16} /></span>
+          <span className="toast-body">
+            <strong>{t.title || TOAST_TITLES[t.kind]}</strong>
+            <span>{t.message}</span>
+            {t.action && (
+              <button type="button" className="toast-action"
+                onClick={() => { t.action?.onClick(); setItems((xs) => xs.filter((x) => x.id !== t.id)); }}>
+                {t.action.label}
+              </button>
+            )}
+          </span>
+          <button type="button" className="toast-close" aria-label="Dismiss notification"
+            onClick={() => setItems((xs) => xs.filter((x) => x.id !== t.id))}>×</button>
+          <span className="toast-progress" aria-hidden="true"
+            style={{ animationDuration: `${t.durationMs ?? toastDurationMs(t.kind, t.message)}ms` }} />
+        </div>
+      ))}
+    </div>
+  );
+}
+/** Drop-in replacement for `useState('')` status messages: every non-empty
+ *  message also becomes a toast (kind inferred), state kept for inline
+ *  contexts that still need it (e.g. load-error banners). */
+function useMsgToast(): [string, (m: string) => void] {
+  const [msg, setMsgState] = useState('');
+  const setMsg = (m: string) => { setMsgState(m); if (m) toast.fromMessage(m); };
+  return [msg, setMsg];
+}
+/** Wallet changed somewhere (demo-seed, billing, campaign): header refreshes. */
+const WALLET_REFRESH_EVENT = 'akspira:wallet-refresh';
+const notifyWalletChanged = () => window.dispatchEvent(new Event(WALLET_REFRESH_EVENT));
 
 /**
  * Render cold-start + offline banner. Free hosting sleeps when idle, so
@@ -156,10 +255,22 @@ function WakingBanner() {
   const [waking, setWaking] = useState(false);
   const [offline, setOffline] = useState(!navigator.onLine);
   useEffect(() => {
-    const onWaking = (e: Event) =>
-      setWaking((e as CustomEvent<WakingDetail>).detail?.phase === 'waking');
-    const onOnline = () => setOffline(false);
-    const onOffline = () => setOffline(true);
+    let wasWaking = false;
+    const onWaking = (e: Event) => {
+      const wakingNow = (e as CustomEvent<WakingDetail>).detail?.phase === 'waking';
+      setWaking(wakingNow);
+      if (wakingNow && !wasWaking) {
+        toast.warning('Waking the server… it sleeps when idle, so this can take up to a minute. No need to tap again.',
+          { title: 'Server waking' });
+      }
+      if (!wakingNow && wasWaking) toast.success('Server is awake — continuing.', { title: 'Connected' });
+      wasWaking = wakingNow;
+    };
+    const onOnline = () => { setOffline(false); toast.success('Back online.', { title: 'Connected' }); };
+    const onOffline = () => {
+      setOffline(true);
+      toast.error('You are offline. Reconnect to continue — nothing is being sent right now.', { title: 'Offline' });
+    };
     window.addEventListener(WAKING_EVENT, onWaking);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
@@ -327,19 +438,50 @@ export default function App() {
           + 'You can still view everything; changes are blocked until the subscription is renewed in Billing.');
       }
       setUnread(dash?.unreadConversations ?? 0);
-      setWalletPaise(dash?.walletBalancePaise ?? null);
       const stored = getProjectId();
       const chosen = projRes.find((x) => x.id === stored)?.id || projRes[0]?.id || null;
       setProject(chosen); setProjectId(chosen);
+      if (chosen && meRes.user.role !== 'agent') {
+        const w = await api<WalletView>(`/wallet?projectId=${chosen}`).catch(() => null);
+        setWalletPaise(w ? w.balancePaise : (dash?.walletBalancePaise ?? null));
+      } else {
+        setWalletPaise(dash?.walletBalancePaise ?? null);
+      }
     } catch (e) {
       // Only an auth failure should log the user out; a network/server
       // blip gets a retry instead of silently dropping the session.
       const message = e instanceof Error ? e.message : '';
       if (/401|unauthor|invalid token|session/i.test(message)) setToken(null);
-      else setShellError(message || 'Could not load your workspace. Check your connection and try again.');
+      else { const m = message || 'Could not load your workspace. Check your connection and try again.'; setShellError(m); toast.error(m, { action: { label: 'Try again', onClick: () => void loadShell() } }); }
     } finally { setShellLoading(false); }
   }
   useEffect(() => { if (token) void loadShell(); }, [token]); // eslint-disable-line
+  // Header wallet must never go stale: refresh on project change and
+  // whenever demo-seed / billing / campaigns change the balance.
+  async function refreshWallet(pid?: string | null) {
+    const target = pid ?? projectId;
+    try {
+      if (target) {
+        const w = await api<WalletView>(`/wallet?projectId=${target}`);
+        setWalletPaise(w.balancePaise);
+      } else {
+        const dash = await api<Dashboard>('/dashboard').catch(() => null);
+        setWalletPaise(dash?.walletBalancePaise ?? null);
+        setUnread(dash?.unreadConversations ?? 0);
+      }
+    } catch { /* keep last known balance; page-level errors toast separately */ }
+  }
+  const firstProjectRef = useRef(true);
+  useEffect(() => {
+    if (!token || !projectId) return;
+    if (firstProjectRef.current) { firstProjectRef.current = false; return; }
+    void refreshWallet(projectId);
+  }, [projectId, token]); // eslint-disable-line
+  useEffect(() => {
+    const on = () => { void refreshWallet(); };
+    window.addEventListener(WALLET_REFRESH_EVENT, on);
+    return () => window.removeEventListener(WALLET_REFRESH_EVENT, on);
+  }, [projectId]); // eslint-disable-line
   // Any mutation that hits 402 subscription_suspended banners here.
   useEffect(() => {
     const on = (e: Event) => setSuspendedMsg(
@@ -349,7 +491,7 @@ export default function App() {
     return () => window.removeEventListener(SUSPENDED_EVENT, on);
   }, []);
 
-  if (!token) return (<><WakingBanner /><AuthScreen onAuthed={() => setToken(getAccessToken())} /></>);
+  if (!token) return (<><WakingBanner /><ToastViewport /><AuthScreen onAuthed={() => setToken(getAccessToken())} /></>);
 
   const project = projects.find((x) => x.id === projectId) || projects[0] || null;
   const isAdmin = me?.user.role === 'owner' || me?.user.role === 'admin';
@@ -371,8 +513,10 @@ export default function App() {
       setProjects((xs) => [...xs, created]);
       setProject(created.id); setProjectId(created.id);
       setProjectModal(false);
+      toast.success(`Project “${created.name}” created. Configure services and timings in Settings.`);
+      void refreshWallet(created.id);
     } catch (e) {
-      setProjectError(e instanceof Error ? e.message : 'Create project failed. Please try again.');
+      const m = e instanceof Error ? e.message : 'Create project failed. Please try again.'; setProjectError(m); toast.error(m);
     } finally { setProjectBusy(false); }
   }
 
@@ -382,6 +526,7 @@ export default function App() {
   const initials = (me?.user.email || 'A').slice(0, 2).toUpperCase();
   return (<>
     <WakingBanner />
+    <ToastViewport />
     <div className="shell">
       <a className="skip-link" href="#main-content">Skip to content</a>
       <aside>
@@ -606,9 +751,10 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
       } else if (mode === 'forgot') {
         const r = await api<{ message?: string; resetToken?: string }>('/auth/password-reset/request',
           { method: 'POST', body: { email: form.email } });
-        setNotice(r.resetToken
+        const noticeMsg = r.resetToken
           ? `Dev mode reset token: ${r.resetToken} — paste it in Reset password.`
-          : 'If that email is registered, a reset link/token has been sent.');
+          : 'If that email is registered, a reset link/token has been sent.';
+        setNotice(noticeMsg); toast.info(noticeMsg);
         if (r.resetToken) { setForm((f) => ({ ...f, token: r.resetToken! })); setMode('reset'); }
       } else if (mode === 'invite') {
         saveSession(await api<Session>('/auth/invites/accept', {
@@ -619,7 +765,7 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
       } else {
         await api('/auth/password-reset/confirm',
           { method: 'POST', body: { token: form.token, newPassword: form.newPassword } });
-        setNotice('Password reset done. Login with the new password.');
+        setNotice('Password reset done. Login with the new password.'); toast.success('Password reset done. Login with the new password.');
         setMode('login');
       }
     } catch (e) {
@@ -627,7 +773,7 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
       // a proxy/older API that drops the code still shows where to type it.
       if ((e instanceof ApiError && e.code === 'platform_admin_reserved')
         || (e instanceof Error && e.message.includes('reserved for the Akspira platform owner'))) setShowClaim(true);
-      setError(e instanceof Error ? e.message : 'Something failed');
+      const m = e instanceof Error ? e.message : 'Something failed'; setError(m); toast.error(m, { title: 'Could not continue' });
     }
     finally { setBusy(false); }
   }
@@ -736,9 +882,13 @@ function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () 
         { method: 'POST', body: { reset: confirming === 'reset' } });
       setMsg(`${r.note} Contacts ${r.totals.contacts} · Conversations ${r.totals.conversations} · `
         + `Bookings ${r.totals.bookings} · Products ${r.totals.products} · Campaigns ${r.totals.campaigns}.`);
+      toast.success(`Demo data loaded — contacts ${r.totals.contacts}, conversations ${r.totals.conversations}, bookings ${r.totals.bookings}, wallet updated.`);
+      notifyWalletChanged();
       onLoaded?.();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Demo data load failed. Please try again.');
+      const m = e instanceof Error ? e.message : 'Demo data load failed. Please try again.';
+      setErr(m);
+      toast.error(m, { title: 'Demo data failed', action: { label: 'Try again', onClick: () => void run() } });
     } finally { setBusy(false); }
   }
   const done = Boolean(msg || err);
@@ -789,6 +939,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
   // Wave3: onboarding completeness.steps from the API (owner/admin only —
   // it contains wallet balance). Agents never call wallet/completeness.
   const [completeness, setCompleteness] = useState<OnboardingCompleteness | null>(null);
+  const [extraNonce, setExtraNonce] = useState(0);
   const [extra, setExtra] = useState<{ contacts: number | null;
     approvedTemplates: number | null; walletPaise: number | null; freeServiceLeft: number | null }>(
     { contacts: null, approvedTemplates: null, walletPaise: null, freeServiceLeft: null });
@@ -813,7 +964,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
       });
     });
     return () => { live = false; };
-  }, [project?.id, isAdmin]); // eslint-disable-line
+  }, [project?.id, isAdmin, extraNonce]); // eslint-disable-line
   const stepRoute: Record<string, Route> = {
     business_settings: 'settings', meta_connected: 'settings',
     template_approved: 'templates', contacts_added: 'contacts',
@@ -902,7 +1053,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
     {isAdmin && (data?.billingAlerts || []).map((a, i) => (
       <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</p>
     ))}
-    {isOwner && project && <DemoSeedPanel project={project} onLoaded={reload} />}
+    {isOwner && project && <DemoSeedPanel project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} />}
     {isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
   </>);
 }
@@ -925,7 +1076,7 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
   const [tplDrafts, setTplDrafts] = useState<Record<string, { templateId: string; params: string[] }>>({});
   const [filter, setFilter] = useState<'open' | 'closed' | 'all'>('open');
   const [triage, setTriage] = useState('all');
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [live, setLive] = useState(true);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -1223,7 +1374,6 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
       {updatedAt && <span className="muted" title="Last updated">{updatedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</span>}
       <span className="muted">{visibleConvs.length} chats</span>
     </div>
-    <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="inbox">
       <div className="thread-list" role="list" aria-label="Conversations">
         {listLoading && convs.length === 0 && <SkeletonRows count={4} />}
@@ -1445,7 +1595,7 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
 function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
   const [csv, setCsv] = useState('name,phone,tags\nPriya,9876543211,vip');
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState('');
   const [importing, setImporting] = useState(false);
@@ -1538,7 +1688,6 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
       || c.tags.join(' ').toLowerCase().includes(needle)));
   return (<><PageHead route="contacts" projectName={projectName} />
     <ErrorBanner message={error} onRetry={reload} />
-    <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="panel">
       <strong>Add one contact</strong>
       <span className="muted"> Counter/walk-in customer — no CSV needed.</span>
@@ -1710,7 +1859,7 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
   const [contactId, setContactId] = useState('');
   const [text, setText] = useState('hi');
   const [log, setLog] = useState<Array<{ from: 'you' | 'akspira'; body: string; buttons?: string[] }>>([]);
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [busy, setBusy] = useState(false);
   const [presetTarget, setPresetTarget] = useState<(typeof FLOW_PRESETS)[number] | null>(null);
 
@@ -1875,7 +2024,6 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
             </div>)}
         </div>))}
     </div>
-    {msg && <p className="muted" role="status">{msg}</p>}
     <div className="composer">
       <input aria-label="Test message as customer" placeholder="Type as the customer, e.g. hi"
         value={text} disabled={!contacts?.length || !isAdmin}
@@ -1909,7 +2057,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
   const rows = (data || []).filter((t) => !projectId || t.projectId === projectId);
   const [form, setForm] = useState({ name: '', category: 'utility', body: '', language: 'en' });
   const [labelText, setLabelText] = useState('');
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [busy, setBusy] = useState('');
   const nameError = form.name && !/^[a-z0-9_]+$/.test(form.name)
     ? 'Template name: small letters, numbers and _ only (e.g. festive_offer). No spaces or capitals — Meta rejects those.'
@@ -1956,7 +2104,6 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
   return (<><PageHead route="templates" projectName={projectName} />
     <p className="muted">Pre-approved messages for outside the 24-hour window. Meta approves each template; marketing costs more than utility.</p>
     <ErrorBanner message={error} onRetry={reload} />
-    <p className="toast" role="status" aria-live="polite">{msg}</p>
     {isAdmin && <div className="panel"><strong>New template</strong>
       <span className="muted"> Status is set by Meta approval — it starts pending, never self-approved.</span>
       <div className="composer">
@@ -2040,7 +2187,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
   const [formError, setFormError] = useState('');
   const [preview, setPreview] = useState<CampaignPreview | null>(null);
   const [testWaId, setTestWaId] = useState('');
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [busy, setBusy] = useState('');
   const [confirming, setConfirming] = useState<{ campaign: Campaign; action: 'send' | 'cancel';
     preview: CampaignPreview | null; previewError: string; loadingPreview: boolean } | null>(null);
@@ -2070,7 +2217,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     setBusy(`${id}-${action}`);
     try {
       await api(`/campaigns/${id}/${action}`, { method: 'POST', body: {} });
-      setMsg(action === 'send' ? 'Campaign sending — watch the status below.'
+      notifyWalletChanged(); setMsg(action === 'send' ? 'Campaign sending — watch the status below.'
         : action === 'cancel' ? 'Campaign cancelled. Messages already sent cannot be recalled.'
         : `${humanStatus(action)} done.`);
       reload();
@@ -2164,7 +2311,6 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
   return (<><PageHead route="campaigns" projectName={projectName} />
     <p className="muted">Send an approved template to opted-in customers. Preview the draft and cost before sending.</p>
     <ErrorBanner message={error} onRetry={reload} />
-    <p className="toast" role="status" aria-live="polite">{msg}</p>
     {isAdmin && <div className="panel"><strong>New campaign</strong>
       <span className="muted"> Tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
       <div className="composer">
@@ -2314,7 +2460,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const { data: readiness, reload: reloadReadiness } = useData<CatalogReadiness>(
     projectId ? `/projects/${projectId}/catalog/readiness` : null, [projectId]);
   const [form, setForm] = useState({ retailerId: '', name: '', price: '', description: '', imageUrl: '' });
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [report, setReport] = useState<CatalogSyncReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ product: Product; name: string; price: string;
@@ -2428,14 +2574,13 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
       </div>
       {report && <p className="muted">Sync: {Object.entries(report.byStatus).map(([k, v]) => `${k}=${v}`).join(' · ')}
         {report.lastSyncedAt ? ` · last ${report.lastSyncedAt}` : ''}</p>}
-      {msg && <p className="muted" role="status">{msg}</p>}</div>
+      </div>
     ) : (
     <div className="panel">
       <strong>Products are managed by your workspace owner/admin</strong>
       <p className="muted">You can view the catalogue and its readiness here. Adding, editing,
         deleting and syncing products needs an owner/admin login.</p>
-      {msg && <p className="muted" role="status">{msg}</p>}
-    </div>)}
+      </div>)}
     {loading && !data && <SkeletonRows />}
     {(data || []).map((p) => <div className="row" key={p.id}><span>{p.name}</span><span>SKU {p.retailerId}</span>
       <span>{rs(p.pricePaise)}</span><span>{humanStatus(p.availability)}</span><span>{p.active ? 'Active' : 'Inactive'}</span>
@@ -2508,7 +2653,7 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
   const [data, setData] = useState<ReportSummary | null>(null);
   const [failed, setFailed] = useState<FailedMessage[]>([]);
   const [error, setError] = useState('');
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [loading, setLoading] = useState(true);
   const [preset, setPreset] = useState<'today' | '7d' | '30d' | 'all' | 'custom'>('7d');
   const [custom, setCustom] = useState({ from: istAddDays(istToday(), -6), to: istToday() });
@@ -2559,7 +2704,6 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
   return (<><PageHead route="reports" projectName={projectName} />
     <p className="muted">Messages, bookings and Meta charges. Dates in IST.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
-    <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="actions" role="group" aria-label="Report period">
       {([['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['all', 'All time'], ['custom', 'Custom']] as const).map(([v, label]) => (
         <button key={v} aria-pressed={preset === v} className={preset === v ? '' : 'ghost'}
@@ -2647,7 +2791,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
   const [wallet, setWallet] = useState<WalletView | null>(null);
   const [walletError, setWalletError] = useState('');
   const [error, setError] = useState('');
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [topupRs, setTopupRs] = useState('500');
   const [pendingOrder, setPendingOrder] = useState<{ id: string; invoiceNumber: string; label: string } | null>(null);
   const [reference, setReference] = useState('');
@@ -2663,7 +2807,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       .finally(() => setLoading(false));
     if (projectId) {
       api<WalletView>(`/wallet?projectId=${projectId}`)
-        .then((w) => { setWallet(w); setWalletError(''); })
+        .then((w) => { setWallet(w); setWalletError(''); notifyWalletChanged(); })
         .catch((e) => setWalletError(e instanceof Error ? e.message : 'Wallet failed to load.'));
     } else { setWallet(null); }
   };
@@ -2675,8 +2819,9 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       const o = await api<{ id: string; invoiceNumber: string }>('/billing/orders', { method: 'POST', body });
       setReference(''); setReferenceError('');
       setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber, label });
+      toast.success(`Invoice ${o.invoiceNumber} created for ${label}. Pay by UPI/bank, then submit the reference.`);
       load();
-    } catch (e) { setError(e instanceof Error ? e.message : 'Order failed'); }
+    } catch (e) { const m = e instanceof Error ? e.message : 'Order failed'; setError(m); toast.error(m); }
     finally { setOrderBusy(''); }
   }
   async function submitReference() {
@@ -2708,7 +2853,6 @@ function BillingPage({ projectId, projectName, isAdmin }: {
   return (<><PageHead route="billing" projectName={projectName} />
     <p className="muted">Akspira package = our service fee. Wallet = Meta message charges at actuals, no markup. Pay by UPI/bank.</p>
     <ErrorBanner message={error} onRetry={load} />
-    <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="panel">
       <strong>How payment works</strong>
       <ol className="steps-inline">
@@ -2936,7 +3080,6 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
       {hasFilters && <button className="ghost" onClick={clearFilters} disabled={loading}>Clear</button>}
     </div>
     {dateInvalid && <p className="field-error" role="alert">“From” date is after “To” date — swap them to see entries.</p>}
-    {msg && <p className="muted" role="status">{msg}</p>}
     {loading && entries.length === 0 && <SkeletonRows />}
     {entries.map((e) => <div className="row" key={e.id}><span>{fmtWhen(e.createdAt)}</span><span>{e.actor}</span>
       <span>{humanStatus(e.action)}</span><span>{e.detail}</span></div>)}
@@ -2958,7 +3101,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const [rows, setRows] = useState<Booking[]>([]);
   const [filter, setFilter] = useState<'confirmed' | 'cancelled' | 'completed' | 'all'>('confirmed');
   const [search, setSearch] = useState('');
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -3100,7 +3243,6 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
   return (<><PageHead route="bookings" projectName={projectName} />
     <p className="muted">WhatsApp + phone/walk-in appointments, IST. Reminders send only when readiness checks pass.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
-    <p className="toast" role="status" aria-live="polite">{msg}</p>
     {readiness.length > 0
       ? <div className="panel readiness" role="alert"><strong>⚠ Reminder readiness</strong>
           <ul>{readiness.map((r, i) => <li key={i}>{r}</li>)}</ul></div>
@@ -3219,7 +3361,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
 function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdmin: boolean }) {
   const [form, setForm] = useState<ProjectSettings | null>(null);
   const [servicesText, setServicesText] = useState('');
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     api<ProjectSettings>(`/projects/${projectId}/settings`).then((st) => {
@@ -3335,7 +3477,6 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
       <button onClick={save} disabled={saving || !!servicesError || reviewLinkInvalid}>{saving ? 'Saving…' : 'Save business settings'}</button>
       <button className="ghost" onClick={provisionPack}>Provision template pack</button>
     </div>}
-    {msg && <p className="muted" role="status">{msg}</p>}
     {!isAdmin && <p className="muted">Only the workspace owner/admin can change these settings.</p>}
   </div>);
 }
@@ -3346,7 +3487,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
   const [invites, setInvites] = useState<UserInvite[]>([]);
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'admin' | 'agent'>('agent');
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useMsgToast();
   const [lastToken, setLastToken] = useState('');
   async function load() {
     try {
@@ -3399,9 +3540,6 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
         )}
       </div>
     ))}
-    {msg && (/reserved|failed|error/i.test(msg)
-      ? <p className="error" role="alert">{msg}</p>
-      : <p className="muted" role="status">{msg}</p>)}
   </div>);
 }
 
