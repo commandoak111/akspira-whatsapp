@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { api, ApiError, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT } from './api';
+import { api, ApiError, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT, SESSION_CHANGED_EVENT, SESSION_EXPIRED_EVENT, type SessionChangedDetail } from './api';
 import { classifyToast, pushToast, toastDurationMs, TOAST_TITLES, type ToastInput, type ToastKind } from './toast';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
@@ -557,7 +557,11 @@ export default function App() {
       // Only an auth failure should log the user out; a network/server
       // blip gets a retry instead of silently dropping the session.
       const message = e instanceof Error ? e.message : '';
-      if (/401|unauthor|invalid token|session/i.test(message)) setToken(null);
+      // A 401 whose refresh failed transiently (5xx/network) keeps the
+      // stored session for a later retry — only drop to the login
+      // screen when the session is really gone (refresh rejected
+      // 401/403 clears it and fires SESSION_EXPIRED_EVENT).
+      if (e instanceof ApiError && e.status === 401 && !getAccessToken()) setToken(null);
       else { const m = message || 'Could not load your workspace. Check your connection and try again.'; setShellError(m); toast.error(m, { action: { label: 'Try again', onClick: () => void loadShell() } }); }
     } finally { setShellLoading(false); }
   }
@@ -616,6 +620,27 @@ export default function App() {
       || 'Account is suspended. Renew in Billing to resume changes.');
     window.addEventListener(SUSPENDED_EVENT, on);
     return () => window.removeEventListener(SUSPENDED_EVENT, on);
+  }, []);
+  // Keep token state in sync with the stored session: proactive/cross-tab
+  // rotation adopts the new token, logout in another tab drops this tab
+  // to the login screen, and a rejected refresh (401/403 only — never a
+  // transient failure) ends the session with an explanation.
+  useEffect(() => {
+    const onChanged = (e: Event) => {
+      const next = (e as CustomEvent<SessionChangedDetail>).detail?.token ?? null;
+      setToken(next);
+      if (!next) setMe(null);
+    };
+    const onExpired = () => {
+      setToken(null); setMe(null);
+      toast.error('Session expired. Please sign in again.');
+    };
+    window.addEventListener(SESSION_CHANGED_EVENT, onChanged);
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => {
+      window.removeEventListener(SESSION_CHANGED_EVENT, onChanged);
+      window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    };
   }, []);
 
   if (!token) return (<><WakingBanner /><ToastViewport /><AuthScreen onAuthed={() => setToken(getAccessToken())} /></>);

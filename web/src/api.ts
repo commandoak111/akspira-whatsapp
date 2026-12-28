@@ -1,5 +1,17 @@
 // API client with real session handling: access token + rotating refresh
-// token, one automatic refresh-and-retry on 401, logout revocation.
+// token, proactive refresh 5 min before expiry (plus on visibility /
+// focus / online when near expiry), one shared in-flight refresh per tab
+// and a cross-tab Web Lock so two tabs never present the same rotating
+// refresh token (server reuse detection would revoke the whole family),
+// storage-event sync so tabs adopt rotations and logouts, one automatic
+// refresh-and-retry on 401, and logout ONLY when the refresh itself is
+// rejected (401/403) — transient 5xx/network failures keep the session
+// and retry later. Policy helpers live in token-refresh.ts.
+// Token storage: localStorage for now. Akspira Venue keeps its access
+// token in memory with an HttpOnly refresh cookie, but here web
+// (pages.dev) and API (onrender.com) are cross-site; a cookie migration
+// needs SameSite=None; Secure + credentialed CORS + CSRF defence and
+// ideally a same-site custom domain first — do not half-migrate.
 // API base: VITE_API_BASE at build time; localhost dev defaults to the local
 // API; any other host defaults to same-origin (never hard-coded localhost).
 import {
@@ -7,6 +19,12 @@ import {
   createInFlightDeduper, friendlyNetworkMessage, isIdempotentMethod,
   shouldWakeRetry, wakeBackoffMs,
 } from './wake-retry';
+import {
+  TRANSIENT_REFRESH_RETRY_MS, accessExpiryMs, classifyRefreshStatus,
+  createSharedRefresh, isNearExpiry, msUntilProactiveRefresh,
+  refreshTokenRotatedElsewhere, storageSyncAction, withCrossTabLock,
+  type LockManagerLike,
+} from './token-refresh';
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string)
   || (['localhost', '127.0.0.1'].includes(window.location.hostname) ? 'http://localhost:4174' : '');
@@ -51,7 +69,9 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const ACCESS_KEY = 'akspira_token';
 const REFRESH_KEY = 'akspira_refresh_token';
+const EXPIRY_KEY = 'akspira_token_expires_at';
 const PROJECT_KEY = 'akspira_project_id';
+const REFRESH_LOCK_NAME = 'akspira-token-refresh';
 
 export function getAccessToken() { return localStorage.getItem(ACCESS_KEY); }
 export function getProjectId() { return localStorage.getItem(PROJECT_KEY); }
@@ -63,7 +83,12 @@ export interface TenantInfo {
   id?: string; name: string; plan: string;
   subscriptionStatus?: string; suspendedReason?: string | null;
 }
-export interface Session { token: string; refreshToken: string; user?: User; tenant?: TenantInfo }
+export interface Session {
+  token: string; refreshToken: string;
+  /** Access-token lifetime in seconds, as reported by the server. */
+  expiresIn?: number;
+  user?: User; tenant?: TenantInfo;
+}
 
 /** Typed API error: status + machine code (e.g. subscription_suspended). */
 export class ApiError extends Error {
@@ -79,25 +104,129 @@ export const isSuspendedError = (e: unknown): boolean =>
   e instanceof ApiError && e.status === 402 && e.code === 'subscription_suspended';
 /** Fired on any 402 subscription_suspended so the shell can banner it. */
 export const SUSPENDED_EVENT = 'akspira:subscription-suspended';
-export function saveSession(s: Session) {
-  localStorage.setItem(ACCESS_KEY, s.token);
-  if (s.refreshToken) localStorage.setItem(REFRESH_KEY, s.refreshToken);
-}
-export function clearSession() {
-  localStorage.removeItem(ACCESS_KEY);
-  localStorage.removeItem(REFRESH_KEY);
-  localStorage.removeItem(PROJECT_KEY);
+/**
+ * Fired when the stored access token changes (login, rotation adopted
+ * from another tab, logout here or in another tab) so the shell's
+ * token state never goes stale. detail.token is null when logged out.
+ */
+export const SESSION_CHANGED_EVENT = 'akspira:session-changed';
+export interface SessionChangedDetail { token: string | null }
+/**
+ * Fired ONLY when the server rejects the refresh token itself
+ * (401/403): the session is over and the shell must return to login.
+ * Transient refresh failures (5xx/network) never fire this.
+ */
+export const SESSION_EXPIRED_EVENT = 'akspira:session-expired';
+
+function emitSessionChanged() {
+  window.dispatchEvent(new CustomEvent<SessionChangedDetail>(
+    SESSION_CHANGED_EVENT, { detail: { token: getAccessToken() } }));
 }
 
-let refreshInFlight: Promise<boolean> | null = null;
-async function refreshSession(): Promise<boolean> {
-  if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = (async () => {
+/**
+ * Bumped whenever the session is cleared (logout here, logout adopted
+ * from another tab, refresh rejected). A refresh that started before
+ * the bump must not resurrect the session when it eventually returns.
+ */
+let sessionGeneration = 0;
+let proactiveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function storedExpiryMs(): number | null {
+  const raw = localStorage.getItem(EXPIRY_KEY);
+  const n = raw ? Number(raw) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** Best-known expiry of the stored access token (JWT exp, else stored). */
+function currentExpiryMs(): number | null {
+  return accessExpiryMs(getAccessToken()) ?? storedExpiryMs();
+}
+
+function cancelProactiveRefresh() {
+  if (proactiveTimer !== null) { clearTimeout(proactiveTimer); proactiveTimer = null; }
+}
+
+function armProactiveTimer(delayMs: number) {
+  cancelProactiveRefresh();
+  proactiveTimer = setTimeout(() => {
+    proactiveTimer = null;
+    // Still far from expiry (clamped long delay): just re-arm.
+    if (!isNearExpiry(currentExpiryMs())) { scheduleProactiveRefresh(); return; }
+    void refreshSession();
+  }, delayMs);
+}
+
+/**
+ * (Re)schedule the proactive refresh for 5 min before the stored
+ * access token expires. No session / unknown expiry = no timer; the
+ * 401 refresh-and-retry path still covers those.
+ */
+export function scheduleProactiveRefresh() {
+  cancelProactiveRefresh();
+  if (!getAccessToken() || !localStorage.getItem(REFRESH_KEY)) return;
+  const delay = msUntilProactiveRefresh(currentExpiryMs());
+  if (delay === null) return;
+  armProactiveTimer(delay);
+}
+
+/** Transient refresh failure: keep the tokens, try again later. */
+function scheduleTransientRetry() {
+  if (!getAccessToken() || !localStorage.getItem(REFRESH_KEY)) return;
+  armProactiveTimer(TRANSIENT_REFRESH_RETRY_MS);
+}
+
+export function saveSession(s: Session) {
+  const previousToken = getAccessToken();
+  // Refresh token FIRST: another tab reacting to the access-token
+  // storage event must already see the rotated refresh token, or it
+  // could present the revoked one and trip reuse detection.
+  if (s.refreshToken) localStorage.setItem(REFRESH_KEY, s.refreshToken);
+  localStorage.setItem(ACCESS_KEY, s.token);
+  const expiryMs = accessExpiryMs(s.token, s.expiresIn);
+  if (expiryMs !== null) localStorage.setItem(EXPIRY_KEY, String(expiryMs));
+  else localStorage.removeItem(EXPIRY_KEY);
+  scheduleProactiveRefresh();
+  if (s.token !== previousToken) emitSessionChanged();
+}
+
+export function clearSession(opts: { expired?: boolean } = {}) {
+  sessionGeneration += 1;
+  cancelProactiveRefresh();
+  const hadToken = Boolean(getAccessToken());
+  localStorage.removeItem(ACCESS_KEY);
+  localStorage.removeItem(REFRESH_KEY);
+  localStorage.removeItem(EXPIRY_KEY);
+  localStorage.removeItem(PROJECT_KEY);
+  if (opts.expired) window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+  if (hadToken) emitSessionChanged();
+}
+
+/**
+ * One refresh attempt. Runs under the cross-tab lock (when available)
+ * and re-reads the stored refresh token inside it: if another tab
+ * rotated while we waited, adopt that rotation instead of presenting
+ * the revoked token. Only a 401/403 clears the session; 5xx/429/
+ * network/timeout keep the tokens and schedule a later retry.
+ */
+async function refreshOnce(): Promise<boolean> {
+  const generationAtStart = sessionGeneration;
+  const tokenAtStart = localStorage.getItem(REFRESH_KEY);
+  if (!tokenAtStart) return false;
+  const locks = (navigator as Navigator & { locks?: LockManagerLike }).locks;
+  return withCrossTabLock(locks, REFRESH_LOCK_NAME, async () => {
     const refreshToken = localStorage.getItem(REFRESH_KEY);
-    if (!refreshToken) return false;
+    if (!refreshToken) return false; // logged out (here or another tab) while waiting
+    if (refreshTokenRotatedElsewhere(tokenAtStart, refreshToken)) {
+      // Another tab already refreshed: adopt its rotated session.
+      scheduleProactiveRefresh();
+      emitSessionChanged();
+      return true;
+    }
     // Bounded wait (a sleeping Render instance must not hang the shell
-    // forever) but NEVER auto-retry: refresh tokens rotate, and replaying
-    // one is treated as reuse/theft by the server.
+    // forever) but NEVER auto-retry the same presentation: refresh
+    // tokens rotate, and replaying one is treated as reuse/theft.
+    // A later scheduled retry re-reads storage, so it presents the
+    // current token, and only if this attempt never rotated it.
     const finishWatch = watchSlow();
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), WAKE_ATTEMPT_TIMEOUT_MS);
@@ -106,14 +235,88 @@ async function refreshSession(): Promise<boolean> {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ refreshToken }), signal: ctrl.signal,
       });
-      if (!res.ok) { clearSession(); finishWatch(false); return false; }
-      saveSession(await res.json() as Session);
+      const outcome = classifyRefreshStatus(res.status);
+      if (outcome === 'auth-rejected') {
+        // The refresh token itself is dead: session over, back to login.
+        await res.text().catch(() => undefined);
+        finishWatch(false);
+        if (generationAtStart === sessionGeneration) clearSession({ expired: true });
+        return false;
+      }
+      if (outcome === 'transient') {
+        await res.text().catch(() => undefined);
+        finishWatch(false);
+        if (generationAtStart === sessionGeneration) scheduleTransientRetry();
+        return false;
+      }
+      const session = await res.json().catch(() => null) as Session | null;
+      if (!session || typeof session.token !== 'string' || !session.token
+        || typeof session.refreshToken !== 'string' || !session.refreshToken) {
+        // Malformed 200: do not clobber a working session with it.
+        finishWatch(false);
+        if (generationAtStart === sessionGeneration) scheduleTransientRetry();
+        return false;
+      }
       finishWatch(true);
+      if (generationAtStart !== sessionGeneration) {
+        // Logged out while refreshing: never resurrect the session,
+        // and revoke the just-rotated token best-effort.
+        void fetch(`${API_BASE}/auth/logout`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ refreshToken: session.refreshToken }),
+        }).catch(() => undefined);
+        return false;
+      }
+      saveSession(session);
       return true;
-    } catch { finishWatch(false); return false; }
-    finally { clearTimeout(timer); refreshInFlight = null; }
-  })();
-  return refreshInFlight;
+    } catch {
+      // Network error / timeout / offline: transient, keep the session.
+      finishWatch(false);
+      if (generationAtStart === sessionGeneration) scheduleTransientRetry();
+      return false;
+    } finally { clearTimeout(timer); }
+  });
+}
+
+/** Shared in-flight refresh: timer, focus/online and 401s share one. */
+const refreshSession = createSharedRefresh(refreshOnce);
+
+/** Refresh now if the access token is inside the lead window. */
+function refreshIfNearExpiry() {
+  if (!getAccessToken() || !localStorage.getItem(REFRESH_KEY)) return;
+  if (isNearExpiry(currentExpiryMs())) void refreshSession();
+}
+
+// Cross-tab sync + wake-up checks, installed once at module load.
+// A background tab's timers are throttled/suspended, so returning to
+// the tab (visibility/focus) or regaining connectivity (online) is
+// when a near-expiry token must be refreshed before the next request.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e: StorageEvent) => {
+    const action = storageSyncAction(e, {
+      accessKey: ACCESS_KEY, refreshKey: REFRESH_KEY, expiryKey: EXPIRY_KEY,
+    });
+    if (action === 'adopt') {
+      scheduleProactiveRefresh();
+      emitSessionChanged();
+    } else if (action === 'logout') {
+      // Another tab logged out (or its refresh was rejected): drop
+      // this tab's session state too, without re-clearing storage.
+      sessionGeneration += 1;
+      cancelProactiveRefresh();
+      emitSessionChanged();
+    } else if (action === 'reschedule') {
+      scheduleProactiveRefresh();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshIfNearExpiry();
+  });
+  window.addEventListener('focus', refreshIfNearExpiry);
+  window.addEventListener('online', refreshIfNearExpiry);
+  // Returning user with a stored session: arm the proactive timer
+  // (fires immediately if the token is already near/past expiry).
+  scheduleProactiveRefresh();
 }
 
 type FetchOpts = { method?: string; body?: unknown; idempotencyKey?: string };
@@ -204,11 +407,26 @@ export async function api<T>(path: string, opts: FetchOpts = {}): Promise<T> {
   return apiInner<T>(path, opts);
 }
 
+/**
+ * One request with the session safety net: on 401 (expired access
+ * token), refresh once — shared with the proactive timer and every
+ * other concurrent 401 — then retry the original request exactly
+ * once with the rotated token. Auth endpoints never recurse into
+ * refresh. If the refresh fails transiently the original 401 is
+ * returned and the session is kept for a later retry; if it is
+ * rejected (401/403) the session is already cleared and
+ * SESSION_EXPIRED_EVENT has fired.
+ */
+async function fetchWithAuthRetry(path: string, opts: FetchOpts): Promise<Response> {
+  const res = await rawFetch(path, opts);
+  if (res.status !== 401 || path.startsWith('/auth/')) return res;
+  if (!(await refreshSession())) return res;
+  await res.text().catch(() => undefined); // free the connection
+  return rawFetch(path, opts);
+}
+
 async function apiInner<T>(path: string, opts: FetchOpts): Promise<T> {
-  let res = await rawFetch(path, opts);
-  if (res.status === 401 && !path.startsWith('/auth/') && await refreshSession()) {
-    res = await rawFetch(path, opts); // retry once with the rotated token
-  }
+  const res = await fetchWithAuthRetry(path, opts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const d = data as { message?: string; error?: string; requestId?: string };
@@ -228,6 +446,11 @@ async function apiInner<T>(path: string, opts: FetchOpts): Promise<T> {
 
 export async function logout() {
   const refreshToken = localStorage.getItem(REFRESH_KEY);
+  // Clear locally FIRST (cancels the proactive timer, bumps the session
+  // generation so an in-flight refresh cannot resurrect the session,
+  // and syncs logout to other tabs via the storage event); server-side
+  // revocation below is best-effort with the captured token.
+  clearSession();
   try {
     if (refreshToken) {
       // Short bound: logout must never hang on a sleeping server — the
@@ -241,8 +464,7 @@ export async function logout() {
         });
       } finally { clearTimeout(timer); }
     }
-  } catch { /* local logout regardless */ }
-  clearSession();
+  } catch { /* local logout already done */ }
 }
 
 /** Authenticated report CSV download (IST day buckets by default). */
@@ -251,8 +473,7 @@ export async function downloadReportCsv(projectId?: string | null, range?: { fro
   if (projectId) q.set('projectId', projectId);
   if (range?.from) q.set('from', range.from);
   if (range?.to) q.set('to', range.to);
-  let res = await rawFetch(`/reports/export.csv?${q.toString()}`, {});
-  if (res.status === 401 && await refreshSession()) res = await rawFetch(`/reports/export.csv?${q.toString()}`, {});
+  const res = await fetchWithAuthRetry(`/reports/export.csv?${q.toString()}`, {});
   if (!res.ok) {
     const data = await res.json().catch(() => ({})) as { message?: string };
     throw new ApiError(data.message || `Export failed ${res.status}`, res.status, (data as { error?: string }).error || '', res.headers.get('x-request-id') || '');
@@ -267,8 +488,7 @@ export async function downloadReportCsv(projectId?: string | null, range?: { fro
 /** Authenticated CSV download (a plain <a href> cannot send the JWT). */
 export async function downloadContactsCsv(projectId?: string | null) {
   const q = projectId ? `?projectId=${encodeURIComponent(projectId)}` : '';
-  let res = await rawFetch(`/contacts/export${q}`, {});
-  if (res.status === 401 && await refreshSession()) res = await rawFetch(`/contacts/export${q}`, {});
+  const res = await fetchWithAuthRetry(`/contacts/export${q}`, {});
   if (!res.ok) {
     const data = await res.json().catch(() => ({})) as { message?: string };
     throw new ApiError(data.message || `Export failed ${res.status}`, res.status, (data as { error?: string }).error || '', res.headers.get('x-request-id') || '');

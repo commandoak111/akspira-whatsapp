@@ -139,7 +139,7 @@ export class AuthService {
     this.store.tenants.set(tenant.id, tenant);
     this.store.users.set(user.id, user);
     this.store.auditLog(tenant.id, email, 'tenant.registered', tenant.name);
-    return { tenant, user: publicUser(user), ...this.issueTokens(user) };
+    return { tenant, user: publicUser(user), ...this.publicSession(this.issueTokens(user)) };
   }
 
   login(emailRaw: string, password: string, ip = 'unknown') {
@@ -185,7 +185,7 @@ export class AuthService {
       throw unauthorized('Invalid email or password');
     }
     for (const b of buckets) this.loginFailures.delete(b.key);
-    return { user: publicUser(user), ...this.issueTokens(user) };
+    return { user: publicUser(user), ...this.publicSession(this.issueTokens(user)) };
   }
 
   tokenFor(user: User): string {
@@ -202,7 +202,17 @@ export class AuthService {
       revokedAt: null, replacedById: null, createdAt: this.store.now(),
     };
     this.store.refreshTokens.set(record.tokenHash, record);
-    return { token: this.tokenFor(user), refreshToken, refreshRecordId: record.id };
+    // expiresIn (seconds) lets the client schedule a proactive refresh
+    // 5 min before expiry without guessing the access TTL.
+    return {
+      token: this.tokenFor(user), refreshToken,
+      expiresIn: ACCESS_TOKEN_TTL_SECONDS, refreshRecordId: record.id,
+    };
+  }
+
+  /** Client-facing session shape; refreshRecordId never leaves the server. */
+  private publicSession(issued: ReturnType<AuthService['issueTokens']>) {
+    return { token: issued.token, refreshToken: issued.refreshToken, expiresIn: issued.expiresIn };
   }
 
   /** Rotate: old token revoked, new pair issued in same family. Reuse revokes family. */
@@ -224,7 +234,7 @@ export class AuthService {
     record.revokedAt = this.store.now();
     const issued = this.issueTokens(user, record.familyId);
     record.replacedById = issued.refreshRecordId;
-    return { user: publicUser(user), token: issued.token, refreshToken: issued.refreshToken };
+    return { user: publicUser(user), ...this.publicSession(issued) };
   }
 
   logout(refreshTokenRaw: string) {
@@ -395,7 +405,7 @@ export class AuthService {
     invite.acceptedUserId = user.id; invite.updatedAt = this.store.now();
     this.store.auditLog(invite.tenantId, invite.email, 'user.invite_accepted', invite.role);
     const tenant = this.store.tenants.get(invite.tenantId);
-    return { tenant, user: publicUser(user), ...this.issueTokens(user) };
+    return { tenant, user: publicUser(user), ...this.publicSession(this.issueTokens(user)) };
   }
 
   requireRole(auth: JwtPayload, roles: Role[]): void {
