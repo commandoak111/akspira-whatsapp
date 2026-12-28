@@ -8,6 +8,42 @@ import {
 const ROUTES = ['dashboard', 'inbox', 'contacts', 'flows', 'bookings', 'templates', 'campaigns', 'products', 'reports', 'billing', 'audit', 'settings'] as const;
 type Route = (typeof ROUTES)[number];
 
+/* Professional shell metadata: grouped nav, icons, page titles. */
+const NAV_META: Record<Route, { label: string; group: string; icon: string; title: string; desc: string }> = {
+  dashboard: { label: 'Dashboard', group: 'Overview', icon: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z', title: 'Dashboard', desc: 'Today at a glance — chats, bookings and wallet.' },
+  inbox: { label: 'Inbox', group: 'Overview', icon: 'M4 5h16v11H8l-4 4z', title: 'Inbox', desc: 'Customer conversations. Reply, pause the bot, or hand off to staff.' },
+  bookings: { label: 'Bookings', group: 'Overview', icon: 'M5 5h14v15H5zM5 10h14M9 3v4M15 3v4', title: 'Bookings', desc: 'WhatsApp, phone and walk-in appointments (IST).' },
+  contacts: { label: 'Contacts', group: 'Customers', icon: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM3 21c0-3 3-5 6-5s6 2 6 5M16 4a4 4 0 0 1 0 7M21 21c0-3-2-4-4-5', title: 'Contacts', desc: 'Opted-in customers, tags and import.' },
+  campaigns: { label: 'Campaigns', group: 'Customers', icon: 'M4 11v3l11 5V6L4 11zM15 9a4 4 0 0 1 0 7M7 14v6h3v-5', title: 'Campaigns', desc: 'Approved-template sends to opted-in customers, cost preview first.' },
+  templates: { label: 'Templates', group: 'Customers', icon: 'M6 3h9l4 4v14H6zM9 12h7M9 16h7M15 3v4h4', title: 'Templates', desc: 'Meta-approved messages for outside the 24-hour window.' },
+  products: { label: 'Products', group: 'Customers', icon: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8', title: 'Products / Catalogue', desc: 'Items customers browse inside WhatsApp.' },
+  flows: { label: 'Flows', group: 'Automate', icon: 'M6 4v6a3 3 0 0 0 3 3h6M18 20v-6a3 3 0 0 0-3-3M6 4a2 2 0 1 0 0 .01M18 20a2 2 0 1 0 0 .01M15 10l3 3-3 3', title: 'Flows', desc: 'Booking simulator and industry presets. Test before going live.' },
+  reports: { label: 'Reports', group: 'Automate', icon: 'M5 20V10M11 20V4M17 20v-8M3 20h18', title: 'Reports', desc: 'Messages, bookings and Meta charges (IST).' },
+  billing: { label: 'Billing', group: 'Account', icon: 'M4 6h16v12H4zM4 10h16M8 15h4', title: 'Billing', desc: 'Akspira package plus Meta wallet at actuals, no markup.' },
+  audit: { label: 'Audit log', group: 'Account', icon: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h4', title: 'Audit log', desc: 'Who did what, and when.' },
+  settings: { label: 'Settings', group: 'Account', icon: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v3M12 18v3M3 12h3M18 12h3M6 6l2 2M16 16l2 2M18 6l-2 2M8 16l-2 2', title: 'Settings', desc: 'Business profile, WhatsApp connection and team.' },
+};
+const NAV_GROUPS = ['Overview', 'Customers', 'Automate', 'Account'] as const;
+
+function Icon({ d, size = 17 }: { d: string; size?: number }) {
+  return (<svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {d.split('M').filter(Boolean).map((seg, i) => <path key={i} d={`M${seg}`} />)}
+  </svg>);
+}
+
+/** Consistent page header: breadcrumb, title, one-line purpose. */
+function PageHead({ route, projectName }: { route: Route; projectName?: string | null }) {
+  const m = NAV_META[route];
+  return (<header className="page-head">
+    <div className="page-head-text">
+      <p className="breadcrumb">{projectName || 'Akspira WhatsApp'}<span aria-hidden="true"> / </span><span>{m.label}</span></p>
+      <h2>{m.title}</h2>
+      <p className="page-desc">{m.desc}</p>
+    </div>
+  </header>);
+}
+
 function useHashRoute(): [Route, (r: Route) => void] {
   const read = (): Route => {
     const h = window.location.hash.replace('#/', '') as Route;
@@ -271,6 +307,11 @@ export default function App() {
   const [projectBusy, setProjectBusy] = useState(false);
   const [shellLoading, setShellLoading] = useState(true);
   const [shellError, setShellError] = useState('');
+  const [walletPaise, setWalletPaise] = useState<number | null>(null);
+  const [cmd, setCmd] = useState('');
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [userMenu, setUserMenu] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   async function loadShell() {
     setShellLoading(true); setShellError('');
@@ -286,6 +327,7 @@ export default function App() {
           + 'You can still view everything; changes are blocked until the subscription is renewed in Billing.');
       }
       setUnread(dash?.unreadConversations ?? 0);
+      setWalletPaise(dash?.walletBalancePaise ?? null);
       const stored = getProjectId();
       const chosen = projRes.find((x) => x.id === stored)?.id || projRes[0]?.id || null;
       setProject(chosen); setProjectId(chosen);
@@ -335,31 +377,117 @@ export default function App() {
   }
 
   const effectiveRoute: Route = visibleRoutes.includes(route) ? route : 'dashboard';
+  const cmdMatches = visibleRoutes.filter((r) =>
+    NAV_META[r].label.toLowerCase().includes(cmd.trim().toLowerCase()));
+  const initials = (me?.user.email || 'A').slice(0, 2).toUpperCase();
   return (<>
     <WakingBanner />
     <div className="shell">
       <a className="skip-link" href="#main-content">Skip to content</a>
       <aside>
-        <h1>Akspira<span>WhatsApp</span></h1>
-        <div className="project-switcher">
-          <label htmlFor="project-select">Project</label>
-          <select id="project-select" value={project?.id || ''} onChange={(e) => { setProject(e.target.value); setProjectId(e.target.value); }}>
+        <div className="brand">
+          <img src="/favicon.svg" alt="" width="34" height="34" />
+          <div className="brand-text"><strong>Akspira</strong><span>WhatsApp</span></div>
+        </div>
+        <nav aria-label="Main">
+        {NAV_GROUPS.map((group) => {
+          const items = visibleRoutes.filter((r) => NAV_META[r].group === group);
+          if (!items.length) return null;
+          return (<div className="nav-group" key={group}>
+            <p className="nav-group-label">{group}</p>
+            {items.map((r) => (
+              <button key={r} type="button" aria-current={effectiveRoute === r ? 'page' : undefined}
+                className={effectiveRoute === r ? 'active' : ''} onClick={() => go(r)}>
+                <Icon d={NAV_META[r].icon} />
+                <span className="nav-label">{NAV_META[r].label}</span>
+                {r === 'inbox' && unread > 0 && <span className="nav-badge">{unread}</span>}
+              </button>
+            ))}
+          </div>);
+        })}
+        </nav>
+        <div className="side-user">
+          <span className="avatar" aria-hidden="true">{initials}</span>
+          <span className="side-user-text">
+            <strong>{me?.tenant?.name || 'Workspace'}</strong>
+            <small>{me?.user.email} · {me?.user.role}</small>
+          </span>
+        </div>
+      </aside>
+      <div className="main-wrap">
+      <header className="topbar">
+        <div className="topbar-project">
+          <label className="sr-only" htmlFor="project-select">Project</label>
+          <span className={`status-dot ${project?.metaConnected ? 'on' : ''}`} aria-hidden="true" />
+          <select id="project-select" value={project?.id || ''}
+            onChange={(e) => { setProject(e.target.value); setProjectId(e.target.value); }}>
             {projects.length === 0 && <option value="">No project yet</option>}
             {projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>
-          {isAdmin && <button className="mini" onClick={openCreateProject}>+ New project</button>}
-          {project && <p className="side-muted">{project.displayPhone || 'Number not connected'} · {project.metaConnected ? 'Meta connected' : 'Mock mode'}</p>}
+          {isAdmin && <button type="button" className="icon-btn" title="New project"
+            aria-label="New project" onClick={openCreateProject}>+</button>}
         </div>
-        <nav aria-label="Main">
-        {visibleRoutes.map((r) => (
-          <button key={r} type="button" aria-current={effectiveRoute === r ? 'page' : undefined} className={effectiveRoute === r ? 'active' : ''} onClick={() => go(r)}>
-            {r[0].toUpperCase() + r.slice(1)}{r === 'inbox' && unread > 0 ? ` (${unread})` : ''}
+        <div className="topbar-search">
+          <Icon d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l5 5" size={16} />
+          <input type="search" value={cmd} placeholder="Search or jump to…  (Inbox, Billing)"
+            aria-label="Search or jump to a section"
+            onFocus={() => setCmdOpen(true)}
+            onBlur={() => setTimeout(() => setCmdOpen(false), 150)}
+            onChange={(e) => { setCmd(e.target.value); setCmdOpen(true); }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && cmdMatches[0]) { go(cmdMatches[0]); setCmd(''); setCmdOpen(false); }
+              if (e.key === 'Escape') { setCmd(''); setCmdOpen(false); }
+            }} />
+          {cmdOpen && cmd.trim() && (
+            <div className="cmd-menu" role="listbox" aria-label="Sections">
+              {cmdMatches.length === 0 && <p className="cmd-empty">No section matches “{cmd}”.</p>}
+              {cmdMatches.map((r) => (
+                <button key={r} type="button" role="option" aria-selected={effectiveRoute === r}
+                  onMouseDown={(e) => { e.preventDefault(); go(r); setCmd(''); setCmdOpen(false); }}>
+                  <Icon d={NAV_META[r].icon} size={15} /> {NAV_META[r].label}
+                  <small>{NAV_META[r].group}</small>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="topbar-actions">
+          <span className={`status-pill ${project?.metaConnected ? 'connected' : 'mock'}`}
+            title={project?.displayPhone || 'Number not connected'}>
+            {project?.metaConnected ? '● Connected' : '● Mock mode'}
+          </span>
+          {isAdmin && walletPaise !== null && (
+            <button type="button" className="wallet-chip" onClick={() => go('billing')}
+              title="Wallet balance — Meta message charges">
+              Wallet <strong>{rs(walletPaise)}</strong>
+            </button>
+          )}
+          <button type="button" className="icon-btn bell" aria-label={unread ? `Inbox, ${unread} unread` : 'Inbox'}
+            title="Inbox" onClick={() => go('inbox')}>
+            <Icon d="M6 16v-5a6 6 0 0 1 12 0v5l2 3H4zM10 21a2 2 0 0 0 4 0" size={18} />
+            {unread > 0 && <span className="bell-badge">{unread}</span>}
           </button>
-        ))}
-        </nav>
-        <p className="side-muted">{me?.user.email} ({me?.user.role})</p>
-        <button className="logout" onClick={async () => { await logout(); setToken(null); setMe(null); }}>Logout</button>
-      </aside>
+          <button type="button" className="icon-btn" aria-label="Help" title="Help"
+            onClick={() => setHelpOpen(true)}>
+            <Icon d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 9a2 2 0 1 1 3 1c-.7.3-1 .8-1 2M12 16h.01" size={18} />
+          </button>
+          <div className="user-menu-wrap">
+            <button type="button" className="avatar-btn" aria-haspopup="menu" aria-expanded={userMenu}
+              aria-label="Account menu" onClick={() => setUserMenu((v) => !v)}>
+              <span className="avatar" aria-hidden="true">{initials}</span>
+            </button>
+            {userMenu && (
+              <div className="user-menu" role="menu">
+                <p className="user-menu-head"><strong>{me?.tenant?.name || 'Workspace'}</strong>
+                  <small>{me?.user.email} · {me?.user.role}</small></p>
+                <button type="button" role="menuitem" onClick={() => { setUserMenu(false); go('settings'); }}>Settings</button>
+                {isAdmin && <button type="button" role="menuitem" onClick={() => { setUserMenu(false); go('billing'); }}>Billing & wallet</button>}
+                <button type="button" role="menuitem" onClick={async () => { await logout(); setToken(null); setMe(null); }}>Logout</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
       <main className="page" id="main-content" tabIndex={-1} key={project?.id || 'none'}>
         <ErrorBanner message={shellError} onRetry={() => void loadShell()} />
         {suspendedMsg && (
@@ -381,18 +509,32 @@ export default function App() {
           </EmptyState>
         )}
         {effectiveRoute === 'dashboard' && <DashboardPage project={project} go={go} isAdmin={isAdmin} isOwner={me?.user.role === 'owner'} onCreateProject={isAdmin ? openCreateProject : undefined} />}
-        {effectiveRoute === 'inbox' && <InboxPage projectId={project?.id || null} onUnread={setUnread} meEmail={me?.user.email || ''} isAdmin={isAdmin} />}
-        {effectiveRoute === 'contacts' && <ContactsPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'flows' && <FlowsPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'bookings' && <BookingsPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'templates' && <TemplatesPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'campaigns' && <CampaignsPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'products' && <ProductsPage projectId={project?.id || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'reports' && <ReportsPage projectId={project?.id || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'inbox' && <InboxPage projectId={project?.id || null} projectName={project?.name || null} onUnread={setUnread} meEmail={me?.user.email || ''} isAdmin={isAdmin} />}
+        {effectiveRoute === 'contacts' && <ContactsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'flows' && <FlowsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'bookings' && <BookingsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'templates' && <TemplatesPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'campaigns' && <CampaignsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'products' && <ProductsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'reports' && <ReportsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
         {effectiveRoute === 'billing' && <BillingPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'audit' && <AuditPage />}
+        {effectiveRoute === 'audit' && <AuditPage projectName={project?.name || null} />}
         {effectiveRoute === 'settings' && <SettingsPage project={project} isAdmin={isAdmin} go={go} />}
       </main>
+      </div>
+      {helpOpen && (
+        <Modal title="Help — getting around" onClose={() => setHelpOpen(false)}
+          description="Akspira WhatsApp replies, bookings, reminders and reviews for your business.">
+          <div className="help-body">
+            <p><strong>Mock mode</strong> means no real WhatsApp messages go out yet — safe to explore and load demo data.</p>
+            <p><strong>Search</strong> in the top bar jumps to any section. The bell opens your inbox; wallet opens Billing.</p>
+            <p>Support: WhatsApp <a href="https://wa.me/919123540915">+91 91235 40915</a></p>
+            <div className="modal-actions">
+              <button type="button" onClick={() => { setHelpOpen(false); go('dashboard'); }}>Go to Dashboard</button>
+            </div>
+          </div>
+        </Modal>
+      )}
       {projectModal && (
         <Modal title="New project" busy={projectBusy}
           description="One project per business / WhatsApp number. You can configure services, prices and timings after creating it."
@@ -701,7 +843,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
     : extra.walletPaise !== null ? rs(extra.walletPaise)
     : data && data.walletBalancePaise !== null ? rs(data.walletBalancePaise) : undefined;
   return (<>
-    <h2>Dashboard{project ? ` — ${project.name}` : ''}</h2>
+    <PageHead route="dashboard" projectName={project?.name || null} />
     <ErrorBanner message={error} onRetry={reload} />
     {!project && isAdmin && (
       <EmptyState title="Create your first project to get started"
@@ -772,7 +914,7 @@ function Card({ label, value, hint, onClick }: { label: string; value?: number |
 }
 
 const SAVED_REPLIES_KEY = 'akspira_saved_replies';
-function InboxPage({ projectId, onUnread, meEmail, isAdmin }: { projectId: string | null; onUnread: (n: number) => void; meEmail: string; isAdmin: boolean }) {
+function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { projectId: string | null; projectName?: string | null; onUnread: (n: number) => void; meEmail: string; isAdmin: boolean }) {
   const [convs, setConvs] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [thread, setThread] = useState<{ conversation: Conversation; messages: Message[] } | null>(null);
@@ -1052,7 +1194,7 @@ function InboxPage({ projectId, onUnread, meEmail, isAdmin }: { projectId: strin
     setDrafts((d) => ({ ...d, [conv.id]: '' }));
   }, 'Reply sent. Bot paused for this thread.');
 
-  return (<><h2>Inbox</h2>
+  return (<><PageHead route="inbox" projectName={projectName} />
     <ErrorBanner message={listError} onRetry={() => void loadList().catch(() => {})} />
     <div className="composer inbox-search">
       <label className="sr-only" htmlFor="inbox-search">Search conversations by name, number or last message</label>
@@ -1300,7 +1442,7 @@ function InboxPage({ projectId, onUnread, meEmail, isAdmin }: { projectId: strin
   </>);
 }
 
-function ContactsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
   const [csv, setCsv] = useState('name,phone,tags\nPriya,9876543211,vip');
   const [msg, setMsg] = useState('');
@@ -1394,7 +1536,7 @@ function ContactsPage({ projectId, isAdmin }: { projectId: string | null; isAdmi
     (!needle || (c.name || '').toLowerCase().includes(needle)
       || c.waId.includes(needle.replace(/\D/g, '') || needle)
       || c.tags.join(' ').toLowerCase().includes(needle)));
-  return (<><h2>Contacts</h2>
+  return (<><PageHead route="contacts" projectName={projectName} />
     <ErrorBanner message={error} onRetry={reload} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
     <div className="panel">
@@ -1561,7 +1703,7 @@ const FLOW_PRESETS = [
   },
 ] as const;
 
-function FlowsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data: contacts, error, loading, reload } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [settingsError, setSettingsError] = useState('');
@@ -1660,7 +1802,7 @@ function FlowsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: 
   const humanKw = settings?.humanHelpKeyword || 'human';
   const quickButtons = ['hi', 'Price List', 'Book Appointment', 'Location & Timings', humanKw];
 
-  return (<><h2>Flows — booking simulator</h2>
+  return (<><PageHead route="flows" projectName={projectName} />
     <p className="muted">Try your customer chat flow here before going live (demo only — disabled in production). It uses this project's business settings from the Settings page. Try: hi → Price List → Book Appointment → your name → 1 → a future date/time inside opening hours. The human-help keyword hands off to staff. STOP opts out.</p>
     <ErrorBanner message={error || settingsError} onRetry={() => { reload(); loadSettings(); }} />
 
@@ -1762,7 +1904,7 @@ function FlowsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: 
   </>);
 }
 
-function TemplatesPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Template[]>('/templates');
   const rows = (data || []).filter((t) => !projectId || t.projectId === projectId);
   const [form, setForm] = useState({ name: '', category: 'utility', body: '', language: 'en' });
@@ -1811,7 +1953,7 @@ function TemplatesPage({ projectId, isAdmin }: { projectId: string | null; isAdm
     setMsg(`Copied “${t.name}” into the form as ${t.name}_v2 — fix the wording, then Create and submit again.`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
-  return (<><h2>Templates</h2>
+  return (<><PageHead route="templates" projectName={projectName} />
     <p className="muted">Pre-approved messages for outside the 24-hour window. Meta approves each template; marketing costs more than utility.</p>
     <ErrorBanner message={error} onRetry={reload} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
@@ -1884,7 +2026,7 @@ function TemplatesPage({ projectId, isAdmin }: { projectId: string | null; isAdm
   </>);
 }
 
-function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Campaign[]>('/campaigns');
   const { data: templates } = useData<Template[]>('/templates');
   const { data: contacts } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
@@ -2019,7 +2161,7 @@ function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdm
   </>); };
   const confirmPreview = confirming?.preview;
   const confirmCanSend = !!confirmPreview && confirmPreview.canSend && !confirmBusy;
-  return (<><h2>Campaigns</h2>
+  return (<><PageHead route="campaigns" projectName={projectName} />
     <p className="muted">Send an approved template to opted-in customers. Preview the draft and cost before sending.</p>
     <ErrorBanner message={error} onRetry={reload} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
@@ -2167,7 +2309,7 @@ function CampaignsPage({ projectId, isAdmin }: { projectId: string | null; isAdm
   </>);
 }
 
-function ProductsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Product[]>(projectId ? `/products?projectId=${projectId}` : '/products', [projectId]);
   const { data: readiness, reload: reloadReadiness } = useData<CatalogReadiness>(
     projectId ? `/projects/${projectId}/catalog/readiness` : null, [projectId]);
@@ -2241,7 +2383,7 @@ function ProductsPage({ projectId, isAdmin }: { projectId: string | null; isAdmi
   const editPriceInvalid = !!editing && !(Number(editing.price) >= 0);
   const editImageInvalid = !!editing?.imageUrl.trim() && !/^https:\/\//.test(editing.imageUrl.trim());
 
-  return (<><h2>Products / Catalogue</h2>
+  return (<><PageHead route="products" projectName={projectName} />
     <p className="muted">Products customers can browse inside WhatsApp. Add them here, then sync to your Meta catalogue.</p>
     <ErrorBanner message={error} onRetry={reload} />
     {readiness && (
@@ -2362,7 +2504,7 @@ function ProductsPage({ projectId, isAdmin }: { projectId: string | null; isAdmi
   </>);
 }
 
-function ReportsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const [data, setData] = useState<ReportSummary | null>(null);
   const [failed, setFailed] = useState<FailedMessage[]>([]);
   const [error, setError] = useState('');
@@ -2409,12 +2551,12 @@ function ReportsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin
     finally { setRetryBusy(''); }
   }
   const days = Object.keys(data?.messages.byDay || {}).sort().slice(-14);
-  if (!isAdmin) return (<><h2>Reports</h2>
+  if (!isAdmin) return (<><PageHead route="reports" projectName={projectName} />
     <EmptyState title="Reports are owner/admin only">
       Message, wallet and billing reports are hidden for agent accounts.
       Ask your workspace owner/admin if you need a number from here.
     </EmptyState></>);
-  return (<><h2>Reports</h2>
+  return (<><PageHead route="reports" projectName={projectName} />
     <p className="muted">Messages, bookings and Meta charges. Dates in IST.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
@@ -2558,12 +2700,12 @@ function BillingPage({ projectId, projectName, isAdmin }: {
   const topupValid = Number.isFinite(Number(topupRs)) && Number(topupRs) >= 1;
   const ledger = [...(wallet?.ledger || [])].reverse().slice(0, 15);
   const quotaLabel = (k: string) => humanStatus(k.replace(/PerMonth$/, ' / month'));
-  if (!isAdmin) return (<><h2>Billing</h2>
+  if (!isAdmin) return (<><PageHead route="billing" projectName={projectName} />
     <EmptyState title="Billing is owner/admin only">
       Package, wallet and invoice details are hidden for agent accounts.
       Ask your workspace owner/admin for billing changes.
     </EmptyState></>);
-  return (<><h2>Billing</h2>
+  return (<><PageHead route="billing" projectName={projectName} />
     <p className="muted">Akspira package = our service fee. Wallet = Meta message charges at actuals, no markup. Pay by UPI/bank.</p>
     <ErrorBanner message={error} onRetry={load} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
@@ -2728,7 +2870,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
   </>);
 }
 
-function AuditPage() {
+function AuditPage({ projectName }: { projectName?: string | null }) {
   const [actor, setActor] = useState('');
   const [action, setAction] = useState('');
   const [from, setFrom] = useState('');
@@ -2770,7 +2912,7 @@ function AuditPage() {
     setActor(''); setAction(''); setFrom(''); setTo('');
     void load(0, { actor: '', action: '', from: '', to: '' });
   }
-  return (<><h2>Audit log</h2>
+  return (<><PageHead route="audit" projectName={projectName} />
     <p className="muted">Who did what, and when — useful if a setting or campaign changed and you want to know by whom.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
     <div className="composer">
@@ -2812,7 +2954,7 @@ function AuditPage() {
   </>);
 }
 
-function BookingsPage({ projectId, isAdmin }: { projectId: string | null; isAdmin: boolean }) {
+function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const [rows, setRows] = useState<Booking[]>([]);
   const [filter, setFilter] = useState<'confirmed' | 'cancelled' | 'completed' | 'all'>('confirmed');
   const [search, setSearch] = useState('');
@@ -2955,7 +3097,7 @@ function BookingsPage({ projectId, isAdmin }: { projectId: string | null; isAdmi
       <button className="ghost" onClick={() => setCancelling(b)}>Cancel booking</button>
     </span>}
   </div>;
-  return (<><h2>Bookings</h2>
+  return (<><PageHead route="bookings" projectName={projectName} />
     <p className="muted">WhatsApp + phone/walk-in appointments, IST. Reminders send only when readiness checks pass.</p>
     <ErrorBanner message={error} onRetry={() => void load()} />
     <p className="toast" role="status" aria-live="polite">{msg}</p>
@@ -3335,7 +3477,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
 
   const busy = ['loading_sdk', 'awaiting_login', 'exchanging', 'polling'].includes(state.phase);
   const pinInvalid = pin.length > 0 && pin.length !== 6;
-  return (<><h2>Settings</h2>
+  return (<><PageHead route="settings" projectName={project?.name || null} />
     <div className="row"><span>Business</span><span>{data?.tenant.name || '…'}</span></div>
     <div className="row"><span>Package</span><span>{data ? humanStatus(data.tenant.plan) : '…'}</span></div>
     <div className="row"><span>Signed in as</span><span>{data ? `${data.user.email} (${humanStatus(data.user.role)})` : '…'}</span></div>
