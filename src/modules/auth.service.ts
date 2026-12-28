@@ -108,7 +108,7 @@ export class AuthService {
     }
   }
 
-  register(input: { tenantName: string; email: string; password: string; plan?: string; claimCode?: string },
+  register(input: { tenantName: string; email: string; password: string; plan?: string; claimCode?: string; ownerClaimCode?: string },
     opts: { allowPlatformAdminEmail?: boolean } = {}) {
     if (typeof input?.tenantName !== 'string' || typeof input?.email !== 'string'
       || typeof input?.password !== 'string') {
@@ -120,7 +120,7 @@ export class AuthService {
     if (input.password.length < 8) throw badRequest('Password must be at least 8 characters');
     if (input.password.length > PASSWORD_MAX_LENGTH) throw badRequest(`Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
     if (!opts.allowPlatformAdminEmail && this.isPlatformAdminEmail(email)
-      && !this.claimCodeOk(input.claimCode)) this.assertNotPlatformAdminEmail(email);
+      && !this.claimCodeOk(input.claimCode ?? input.ownerClaimCode)) this.assertNotPlatformAdminEmail(email);
     if ([...this.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
     // Slice 3: plan is server-controlled. Registration ALWAYS lands on the
     // Starter trial; a client-supplied plan is ignored (no self-upgrade).

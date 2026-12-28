@@ -447,6 +447,9 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
     if ((mode === 'reset' || mode === 'invite') && !form.token.trim()) {
       setError(mode === 'invite' ? 'Paste the invite token from your workspace owner.' : 'Paste the reset token from your email.'); return;
     }
+    if (mode === 'register' && showClaim && !form.claimCode.trim()) {
+      setError('Enter the owner claim code (the PLATFORM_OWNER_CLAIM_CODE value set in server settings), then tap Create account again.'); return;
+    }
     setBusy(true); setError(''); setNotice('');
     try {
       if (mode === 'login') {
@@ -455,7 +458,7 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
       } else if (mode === 'register') {
         saveSession(await api<Session>('/auth/register', {
           method: 'POST',
-          body: { tenantName: form.tenantName, email: form.email, password: form.password, ...(form.claimCode ? { claimCode: form.claimCode } : {}) },
+          body: { tenantName: form.tenantName, email: form.email, password: form.password, ...(form.claimCode.trim() ? { claimCode: form.claimCode.trim(), ownerClaimCode: form.claimCode.trim() } : {}) },
         }));
         onAuthed();
       } else if (mode === 'forgot') {
@@ -478,7 +481,10 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
         setMode('login');
       }
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'platform_admin_reserved') setShowClaim(true);
+      // Reveal the claim field on the machine code OR the message text, so
+      // a proxy/older API that drops the code still shows where to type it.
+      if ((e instanceof ApiError && e.code === 'platform_admin_reserved')
+        || (e instanceof Error && e.message.includes('reserved for the Akspira platform owner'))) setShowClaim(true);
       setError(e instanceof Error ? e.message : 'Something failed');
     }
     finally { setBusy(false); }
@@ -503,11 +509,12 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
           <input id="auth-business" autoComplete="organization" placeholder="e.g. Sri Dental Care" value={form.tenantName} onChange={set('tenantName')} /></>}
         {mode !== 'reset' && <><label htmlFor="auth-email">Email</label>
           <input id="auth-email" autoComplete="email" placeholder="you@business.in" type="email" inputMode="email" value={form.email} onChange={set('email')} /></>}
-        {mode === 'register' && showClaim && <><label htmlFor="auth-claim">Owner claim code</label>
-          <input id="auth-claim" autoComplete="one-time-code" placeholder="Code from server settings" value={form.claimCode} onChange={set('claimCode')} /></>}
         {(mode === 'login' || mode === 'register') && <><label htmlFor="auth-password">Password</label>
           <input id="auth-password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder="Minimum 8 characters" type="password" value={form.password}
             onChange={set('password')} /></>}
+        {mode === 'register' && showClaim && <><label htmlFor="auth-claim">Owner claim code</label>
+          <input id="auth-claim" autoComplete="one-time-code" autoFocus placeholder="Paste PLATFORM_OWNER_CLAIM_CODE from Render" value={form.claimCode} onChange={set('claimCode')} />
+          <p className="muted">This email is the platform owner email. Paste the claim code you set in Render Environment, then tap Create account again. Your password above stays as typed.</p></>}
         {mode === 'reset' && <>
           <label htmlFor="auth-token">Reset token</label>
           <input id="auth-token" autoComplete="one-time-code" placeholder="Reset token from email" value={form.token} onChange={set('token')} />

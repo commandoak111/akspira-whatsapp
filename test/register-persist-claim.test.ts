@@ -92,3 +92,15 @@ test('claim code unset: admin email stays unregistrable', () => {
     (e: Error & { status?: number }) => e.status === 403,
   );
 });
+
+test('ownerClaimCode alias accepted in register payload', () => {
+  const auth = new AuthService(new Store(), 'test-secret-test-secret-test-secret', {
+    platformAdminEmails: ['owner2@example.com'],
+    platformOwnerClaimCode: 'claim-code-xyz',
+  });
+  const r = auth.register({
+    tenantName: 'Akspira', email: 'owner2@example.com',
+    password: 'strong-pass-1', ownerClaimCode: ' claim-code-xyz ',
+  });
+  assert.equal(r.user.email, 'owner2@example.com');
+});
