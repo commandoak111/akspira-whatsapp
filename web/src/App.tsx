@@ -26,7 +26,7 @@ const NAV_META: Record<Route, { label: string; group: string; icon: string; titl
 };
 const NAV_GROUPS = ['Overview', 'Customers', 'Automate', 'Account'] as const;
 
-function Icon({ d, size = 17 }: { d: string; size?: number }) {
+function Icon({ d, size = 15 }: { d: string; size?: number }) {
   return (<svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none"
     stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {d.split('M').filter(Boolean).map((seg, i) => <path key={i} d={`M${seg}`} />)}
@@ -68,7 +68,7 @@ function IconBtn({ icon, label, onClick, disabled, tone, busy }: {
   return (<button type="button" disabled={disabled} onClick={onClick}
     className={`icon-btn${tone === 'danger' ? ' icon-btn-danger' : ''}${tone === 'primary' ? ' icon-btn-primary' : ''}`}
     aria-label={label} title={label} data-tooltip={busy ? 'Working…' : label}>
-    {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS[icon]} size={17} />}
+    {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS[icon]} size={16} />}
   </button>);
 }
 
@@ -243,14 +243,14 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
           }}>
           <span className="modal-grab" aria-hidden="true" />
           <span className="modal-icon" aria-hidden="true">
-            <Icon d={icon || MODAL_ICONS[variant]} size={19} /></span>
+            <Icon d={icon || MODAL_ICONS[variant]} size={17} /></span>
           <div className="modal-head-text">
             <h3 id={titleId}>{title}</h3>
             {description && <p id={descId} className="modal-subtitle">{description}</p>}
           </div>
           <button type="button" className="modal-close" aria-label={`Close ${title}`}
             disabled={busy} onClick={onClose}>
-            <Icon d="M6 6l12 12M18 6L6 18" size={17} /></button>
+            <Icon d="M6 6l12 12M18 6L6 18" size={15} /></button>
         </div>
         <div className="modal-body">{children}</div>
       </div>
@@ -269,7 +269,7 @@ function EmptyState({ title, children, action }: {
   return (
     <div className="empty-state">
       <span className="empty-icon" aria-hidden="true">
-        <Icon d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8" size={22} /></span>
+        <Icon d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8" size={19} /></span>
       <strong>{title}</strong>
       {children && <p className="muted">{children}</p>}
       {action}
@@ -879,14 +879,14 @@ export default function App() {
         {primaryRoutes.map((r) => (
           <button key={r} type="button" aria-current={effectiveRoute === r ? 'page' : undefined}
             className={effectiveRoute === r ? 'active' : ''} onClick={() => go(r)}>
-            <span className="mobile-tab-icon"><Icon d={NAV_META[r].icon} size={20} />
+            <span className="mobile-tab-icon"><Icon d={NAV_META[r].icon} size={19} />
               {r === 'inbox' && unread > 0 && <span className="nav-badge">{unread}</span>}</span>
             <span>{NAV_META[r].label}</span>
           </button>
         ))}
         <button type="button" aria-haspopup="dialog" aria-expanded={moreOpen}
           className={moreActive ? 'active' : ''} onClick={() => setMoreOpen(true)}>
-          <span className="mobile-tab-icon"><Icon d="M5 12h.01M12 12h.01M19 12h.01" size={22} /></span>
+          <span className="mobile-tab-icon"><Icon d="M5 12h.01M12 12h.01M19 12h.01" size={19} /></span>
           <span>More</span>
         </button>
       </nav>
@@ -898,20 +898,20 @@ export default function App() {
               <div><strong>{me?.tenant?.name || 'Workspace'}</strong>
                 <small>{project?.name || 'No project'} · {me?.user.email}</small></div>
               <button type="button" className="modal-close" aria-label="Close more menu"
-                onClick={() => setMoreOpen(false)}><Icon d="M6 6l12 12M18 6L6 18" size={17} /></button>
+                onClick={() => setMoreOpen(false)}><Icon d="M6 6l12 12M18 6L6 18" size={15} /></button>
             </div>
             <div className="more-grid">
               {moreRoutes.map((r) => (
                 <button key={r} type="button" aria-current={effectiveRoute === r ? 'page' : undefined}
                   className={effectiveRoute === r ? 'active' : ''}
                   onClick={() => { setMoreOpen(false); go(r); }}>
-                  <Icon d={NAV_META[r].icon} size={21} />
+                  <Icon d={NAV_META[r].icon} size={18} />
                   <span>{NAV_META[r].label}</span>
                   <small>{NAV_META[r].group}</small>
                 </button>
               ))}
               <button type="button" onClick={() => { setMoreOpen(false); setHelpOpen(true); }}>
-                <Icon d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 9a2 2 0 1 1 3 1c-.7.3-1 .8-1 2M12 16h.01" size={21} />
+                <Icon d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 9a2 2 0 1 1 3 1c-.7.3-1 .8-1 2M12 16h.01" size={18} />
                 <span>Help</span><small>Support</small>
               </button>
             </div>
@@ -1940,11 +1940,11 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           <div className="composer-reply">
             <button type="button" className="composer-icon" aria-label="Insert emoji" title="Emoji"
               aria-pressed={showEmoji} onClick={() => setShowEmoji(!showEmoji)}>
-              <Icon d={ACTION_ICONS.smile} size={20} /></button>
+              <Icon d={ACTION_ICONS.smile} size={18} /></button>
             <button type="button" className="composer-icon" aria-label="Send approved template"
               title="Approved template (works outside 24h window)" aria-pressed={tplShown}
               onClick={() => setTplOpen(!tplShown)}>
-              <Icon d={ACTION_ICONS.template} size={19} /></button>
+              <Icon d={ACTION_ICONS.template} size={17} /></button>
             <textarea id="inbox-reply" ref={replyRef} rows={1}
               aria-label={`Reply to ${conv.contactName || `+${conv.contactWaId}`}`}
               placeholder={conv.contactOptedIn ? 'Type a reply…  Enter to send' : 'Contact opted out — replies blocked'}
@@ -1955,7 +1955,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
               }} />
             <button type="button" className="send-btn" aria-label="Send reply" title="Send reply"
               disabled={!reply.trim() || !conv.contactOptedIn || busy} onClick={sendReply}>
-              {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS.send} size={18} />}
+              {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS.send} size={16} />}
             </button>
           </div>
           </div>
@@ -2148,7 +2148,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const pg = usePagination(rowsAll.length, 10, `${projectId}|${search}|${tagFilter}`);
   const rows = rowsAll.slice(pg.start, pg.end);
   return (<><PageHead route="contacts" projectName={projectName} actions={
-      <button className="btn-with-icon" onClick={() => { const d = document.getElementById('add-contact-panel') as HTMLDetailsElement | null; if (d) d.open = true; document.getElementById('add-contact-name')?.focus(); }}><Icon d={ACTION_ICONS.plus} size={16} />Add contact</button>} />
+      <button className="btn-with-icon" onClick={() => { const d = document.getElementById('add-contact-panel') as HTMLDetailsElement | null; if (d) d.open = true; document.getElementById('add-contact-name')?.focus(); }}><Icon d={ACTION_ICONS.plus} size={14} />Add contact</button>} />
     <ErrorBanner message={error} onRetry={reload} />
     <details className="panel create-panel" id="add-contact-panel"><summary>Add one contact</summary>
       <span className="muted"> Counter/walk-in customer — no CSV needed.</span>
@@ -2187,7 +2187,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
           disabled={!isAdmin || importing || !preview || preview.csv !== csv || (preview.report.wouldCreate ?? 0) === 0}>
           {importing ? 'Importing…' : `2. Confirm import${preview ? ` (${preview.report.wouldCreate ?? 0} new)` : ''}`}</button>
         {isAdmin
-          ? <button className="ghost btn-with-icon" onClick={() => downloadContactsCsv(projectId).catch((e) => setMsg(e.message))}><Icon d={ACTION_ICONS.download} size={16} /> Export CSV</button>
+          ? <button className="ghost btn-with-icon" onClick={() => downloadContactsCsv(projectId).catch((e) => setMsg(e.message))}><Icon d={ACTION_ICONS.download} size={14} /> Export CSV</button>
           : <span className="muted">Export is owner/admin only.</span>}
       </div>
       {preview && preview.csv === csv && (
@@ -2571,8 +2571,8 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     { const d=document.getElementById('new-template-panel') as HTMLDetailsElement|null; if(d)d.open=true; document.getElementById('tpl-name')?.focus(); };
   }
   return (<><PageHead route="templates" projectName={projectName} actions={<>
-      <button className="ghost btn-with-icon" onClick={sync} disabled={!!busy}><Icon d={ACTION_ICONS.refresh} size={16} />{busy === 'sync' ? 'Syncing…' : 'Sync from Meta'}</button>
-      {isAdmin && <button className="btn-with-icon" onClick={() => { const d=document.getElementById('new-template-panel') as HTMLDetailsElement|null; if(d)d.open=true; document.getElementById('tpl-name')?.focus(); }}><Icon d={ACTION_ICONS.plus} size={16} />New template</button>}
+      <button className="ghost btn-with-icon" onClick={sync} disabled={!!busy}><Icon d={ACTION_ICONS.refresh} size={14} />{busy === 'sync' ? 'Syncing…' : 'Sync from Meta'}</button>
+      {isAdmin && <button className="btn-with-icon" onClick={() => { const d=document.getElementById('new-template-panel') as HTMLDetailsElement|null; if(d)d.open=true; document.getElementById('tpl-name')?.focus(); }}><Icon d={ACTION_ICONS.plus} size={14} />New template</button>}
     </>} />
     <ErrorBanner message={error} onRetry={reload} />
     {isAdmin && <details className="panel create-panel" id="new-template-panel"><summary>New template</summary>
@@ -2641,7 +2641,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
         {(t.status === 'draft' || t.status === 'pending') && isAdmin &&
           <button disabled={!!busy} onClick={() => submit(t.id)}>{busy === t.id ? 'Submitting…' : 'Submit to Meta'}</button>}
         {t.status === 'rejected' && isAdmin &&
-          <button className="ghost btn-with-icon" onClick={() => clone(t)}><Icon d={ACTION_ICONS.copy} size={16} /> Clone &amp; fix</button>}
+          <button className="ghost btn-with-icon" onClick={() => clone(t)}><Icon d={ACTION_ICONS.copy} size={14} /> Clone &amp; fix</button>}
       </span></div>)}
     </div>
     <Pagination total={visibleAll.length} {...pg} sizes={[5, 10, 20]} label="templates" />
@@ -3043,8 +3043,8 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const editImageInvalid = !!editing?.imageUrl.trim() && !/^https:\/\//.test(editing.imageUrl.trim());
 
   return (<><PageHead route="products" projectName={projectName} actions={isAdmin ? <>
-      <button className="ghost btn-with-icon" onClick={() => void catalogAct('pull')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.download} size={16} />Pull status</button>
-      <button className="btn-with-icon" onClick={() => void catalogAct('sync')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.refresh} size={16} />Sync to Meta</button>
+      <button className="ghost btn-with-icon" onClick={() => void catalogAct('pull')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.download} size={14} />Pull status</button>
+      <button className="btn-with-icon" onClick={() => void catalogAct('sync')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.refresh} size={14} />Sync to Meta</button>
     </> : undefined} />
     <ErrorBanner message={error} onRetry={reload} />
     {readiness && (
@@ -3253,7 +3253,7 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
       <span className="toolbar-spacer" />
       {isAdmin
         ? <button className="ghost btn-with-icon" onClick={() => downloadReportCsv(projectId, range).catch((e) => setMsg(e.message))}>
-            <Icon d={ACTION_ICONS.download} size={16} />Export CSV</button>
+            <Icon d={ACTION_ICONS.download} size={14} />Export CSV</button>
         : <span className="muted">Export is owner/admin only.</span>}
       <IconBtn icon="refresh" label="Refresh reports" busy={loading} onClick={() => void load()} />
     </div>
@@ -3885,7 +3885,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
       <span className="booking-toolbar-actions">
         <IconBtn icon="refresh" label="Refresh bookings" onClick={() => void load()} />
         <button className="btn-with-icon" onClick={() => { setCreating(true); setCreateError(''); }}>
-          <Icon d={ACTION_ICONS.plus} size={16} /> Add booking</button>
+          <Icon d={ACTION_ICONS.plus} size={14} /> Add booking</button>
       </span>
     </div>
     {loading && rows.length === 0 && <SkeletonRows />}

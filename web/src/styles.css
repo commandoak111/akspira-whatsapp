@@ -2228,3 +2228,464 @@ details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:1
   .cards.reports-cards>.card:last-child:nth-child(odd){grid-column:1/-1}}
 .data-table th:last-child{text-align:left}
 .data-table td.cell-wrap:last-child{width:45%}
+
+/* ============================================================
+   Compact density 2026-12-29 (Karuna: everything giant, make
+   little small; borders touching borders improper).
+   One scale: base 13px, controls 36 desktop / 40 mobile,
+   gaps 8/12 only, radius 5/8/10, sidebar 196, header 52.
+   Border rule: a container owns ONE border; children inside
+   use dividers or gaps, never a second touching border.
+   ============================================================ */
+:root{
+  --control-h:36px; --control-pad:6px 10px;
+  --sidebar-width:196px; --header-height:52px;
+  --radius-sm:5px; --radius-md:8px; --radius-lg:10px; --radius-xl:14px;
+  --radius:var(--radius-lg);
+  --gap:8px; --gap-lg:12px;
+  --shadow-xs:0 1px 2px rgba(15,23,42,.04);
+  --shadow-sm:0 1px 2px rgba(15,23,42,.05);
+  --shadow:var(--shadow-sm);
+  --shadow-md:0 3px 10px rgba(15,23,42,.08);
+  --shadow-lg:0 10px 24px rgba(15,23,42,.14);
+}
+body{font-size:13px;line-height:1.45}
+h2{font-size:17px;font-weight:720}
+h3{font-size:13.5px;font-weight:700;margin:12px 0 6px}
+p{margin:6px 0}
+.muted{font-size:12.5px}
+.icon{width:15px;height:15px}
+label{font-size:13px}
+code{padding:1px 5px;font-size:12px}
+
+/* ---- Controls: one height, smaller padding/type ---- */
+button{min-height:var(--control-h);padding:6px 12px;font-size:13px;font-weight:650;
+  border-radius:var(--radius-md);gap:6px}
+button.mini{min-height:32px;height:32px;padding:4px 10px;font-size:12.5px}
+button.link{min-height:32px;padding:4px 6px}
+.btn-with-icon{display:inline-flex;align-items:center;gap:6px}
+.btn-with-icon .icon{width:14px;height:14px}
+input,select,textarea{height:var(--control-h);min-height:var(--control-h);
+  padding:var(--control-pad);font-size:13px;line-height:1.35;border-radius:var(--radius-md)}
+textarea{height:auto;min-height:64px;padding:8px 10px;line-height:1.45}
+input[type="checkbox"],input[type="radio"]{width:16px;height:16px;min-height:0}
+input[type="number"]{width:84px}
+input[type="file"]{padding:5px 8px;font-size:12.5px}
+.icon-btn{width:var(--control-h);height:var(--control-h);min-height:var(--control-h);
+  border-radius:var(--radius-md);font-size:16px}
+.icon-btn .icon{width:16px;height:16px}
+.chip{height:30px;min-height:30px;padding:4px 11px;font-size:12.5px}
+.chip-small{height:26px;min-height:26px;padding:2px 9px;font-size:12px}
+.chip-row{gap:6px;margin:6px 0}
+.pill,.badge,.status-pill{height:22px;padding:2px 8px;font-size:11px;line-height:1.4}
+.pill-dot{width:6px;height:6px}
+.segmented{height:32px;padding:2px;border-radius:var(--radius-md);gap:2px}
+.segmented button{height:100%;min-height:0;padding:3px 10px;font-size:12.5px;border:0;border-radius:6px}
+.tabs{gap:2px;margin-bottom:10px}
+.tabs button{min-height:34px;height:34px;padding:6px 12px;font-size:13px;border:0}
+.subnav{gap:6px;margin-bottom:10px;padding:4px 0;top:calc(var(--header-height) + 2px)}
+.subnav a{min-height:30px;padding:5px 12px;font-size:12.5px}
+
+/* ---- Shell: narrower sidebar, shorter header ---- */
+aside{width:var(--sidebar-width);flex:0 0 var(--sidebar-width);padding:10px 10px 8px;gap:6px}
+.brand{gap:8px;padding:2px 4px 8px;border-bottom:0}
+.brand img{width:28px;height:28px;border-radius:7px}
+.brand-text strong{font-size:14.5px}
+.brand-text span{font-size:9.5px;letter-spacing:1.8px}
+aside nav{gap:10px;padding:0}
+.nav-group{gap:1px}
+.nav-group-label{margin:0 8px 3px;font-size:10px;letter-spacing:1.3px}
+aside nav button{height:32px;min-height:32px;padding:5px 8px;gap:8px;font-size:13px;border-radius:7px}
+aside nav button .icon{width:15px;height:15px}
+aside nav button.active::before{left:-10px;top:6px;bottom:6px}
+.nav-badge{min-width:18px;height:18px;font-size:10.5px;padding:0 5px}
+.side-user{gap:8px;padding:8px 4px 2px}
+.avatar{width:28px;height:28px;font-size:11px}
+.avatar-sm{width:24px;height:24px;font-size:10px}
+.avatar-lg{width:36px;height:36px;font-size:13px}
+.side-user-text strong{font-size:12.5px}
+.side-user-text small{font-size:11px}
+.topbar{min-height:var(--header-height);padding:6px 16px;gap:10px}
+.topbar-project{gap:7px}
+.status-dot{width:8px;height:8px}
+.topbar-project select{height:var(--control-h);min-height:var(--control-h);max-width:240px;
+  font-size:13px;padding:6px 28px 6px 10px;border:1px solid transparent}
+.topbar-search{max-width:400px}
+.topbar-search>.icon{left:10px;width:14px;height:14px}
+.topbar-search input{height:var(--control-h);min-height:var(--control-h);padding-left:32px;border:1px solid transparent}
+.topbar-actions{gap:7px}
+.wallet-chip{min-height:var(--control-h);padding:6px 10px;font-size:12px}
+.bell-badge{min-width:16px;height:16px;font-size:10px;top:-5px;right:-5px}
+.avatar-btn{min-height:var(--control-h);padding:2px}
+.cmd-menu{padding:4px;border-radius:var(--radius-lg)}
+.cmd-menu button{min-height:34px;padding:6px 9px;font-size:13px}
+.user-menu{width:230px;padding:6px;border-radius:var(--radius-lg)}
+.user-menu-head{margin:4px 8px 8px}
+.user-menu-head strong{font-size:13px}
+.user-menu button{min-height:34px;padding:7px 9px;font-size:13px}
+.user-menu hr{margin:4px 2px}
+
+/* ---- Page rhythm: 8/12 gaps, no stacked margins ---- */
+.page{padding:14px 18px 28px}
+.page-head{gap:12px;margin-bottom:10px}
+.page-head h2{font-size:17px}
+.page-desc{font-size:12.5px}
+.page-head-actions{gap:7px}
+.page>.muted{margin-bottom:10px;font-size:12.5px;padding-left:10px}
+.toolbar{gap:8px;margin-bottom:10px}
+.toolbar-count{font-size:12.5px}
+.toolbar select{min-width:140px;max-width:230px}
+.actions{gap:7px;margin-bottom:10px}
+.composer{gap:8px;margin:8px 0}
+.panel{padding:12px 14px;margin-bottom:10px;border-radius:var(--radius-lg);box-shadow:none}
+.panel>strong{font-size:13.5px}
+.panel>strong+.muted{font-size:12.5px}
+.panel .form-grid,.panel .composer{margin-top:10px}
+details.create-panel>summary,details.panel>summary{padding:10px 14px;min-height:38px;font-size:13px}
+details.create-panel[open],details.panel[open]{padding-bottom:12px}
+details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:14px}
+.cards{gap:8px;margin-bottom:10px}
+.card{padding:10px 12px;border-radius:var(--radius-lg);box-shadow:none}
+.card>span:first-child{font-size:10px;letter-spacing:1.1px}
+.card strong{font-size:19px;margin-top:2px;line-height:1.15}
+.card-hint{font-size:11.5px;margin-top:1px}
+.card-button{min-height:72px}
+.card button{margin-top:8px}
+.empty-state{padding:16px 14px;margin-bottom:10px;border-radius:var(--radius-lg)}
+.empty-icon{width:34px;height:34px;margin-bottom:6px;border-radius:var(--radius-md)}
+.empty-icon .icon{width:17px;height:17px}
+.empty-state strong{font-size:13.5px}
+.empty-state p{margin:5px auto;font-size:12.5px}
+.empty-strip{padding:8px 12px;border-radius:var(--radius-lg);font-size:12.5px}
+.error,.field-error{padding:8px 11px;font-size:12.5px;border-radius:var(--radius-md)}
+.error-banner{gap:8px;margin-bottom:10px}
+.estimate-box,.import-preview,.import-errors{padding:10px 12px;margin:10px 0;border-radius:var(--radius-lg)}
+.owner-summary{padding:10px 12px}
+.owner-summary p{font-size:13px}
+.progress{height:6px;margin:8px 0 2px}
+.checklist ol{gap:6px;margin-top:8px}
+.checklist .check{width:22px;height:22px;font-size:11px}
+.checklist li{gap:9px}
+.done-steps summary{min-height:34px;font-size:12.5px}
+.skeleton-row{height:42px}
+.waking-banner{padding:9px 12px;font-size:12.5px;border-radius:var(--radius-lg)}
+
+/* ---- Forms: labels/gaps compact ---- */
+.form-grid{gap:10px 12px}
+.field{gap:4px}
+.field label,.field-label{font-size:12.5px;font-weight:650}
+.field-label{margin:10px 0 5px}
+.field .hint,.hint{font-size:11.5px}
+.check-field{min-height:var(--control-h);padding:7px 10px;font-size:13px;border-radius:var(--radius-md)}
+.composer label:has(input[type="checkbox"]){padding:7px 10px;min-height:var(--control-h);font-size:13px}
+.preset-grid{gap:8px;margin-top:10px}
+.preset-card{padding:10px 12px;min-height:62px;gap:3px;border-radius:var(--radius-lg)}
+.preset-card strong{font-size:13px}
+.preset-card span{font-size:12px}
+.facts-grid{gap:8px;margin-bottom:10px}
+.fact{padding:9px 12px;border-radius:var(--radius-lg)}
+.fact span{font-size:10.5px}
+.fact strong{font-size:13px;margin-top:2px}
+.hours-grid{gap:6px;margin-top:10px}
+.hours-row{gap:8px;padding:7px 10px}
+.hours-row input[type="time"]{min-width:108px;width:108px}
+.wa-bubble{padding:8px 11px;margin:8px 0;border-radius:9px;font-size:13px}
+.wa-bubble small{margin-top:4px;font-size:11px}
+
+/* ---- Border collisions: one owner border, dividers inside ---- */
+/* Table wrapper owns the border; table/rows only divide. */
+.table-wrap{border:1px solid var(--line);border-radius:var(--radius-lg);
+  overflow-x:auto;overflow-y:hidden;margin-bottom:10px;background:var(--surface)}
+.data-table{border:0;border-radius:0}
+.data-table th{padding:7px 10px;font-size:10.5px;letter-spacing:.8px;
+  background:var(--bg-subtle);border-bottom:1px solid var(--line)}
+.data-table td{padding:7px 10px;font-size:13px;border-bottom:1px solid var(--line-soft)}
+.data-table tbody tr:last-child td{border-bottom:0}
+.cell-main{gap:8px}
+.cell-sub{font-size:11.5px}
+.thumb{width:34px;height:34px;border-radius:7px}
+.table-actions{gap:4px}
+.table-actions .icon-btn{width:32px;height:32px;min-height:32px;border-color:transparent;background:transparent}
+.table-actions .icon-btn:hover{border-color:var(--line)}
+/* Inside a panel the panel border is the only outer border. */
+.panel .table-wrap{border:0;border-radius:0;margin:8px -14px -12px}
+.panel .table-wrap .data-table th{border-top:1px solid var(--line)}
+.panel .empty-state,.panel .empty-strip{border:0;background:var(--bg-subtle);margin-bottom:0}
+.panel .row{border:0;border-bottom:1px solid var(--line-soft);border-radius:0;
+  box-shadow:none;margin:0 -14px;padding:8px 14px;background:transparent}
+.panel .row:last-child{border-bottom:0;margin-bottom:-12px}
+.panel .toolbar,.panel .actions{border:0}
+.panel .estimate-box,.panel .import-preview,.panel .import-errors{
+  border-top:0;border-right:0;border-bottom:0;border-radius:0 var(--radius-md) var(--radius-md) 0}
+/* Standalone rows: gap separates, no touching. */
+.row{padding:8px 12px;margin-bottom:6px;gap:6px 12px;border-radius:var(--radius-lg);box-shadow:none}
+.row-template{gap:6px 12px}
+.pagination{padding:8px 2px 0;gap:8px;font-size:12.5px}
+.pagination-controls{gap:5px}
+.pagination-size{gap:5px}
+.pagination-size select{height:32px;min-height:32px;min-width:58px;padding:0 24px 0 8px;font-size:12.5px}
+.pagination .icon-btn,.pagination-num{width:32px;min-width:32px;height:32px;min-height:32px;font-size:15px}
+.pagination-num{width:auto;padding:0 8px;font-size:12.5px}
+
+/* ---- Billing / reports ---- */
+.billing-hero{border-radius:var(--radius-lg);margin-bottom:10px}
+.billing-hero-main{padding:14px 16px}
+.billing-balance{font-size:27px;line-height:1.15}
+.billing-hero-sub{font-size:12.5px}
+.billing-hero-actions{gap:7px;margin-top:10px}
+.billing-fact,.usage-meter{padding:10px 12px;border-radius:var(--radius-lg)}
+.billing-how{padding:12px 14px}
+.billing-how .steps-inline{gap:4px 18px;margin:8px 0 4px;font-size:12.5px;line-height:1.45}
+.audit-toolbar{gap:8px 10px;margin-bottom:8px}
+.audit-count{margin-bottom:8px;font-size:12.5px}
+
+/* ---- Inbox: smaller panes/rows/bubbles/composer, single dividers ---- */
+.inbox-shell{grid-template-columns:300px minmax(0,1fr)}
+.inbox-shell.details-open{grid-template-columns:300px minmax(0,1fr) 244px}
+.inbox-master{border-right:1px solid var(--line)}
+.inbox-tools{padding:10px 12px 8px;gap:8px;border-bottom:1px solid var(--line)}
+.inbox-master-head h2{font-size:16px;gap:7px}
+.inbox-master-head .inbox-count{font-size:12px}
+.inbox-head-actions{gap:5px}
+.inbox-head-actions .icon-btn{width:32px;height:32px;min-height:32px}
+.live-dot{min-height:26px;padding:3px 9px;font-size:11.5px}
+.inbox-search{gap:7px;padding:0 7px 0 12px;border:1px solid transparent}
+.inbox-search input{min-height:34px;height:34px;font-size:13px;border:0}
+.search-clear{width:24px;height:24px;min-height:24px}
+.inbox-filter-row{gap:7px}
+.inbox-filter-row .segmented button{min-height:0;padding:3px 6px;font-size:12.5px}
+.inbox-triage{min-height:32px;height:32px;padding:4px 26px 4px 10px;font-size:12.5px}
+.thread-list{padding:4px 6px 8px;gap:2px}
+.thread-row{grid-template-columns:36px minmax(0,1fr) auto;gap:9px;
+  padding:7px 8px;border:0;border-radius:9px;min-height:0}
+.thread-row.active{border:0;box-shadow:none}
+.thread-row .avatar-lg{width:36px;height:36px;font-size:12.5px}
+.thread-head{gap:6px}
+.thread-head strong{font-size:13px}
+.thread-time{font-size:11px}
+.thread-preview{font-size:12px;margin-top:0}
+.thread-meta{margin-top:3px;gap:4px}
+.meta-tag{font-size:10px;padding:1px 6px}
+.unread-badge{min-width:18px;height:18px;font-size:10.5px;padding:0 5px}
+.inbox-load-more{padding:8px 12px;gap:8px;font-size:12.5px;border-top:1px solid var(--line)}
+.inbox-load-more select{height:32px;min-height:32px}
+.thread-detail-head{padding:6px 12px;gap:9px;min-height:50px;border-bottom:1px solid var(--line)}
+.thread-detail-title strong{font-size:13.5px}
+.thread-detail-title small{font-size:11.5px;gap:4px}
+.bot-chip{font-size:11px;padding:3px 9px}
+.thread-head-actions{gap:3px}
+.thread-head-actions .icon-btn{width:32px;height:32px;min-height:32px;border-color:transparent}
+.thread-pane .chat{padding:12px 4% 6px;border:0;box-shadow:none;border-radius:0}
+.day-divider{margin:10px 0 8px}
+.day-divider span{font-size:11px;padding:3px 10px;border:0}
+.msg-in,.msg-out{max-width:min(66%,520px);margin-bottom:2px;
+  padding:6px 9px 4px;border:0;border-radius:9px;font-size:13px;line-height:1.4}
+.msg-in{border-top-left-radius:2px}
+.msg-out{border-top-right-radius:2px}
+.msg-in.grouped,.msg-out.grouped{border-radius:9px}
+.msg-meta{margin:4px 0 0 10px;font-size:10.5px}
+.msg-error{font-size:11px}
+.composer-zone{padding:10px 12px 10px;gap:6px;border:0}
+.saved-label{width:24px;height:24px}
+.saved-chip-row{gap:5px;padding:1px}
+.saved-chip-row .chip{height:28px;min-height:28px;padding:3px 10px;font-size:12px}
+.saved-replies summary{font-size:12px;padding:3px 5px;min-height:30px}
+.saved-replies details[open]{border-radius:var(--radius-lg);padding:10px;max-height:36dvh}
+.window-banner{padding:7px 10px;border-radius:var(--radius-md);font-size:12.5px}
+.emoji-row{padding:3px 6px}
+.emoji-row button{font-size:17px;min-height:32px;width:34px}
+.composer-reply{gap:3px;padding:4px 5px 4px 7px;border-radius:22px}
+.composer-icon{width:36px;height:36px;min-height:36px}
+.composer-reply textarea{min-height:36px;height:36px;max-height:104px;
+  padding:8px 5px;font-size:13.5px;line-height:1.35}
+.send-btn{width:38px;height:38px;min-height:38px}
+.template-send{margin:0 12px 10px;border-radius:var(--radius-lg)}
+.customer-panel{border-left:1px solid var(--line);padding:10px 14px 14px}
+.customer-panel-head{margin-bottom:4px}
+.customer-panel-head .icon-btn{width:30px;height:30px;min-height:30px}
+.customer-card{padding:10px 6px;gap:2px;border-bottom:1px solid var(--line-soft)}
+.customer-card .avatar-lg{width:48px;height:48px;font-size:16px;margin-bottom:4px}
+.customer-card strong{font-size:14px}
+.customer-actions{gap:6px;margin-top:8px}
+.customer-assign{margin:10px 0 2px}
+.customer-facts{margin:6px 0}
+.customer-facts>div{padding:7px 0;gap:12px;font-size:12.5px}
+.customer-panel-actions{gap:7px;margin-top:10px;padding:8px 0 0}
+
+/* ---- Modals / toasts / auth ---- */
+.modal-overlay{padding:18px}
+.modal-sheet{width:min(480px,100%);max-height:min(90dvh,700px);border-radius:12px}
+.modal-sm{width:min(380px,100%)}
+.modal-lg{width:min(600px,100%)}
+.modal-head{padding:12px 16px 10px;gap:10px;border-bottom:1px solid var(--line)}
+.modal-icon{width:32px;height:32px;border-radius:7px}
+.modal-icon .icon{width:17px;height:17px}
+.modal-head h3{font-size:15px}
+.modal-subtitle{margin-top:2px;font-size:12.5px;line-height:1.45}
+.modal-close{width:32px;height:32px;min-height:32px;border:1px solid transparent}
+.modal-close .icon{width:15px;height:15px}
+.modal-body{padding:12px 16px 0}
+.modal-desc{font-size:13px;line-height:1.5}
+.modal-form{gap:10px}
+.modal-form label{font-size:12.5px}
+.modal-form input,.modal-form select{height:var(--control-h);min-height:var(--control-h)}
+.modal-form textarea{min-height:64px}
+.modal-form label:has(input[type="checkbox"]){gap:8px;padding:9px 11px;margin-top:0;border-radius:var(--radius-md)}
+.modal-actions{gap:8px;margin:14px -16px 0;padding:10px 16px calc(10px + env(safe-area-inset-bottom));
+  border-top:1px solid var(--line)}
+.modal-actions button{min-height:var(--control-h);padding:7px 14px}
+.toast-stack{top:calc(var(--header-height) + 10px);right:14px;gap:8px;width:min(340px,calc(100vw - 28px))}
+.toast-card{gap:9px;padding:10px 10px 12px;border-radius:var(--radius-lg)}
+.toast-icon{width:24px;height:24px}
+.toast-icon .icon{width:14px;height:14px}
+.toast-body{font-size:12.5px;line-height:1.4}
+.toast-body strong{font-size:12.5px}
+.toast-action{min-height:30px;padding:4px 10px;font-size:12px;margin-top:4px}
+.toast-close{width:30px;height:30px;min-height:30px;font-size:17px}
+.auth-brand{gap:12px;padding:36px}
+.auth-brand h1{font-size:28px}
+.auth-brand p{font-size:14px;line-height:1.55}
+.auth-brand ul{gap:8px;margin-top:6px;font-size:13px}
+.auth-main{padding:20px 16px}
+.login{width:min(400px,100%);padding:24px 24px 20px;border-radius:12px}
+.login-icon{width:44px;height:44px;margin-bottom:12px;border-radius:var(--radius-lg)}
+.login h1{font-size:22px;margin-bottom:6px}
+.login>p{margin-bottom:18px;font-size:13px}
+.auth-form{gap:8px}
+.auth-form label{font-size:12.5px}
+.auth-form input{height:40px;min-height:40px}
+.auth-form>button[type=submit]{height:40px;min-height:40px;font-size:14px;margin-top:6px}
+.pw-wrap input{padding-right:64px}
+.pw-toggle{min-height:30px;height:30px;padding:4px 8px;font-size:12.5px}
+.auth-links{gap:2px 14px;margin-top:12px;font-size:13px}
+.auth-links .link,.auth-invite-hint .link{min-height:32px;padding:5px 2px}
+.auth-invite-hint{padding-top:10px;margin-top:10px;font-size:12.5px}
+
+/* ---- Tablet ---- */
+@media (max-width:1240px){
+  .inbox-shell.details-open{grid-template-columns:300px minmax(0,1fr)}
+  .customer-panel{width:min(300px,88vw)}
+}
+@media (max-width:1024px){
+  aside{width:184px;flex-basis:184px}
+  .page{padding:12px 14px 24px}
+  .topbar{padding:6px 12px;gap:8px}
+  .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cards>.card,.cards>.card:nth-child(n+5){grid-column:auto}
+  .cards.reports-cards{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+
+/* ---- Mobile: controls 40, everything else stays small ---- */
+@media (max-width:720px){
+  :root{--control-h:40px;--control-pad:8px 10px}
+  body{font-size:13px}
+  .page{padding:12px 12px calc(76px + env(safe-area-inset-bottom))}
+  .page-head{margin-bottom:9px;gap:8px}
+  .page-head h2{font-size:16px}
+  .topbar{padding:6px 10px;gap:6px}
+  .topbar-project select,.topbar-search input{height:40px;min-height:40px;font-size:16px}
+  .topbar-search input{padding-left:32px}
+  .icon-btn{width:40px;height:40px;min-height:40px}
+  .wallet-chip{min-height:40px;padding:6px 8px}
+  button{min-height:40px;padding:7px 12px}
+  button.mini{min-height:36px;height:36px}
+  .chip{height:34px;min-height:34px}
+  .chip-small{height:30px;min-height:30px}
+  input,select,textarea{font-size:16px}
+  .segmented{height:36px}
+  .tabs button{min-height:38px;height:38px}
+  .panel{padding:11px 12px;margin-bottom:8px}
+  .panel .table-wrap{margin:8px -12px -11px}
+  .panel .row{margin:0 -12px;padding:8px 12px}
+  .panel .row:last-child{margin-bottom:-11px}
+  details.create-panel>summary,details.panel>summary{padding:10px 12px}
+  details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:12px}
+  .cards{gap:7px;margin-bottom:8px}
+  .card{padding:9px 11px}
+  .card strong{font-size:18px}
+  .card-button{min-height:68px}
+  .toolbar{gap:7px;margin-bottom:8px}
+  .actions{gap:6px;margin-bottom:8px}
+  .row{padding:8px 10px}
+  .data-table td{padding:6px 0;font-size:13px}
+  .table-actions .icon-btn{width:36px;height:36px;min-height:36px}
+  .pagination .icon-btn,.pagination-num{width:36px;min-width:36px;height:36px;min-height:36px}
+  .pagination-num{width:auto}
+  .pagination-size select{height:36px;min-height:36px}
+  .inbox-tools{padding:9px 10px 8px}
+  .inbox-search input{min-height:38px;height:38px;font-size:16px}
+  .inbox-triage{min-height:36px;height:36px}
+  .thread-row{padding:7px 8px}
+  .thread-detail-head{padding:6px 10px;min-height:48px}
+  .thread-pane .chat{padding:10px 10px 6px}
+  .msg-in,.msg-out{max-width:86%;font-size:13.5px}
+  .composer-zone{padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
+  .composer-reply{padding:4px}
+  .composer-reply .composer-icon{width:38px;min-width:38px;height:38px;min-height:38px;flex:0 0 38px}
+  .composer-reply textarea{min-height:38px;height:38px;font-size:16px;padding:8px 4px}
+  .composer-reply .send-btn{width:40px;min-width:40px;height:40px;min-height:40px;flex:0 0 40px}
+  .saved-chip-row .chip{height:32px;min-height:32px}
+  .modal-overlay{padding:0}
+  .modal-sheet,.modal-sm,.modal-lg{width:100%;max-height:94dvh;border-radius:14px 14px 0 0;border-bottom:0}
+  .modal-head{padding:16px 14px 10px}
+  .modal-body{padding:12px 14px 0}
+  .modal-actions{margin:12px -14px 0;padding:10px 14px calc(10px + env(safe-area-inset-bottom))}
+  .modal-actions button{min-height:44px;font-size:13.5px}
+  .login{padding:22px 20px 18px}
+  .auth-form input{height:44px;min-height:44px}
+  .auth-form>button[type=submit]{height:44px;min-height:44px}
+  .toast-stack{bottom:calc(72px + env(safe-area-inset-bottom));right:10px;left:10px;width:auto}
+  .mobile-bottom{padding:5px 8px calc(5px + env(safe-area-inset-bottom));gap:4px}
+  .mobile-bottom button{min-height:48px;padding:4px 2px;font-size:11px;gap:2px;border-radius:var(--radius-md)}
+  .mobile-tab-icon .icon{width:19px;height:19px}
+  .more-sheet{padding:14px 14px calc(14px + env(safe-area-inset-bottom));border-radius:14px 14px 0 0}
+  .more-grid{gap:8px}
+  .more-grid button{min-height:64px;padding:10px 6px;font-size:12.5px;border-radius:var(--radius-lg)}
+  .more-grid .icon{width:18px;height:18px}
+}
+
+/* Compact density fixes from screenshot audit: brand never shrinks/clips,
+   KPI cards lose empty height, tables fit without a phantom scrollbar,
+   mobile topbar is two rows (project+bell+avatar, then search). */
+.brand,.side-user{flex:none}
+.card{padding:9px 11px}
+.card-button{min-height:64px}
+.data-table{width:100%;min-width:0;table-layout:auto}
+.data-table th{white-space:nowrap}
+.data-table td{padding:6px 10px}
+.data-table td .chip,.data-table td .chip-small{height:26px;min-height:26px;margin:0 4px 0 0}
+.data-table td.cell-wrap:last-child{width:auto}
+.table-wrap{scrollbar-width:thin;scrollbar-color:var(--scrollbar) transparent}
+@media (max-width:720px){
+  .topbar{row-gap:6px}
+  .topbar-project{order:1;flex:1 1 auto;min-width:0}
+  .topbar-actions{order:2;margin-left:0}
+  .topbar-search{order:3;flex:1 1 100%}
+  .wallet-chip{display:none}
+  .topbar-actions .icon-btn:not(.bell){display:none}
+  .card-button{min-height:62px}
+  .data-table td{padding:6px 0}
+}
+
+/* Compact audit round 2: audit detail column keeps width, billing facts
+   get gaps instead of touching borders, sidebar itself never scrolls
+   (only nav does, so brand cannot clip), textareas stop being giant. */
+aside{overflow:hidden}
+aside nav{flex:1 1 auto;min-height:0;overflow-y:auto}
+.data-table td.cell-wrap:last-child{width:38%;min-width:200px}
+.billing-hero-side{gap:8px;background:transparent;border:0}
+.billing-fact,.usage-meter{border:1px solid var(--line-soft);box-shadow:none}
+.panel textarea{height:76px;min-height:64px}
+.modal-form textarea{height:auto}
+@media (max-width:720px){
+  .data-table td.cell-wrap:last-child{width:auto;min-width:0}
+  .panel textarea{height:84px}
+}
+
+@media (max-width:720px){
+  .topbar-label{display:none}
+  .topbar-project{flex:1 1 0;min-width:0}
+  .topbar-project select{flex:1;min-width:0;width:100%}
+  .topbar-actions{flex:none}
+  .status-dot{flex:none;margin-left:2px}
+}
