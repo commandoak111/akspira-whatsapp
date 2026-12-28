@@ -72,3 +72,34 @@ test('demo-seed: connected project refused; unauthenticated refused', async () =
     assert.equal(anon.status, 401);
   } finally { app.close(); }
 });
+
+test('demo-seed: starter-plan tenant (real register path) loads fully', async () => {
+  const app = await startTestApp();
+  try {
+    const reg = await app.call('POST', '/auth/register',
+      { tenantName: 'Akspira Demo Account', email: 'demo2@akspira.in', password: 'demo-password-123' });
+    assert.equal(reg.status, 201, reg.text);
+    const token = reg.json.token as string;
+    const project = await freshProject(app, token);
+    assert.equal(project.package, 'starter');
+    // Simulate the live partial state from the failed clicks: the 3 pack
+    // products persisted, contacts/bookings never created.
+    for (const retailerId of ['DENTAL-CLEANING', 'DENTAL-CONSULT', 'DENTAL-WHITENING']) {
+      const id = app.ctx.store.id();
+      app.ctx.store.products.set(id, {
+        id, tenantId: project.tenantId, projectId: project.id, retailerId,
+        name: retailerId, description: '', pricePaise: 0, currency: 'INR',
+        imageUrl: null, availability: 'in stock', active: true,
+        createdAt: app.ctx.store.now(), updatedAt: app.ctx.store.now(),
+      });
+    }
+    const r = await app.call('POST', `/projects/${project.id}/demo-seed`, {}, token);
+    assert.equal(r.status, 200, r.text);
+    assert.ok(r.json.totals.contacts >= 12, JSON.stringify(r.json.totals));
+    assert.ok(r.json.totals.bookings >= 6);
+    assert.ok(r.json.totals.products >= 3);
+    const r2 = await app.call('POST', `/projects/${project.id}/demo-seed`, {}, token);
+    assert.equal(r2.status, 200, r2.text);
+    assert.deepEqual(r2.json.totals, r.json.totals);
+  } finally { app.close(); }
+});

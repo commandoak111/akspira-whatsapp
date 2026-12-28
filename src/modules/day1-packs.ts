@@ -1,7 +1,7 @@
 import { badRequest } from '../core/errors.ts';
 import type { Store } from '../store/store.ts';
 import type { BusinessService, DayHours, Project, Template } from '../store/types.ts';
-import type { BusinessSettingsService } from './business-settings.service.ts';
+import { planAllowsBooking, type BusinessSettingsService } from './business-settings.service.ts';
 import type { CatalogueService } from './catalogue.service.ts';
 import type { SavedRepliesService } from './saved-replies.service.ts';
 import { TEMPLATE_PACK, type TemplatePackService } from './template-pack.service.ts';
@@ -510,7 +510,19 @@ export function importDay1Pack(
 
   let settingsApplied = false;
   if (opts.applySuggestedSettings && deps.settings) {
-    deps.settings.update(project.tenantId, project.id, { ...pack.suggestedSettings }, actor);
+    // Plan-aware: suggested settings ask for booking/reminders/review,
+    // which Starter (reply-only) can never enable — settings.update
+    // throws plan_gate. That throw used to land AFTER templates/flow/
+    // replies/products were written, so demo-seed on a real Starter
+    // tenant half-seeded (products visible, contacts/bookings zero)
+    // and every retry failed the same way (2026-12-29). Apply the
+    // sample settings with the gated toggles off instead; the plan
+    // gate itself stays enforced for real settings writes.
+    const canBook = planAllowsBooking(project.package);
+    deps.settings.update(project.tenantId, project.id, {
+      ...pack.suggestedSettings,
+      ...(canBook ? {} : { bookingEnabled: false, remindersEnabled: false, reviewEnabled: false }),
+    }, actor);
     settingsApplied = true;
   }
 

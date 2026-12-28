@@ -239,7 +239,10 @@ export function seedDemoProject(
   return {
     mock: true,
     note: 'Demo data loaded (mock only — no WhatsApp messages were sent). '
-      + 'Contacts, inbox, bookings, products, campaigns and reports now show sample dental data.',
+      + 'Contacts, inbox, bookings, products, campaigns and reports now show sample dental data.'
+      + (project.package === 'starter'
+        ? ' Starter package note: booking/reminder toggles stay off (reply-only plan); the bookings shown are samples.'
+        : ''),
     created,
     totals: {
       contacts: inProject(store.contacts.values()),

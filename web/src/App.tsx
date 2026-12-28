@@ -575,27 +575,31 @@ function useData<T>(path: string | null, deps: unknown[] = []) {
 }
 
 /** One-click mock demo data (owner only, not-connected projects).
- *  Confirm modal first; server refuses connected projects and never sends. */
+ *  Confirm modal first; server refuses connected projects and never sends.
+ *  Result/error stays INSIDE the modal until dismissed — closing the modal
+ *  on completion with the message below the panel read as a silent failure
+ *  (2026-12-29: plan_gate error unseen, counts stayed zero). */
 function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () => void }) {
   const [confirming, setConfirming] = useState<null | 'load' | 'reset'>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
   if (project.metaConnected) return null;
+  function open(kind: 'load' | 'reset') { setMsg(''); setErr(''); setConfirming(kind); }
   async function run() {
     setBusy(true); setErr(''); setMsg('');
     try {
       const r = await api<{ note: string; totals: Record<string, number> }>(
         `/projects/${project.id}/demo-seed`,
         { method: 'POST', body: { reset: confirming === 'reset' } });
-      setMsg(`${r.note} Contacts ${r.totals.contacts} · Bookings ${r.totals.bookings} · Campaigns ${r.totals.campaigns}.`);
-      setConfirming(null);
+      setMsg(`${r.note} Contacts ${r.totals.contacts} · Conversations ${r.totals.conversations} · `
+        + `Bookings ${r.totals.bookings} · Products ${r.totals.products} · Campaigns ${r.totals.campaigns}.`);
       onLoaded?.();
     } catch (e) {
       setErr(e instanceof Error ? e.message : 'Demo data load failed. Please try again.');
-      setConfirming(null);
     } finally { setBusy(false); }
   }
+  const done = Boolean(msg || err);
   return (
     <div className="panel">
       <strong>Demo data (mock)</strong>
@@ -603,24 +607,34 @@ function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () 
         into “{project.name}” to try every screen. No WhatsApp messages are sent.
         Loading again adds no duplicates.</p>
       <div className="chip-row">
-        <button type="button" disabled={busy} onClick={() => setConfirming('load')}>Load demo data</button>
-        <button type="button" className="ghost" disabled={busy} onClick={() => setConfirming('reset')}>Reset demo data</button>
+        <button type="button" disabled={busy} onClick={() => open('load')}>Load demo data</button>
+        <button type="button" className="ghost" disabled={busy} onClick={() => open('reset')}>Reset demo data</button>
       </div>
-      {msg && <p className="muted" role="status">{msg}</p>}
-      <ErrorBanner message={err} />
+      {!confirming && msg && <p className="muted" role="status">{msg}</p>}
+      {!confirming && <ErrorBanner message={err} />}
       {confirming && (
         <Modal busy={busy} onClose={() => setConfirming(null)}
-          title={confirming === 'reset' ? 'Reset demo data?' : 'Load demo data?'}>
-          <p className="modal-desc">
+          title={done
+            ? (err ? 'Demo data failed' : 'Demo data loaded ✓')
+            : confirming === 'reset' ? 'Reset demo data?' : 'Load demo data?'}>
+          {!done && <p className="modal-desc">
             {confirming === 'reset'
               ? 'Demo booking dates and unread chats refresh to today. Your own data is not deleted, and no messages are sent.'
               : `Sample dental demo data will be added to “${project.name}” (mock only, clearly labelled Demo). No WhatsApp messages are sent.`}
-          </p>
+          </p>}
+          {msg && <p className="modal-desc" role="status">{msg}</p>}
+          <ErrorBanner message={err} />
           <div className="modal-actions">
-            <button type="button" className="ghost" disabled={busy} onClick={() => setConfirming(null)}>Cancel</button>
-            <button type="button" disabled={busy} onClick={() => void run()}>
-              {busy ? 'Loading…' : confirming === 'reset' ? 'Reset demo data' : 'Load demo data'}
-            </button>
+            {done ? <>
+              {err && <button type="button" disabled={busy} onClick={() => void run()}>Try again</button>}
+              <button type="button" className={err ? 'ghost' : ''} disabled={busy}
+                onClick={() => setConfirming(null)}>Close</button>
+            </> : <>
+              <button type="button" className="ghost" disabled={busy} onClick={() => setConfirming(null)}>Cancel</button>
+              <button type="button" disabled={busy} onClick={() => void run()}>
+                {busy ? 'Loading…' : confirming === 'reset' ? 'Reset demo data' : 'Load demo data'}
+              </button>
+            </>}
           </div>
         </Modal>)}
     </div>);
