@@ -2045,3 +2045,89 @@ th.th-amount{text-align:right}
 }
 .segmented{height:var(--control-h);padding:3px}
 .segmented button{height:100%;min-height:0}
+
+/* ==== Clean system P1 2026-12-29: billing/audit/auth/toast inch pass ==== */
+/* Toasts sit below the sticky topbar, never over header controls */
+.toast-stack{top:calc(var(--header-height,62px) + 12px);right:16px;
+  max-height:calc(100dvh - var(--header-height,62px) - 28px)}
+@media (max-width:720px){
+  .toast-stack{top:auto;bottom:calc(84px + env(safe-area-inset-bottom));right:12px;left:12px}
+}
+/* Auth link row: one slim wrapped row, no tall stacked gaps */
+.auth-links{flex-direction:row;flex-wrap:wrap;justify-content:center;align-items:center;
+  gap:2px 16px;margin-top:14px;font-size:13.5px}
+.auth-links .link,.auth-invite-hint .link{min-height:36px;padding:6px 2px}
+.auth-invite-hint{margin:2px 0 0;text-align:center;font-size:13px;color:var(--muted)}
+.auth-form .link{min-height:36px;padding:6px 2px;justify-self:center}
+.login{padding-bottom:22px}
+/* Billing overview: hero is the summary; overview = steps only, compact */
+.billing-how{padding:14px 18px}
+.billing-how .steps-inline{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:6px 22px;margin:10px 0 6px;padding-left:20px;line-height:1.5;font-size:13.5px}
+.billing-how .muted{margin:4px 0 0;font-size:12.5px}
+.billing-limits{font-size:12.5px;margin:0 0 12px}
+@media (max-width:900px){.billing-how .steps-inline{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:560px){.billing-how .steps-inline{grid-template-columns:1fr}}
+/* Audit filter bar: one toolbar row, fields sized to content */
+.audit-toolbar{display:grid;grid-template-columns:minmax(180px,1.2fr) minmax(180px,1.2fr) 168px 168px auto auto;
+  gap:10px 12px;align-items:end;margin-bottom:10px}
+.audit-toolbar .field{min-width:0}
+.audit-toolbar select,.audit-toolbar input{width:100%;min-width:0}
+.audit-toolbar input[type="date"]{min-width:0}
+.audit-filter-btn{height:var(--control-h);min-height:var(--control-h);padding:0 20px;white-space:nowrap}
+.audit-count{margin:0 0 10px}
+@media (max-width:1024px){
+  .audit-toolbar{grid-template-columns:1fr 1fr 168px 168px}
+  .audit-filter-btn{grid-column:auto}
+}
+@media (max-width:640px){
+  .audit-toolbar{grid-template-columns:1fr 1fr}
+  .audit-filter-btn{width:100%}
+}
+/* Tables: long emails/details wrap instead of clipping off-window */
+.data-table td.cell-wrap{overflow-wrap:anywhere;white-space:normal;min-width:0}
+.data-table td{overflow-wrap:anywhere}
+/* Dropdown/textbox sizing inch pass */
+.toolbar select{width:auto;max-width:248px;min-width:150px}
+.form-grid select,.modal-form select{width:100%}
+.topbar-project select{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+input[type="date"],input[type="time"]{min-width:150px}
+.field input,.field select,.field textarea{width:100%}
+textarea{resize:vertical;max-height:220px}
+/* P1 inch audit fixes */
+@media (max-width:1400px){.topbar-search .topbar-label{display:none}
+  .topbar-search>.icon{left:13px}.topbar-search input{padding-left:38px}}
+.topbar-project select,.inbox-triage{background-color:var(--bg-muted)}
+.inbox-triage{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 10px center;background-size:14px;padding-right:32px}
+.mobile-bottom{background:var(--surface)}
+button{height:var(--control-h)}
+button.mini{height:auto;min-height:36px}
+.segmented button,.tabs button{height:100%}
+.tabs button{min-height:var(--control-h)}
+.table-wrap{overflow-x:auto;overflow-y:hidden}
+.data-table td.cell-wrap:last-child{width:38%;white-space:normal}
+.toolbar{align-items:flex-end}
+.toolbar-count{align-self:center}
+.saved-replies{min-width:0;overflow:hidden}
+.saved-chip-row{mask-image:linear-gradient(90deg,#000 88%,transparent)}
+.pw-toggle{box-shadow:none;border:0;background:transparent;min-height:32px;height:32px}
+.auth-form>button[type=submit]{min-height:var(--control-h);height:calc(var(--control-h) + 4px)}
+.test-number-field{max-width:360px}
+.segmented button{white-space:nowrap}
+@media (max-width:720px){
+  .topbar-project{flex:1 1 130px;min-width:120px}
+  .wallet-chip{padding:6px 8px;font-size:12.5px}
+  .inbox-triage{min-height:44px;height:44px;flex:1}
+  .data-table .table-actions{flex-wrap:nowrap;justify-content:flex-end}
+  .auth-links{gap:0 10px;font-size:13px}
+}
+.form-grid>.field-6{grid-column:span 6}
+@media (max-width:640px){.form-grid>.field-6{grid-column:1/-1}}
+.audit-count{text-align:left}
+@media (max-width:720px){
+  .data-table td.cell-wrap:last-child{width:auto}
+  .topbar{gap:8px}
+  .topbar-project{flex:1 1 150px;min-width:140px}
+  .wallet-chip{flex:none}
+}

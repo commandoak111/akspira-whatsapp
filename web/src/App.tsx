@@ -3005,9 +3005,9 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
         <div className="field field-2"><label htmlFor="product-price">Price (₹)</label>
         <input id="product-price" placeholder="e.g. 999" inputMode="decimal" value={form.price}
           aria-invalid={priceInvalid} onChange={(e) => setForm({ ...form, price: e.target.value })} /></div>
-        <div className="field field-3"><label htmlFor="product-desc">Description (optional)</label>
+        <div className="field field-6"><label htmlFor="product-desc">Description (optional)</label>
         <input id="product-desc" placeholder="Short customer-facing description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
-        <div className="field field-8"><label htmlFor="product-image">Image URL (https, optional)</label>
+        <div className="field field-6"><label htmlFor="product-image">Image URL (https, optional)</label>
         <input id="product-image" placeholder="https://…" value={form.imageUrl}
           aria-invalid={imageInvalid} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} /></div>
       </div>
@@ -3378,7 +3378,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       ))}
     </div>
     {tab === 'overview' && <>
-    <div className="panel">
+    <div className="panel billing-how">
       <strong>How payment works</strong>
       <ol className="steps-inline">
         <li>Choose a package or wallet top-up below — an invoice is created.</li>
@@ -3391,20 +3391,11 @@ function BillingPage({ projectId, projectName, isAdmin }: {
     {(data?.alerts || []).map((a, i) => (
       <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.message}</p>
     ))}
-    {loading && !data ? <SkeletonCards count={6} /> : (
-    <div className="cards">
-      <Card label="Current package" value={data ? humanStatus(data.plan) : undefined}
-        hint={data?.catalog.find((c) => c.plan === data.plan)?.label} />
-      <Card label="Subscription status" value={data ? humanStatus(data.subscriptionStatus) : undefined}
-        hint={data?.suspendedReason || undefined} />
-      <Card label="Trial ends" value={data?.trialEndsAt?.slice(0, 10) || '—'} />
-      <Card label="Paid period ends" value={data?.currentPeriodEndsAt?.slice(0, 10) || '—'} />
-      <Card label="Contacts used" value={data ? `${data.usage.contacts ?? 0} / ${data.quotas.contacts ?? '∞'}` : undefined} hint="Of your package limit" />
-      <Card label="Messages this month" value={data ? `${data.usage.messagesThisMonth ?? 0} / ${data.quotas.messagesPerMonth ?? '∞'}` : undefined} hint="Of your package limit" />
-    </div>)}
+    {loading && !data && <SkeletonRows />}
     {data && Object.keys(data.quotas).length > 2 && (
-      <p className="muted">Package limits: {Object.entries(data.quotas)
-        .map(([k, v]) => `${quotaLabel(k)} ${data.usage[k === 'messagesPerMonth' ? 'messagesThisMonth' : k] ?? 0}/${v ?? '∞'}`).join(' · ')}</p>)}
+      <p className="muted billing-limits">Other package limits: {Object.entries(data.quotas)
+        .filter(([k]) => k !== 'contacts' && k !== 'messagesPerMonth')
+        .map(([k, v]) => `${quotaLabel(k)} ${data.usage[k] ?? 0}/${v ?? '∞'}`).join(' · ')}</p>)}
     </>}
     {tab === 'wallet' && <>
     {isAdmin && projectId && <div className="panel">
@@ -3433,8 +3424,6 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       {walletError && <ErrorBanner message={walletError} onRetry={load} />}
       {wallet && <>
         <div className="cards">
-          <Card label="Wallet balance" value={rs(wallet.balancePaise)}
-            hint={wallet.balancePaise <= 0 ? '₹0 — template/campaign sends are blocked until top-up' : 'Available for Meta charges'} />
           <Card label="Ledger entries" value={wallet.ledger.length} hint="Top-ups, debits & refunds" />
           {wallet.serviceAllowance && (
             <Card label="Free service replies left"
@@ -3595,7 +3584,7 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
   }
   return (<><PageHead route="audit" projectName={projectName} />
     <ErrorBanner message={error} onRetry={() => void load()} />
-    <div className="form-grid audit-filters">
+    <form className="audit-toolbar" onSubmit={(e) => { e.preventDefault(); if (!dateInvalid) void load(); }}>
       <div className="field"><label htmlFor="audit-person">Person</label>
         <select id="audit-person" value={actor} onChange={(e) => setActor(e.target.value)}>
           <option value="">Everyone</option>
@@ -3614,18 +3603,19 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
       <div className="field"><label htmlFor="audit-to">To date (IST)</label>
         <input id="audit-to" type="date" value={to}
         onChange={(e) => setTo(e.target.value)} /></div>
-      <button onClick={() => void load()} disabled={loading || dateInvalid}>{loading ? 'Loading…' : 'Filter'}</button>
-      {hasFilters && <button className="ghost" onClick={clearFilters} disabled={loading}>Clear</button>}
-    </div>
+      <button type="submit" className="audit-filter-btn" disabled={loading || dateInvalid}>{loading ? 'Loading…' : 'Filter'}</button>
+      {hasFilters && <button type="button" className="ghost audit-filter-btn" onClick={clearFilters} disabled={loading}>Clear</button>}
+    </form>
+    {msg && !loading && <p className="toolbar-count audit-count" role="status">{msg}</p>}
     {dateInvalid && <p className="field-error" role="alert">“From” date is after “To” date — swap them to see entries.</p>}
     {loading && entries.length === 0 && <SkeletonRows />}
     {entries.length > 0 && (
     <DataTable caption="Audit log" columns={['When', 'Person', 'Action', 'Detail']}>
     {entries.map((e) => <tr key={e.id}>
       <td data-label="When" className="cell-nowrap">{fmtWhen(e.createdAt)}</td>
-      <td data-label="Person">{e.actor}</td>
+      <td data-label="Person" className="cell-wrap">{e.actor}</td>
       <td data-label="Action">{humanStatus(e.action)}</td>
-      <td data-label="Detail">{e.detail}</td></tr>)}
+      <td data-label="Detail" className="cell-wrap">{e.detail}</td></tr>)}
     </DataTable>)}
     {!loading && entries.length > 0 && entries.length < total && (
       <div className="actions">
@@ -3979,8 +3969,13 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
         <option value="tanglish">Tanglish</option><option value="en">English</option><option value="ta">Tamil</option>
       </select></div>
       <div className="field field-4"><label htmlFor="settings-timezone">Timezone</label>
-      <input id="settings-timezone" placeholder="Asia/Kolkata" value={form.timezone} disabled={!isAdmin}
-        onChange={(e) => set({ timezone: e.target.value })} /></div>
+      <select id="settings-timezone" value={form.timezone} disabled={!isAdmin}
+        onChange={(e) => set({ timezone: e.target.value })}>
+        {['Asia/Kolkata','Asia/Colombo','Asia/Dubai','Asia/Singapore','UTC'].map((tz) =>
+          <option key={tz} value={tz}>{tz}</option>)}
+        {form.timezone && !['Asia/Kolkata','Asia/Colombo','Asia/Dubai','Asia/Singapore','UTC'].includes(form.timezone)
+          && <option value={form.timezone}>{form.timezone}</option>}
+      </select></div>
       <div className="field field-4"><label htmlFor="settings-keyword">Human-help keyword</label>
       <input id="settings-keyword" placeholder="e.g. human" value={form.humanHelpKeyword} disabled={!isAdmin}
         onChange={(e) => set({ humanHelpKeyword: e.target.value })} /></div>
