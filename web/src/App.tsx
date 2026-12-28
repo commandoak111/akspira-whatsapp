@@ -33,6 +33,39 @@ function Icon({ d, size = 17 }: { d: string; size?: number }) {
   </svg>);
 }
 
+/* Meaningful action icons: icon-only buttons, text on hover/focus
+   tooltip (data-tooltip) + aria-label for screen readers/touch. */
+const ACTION_ICONS = {
+  edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
+  pause: 'M9 5v14M15 5v14',
+  play: 'M7 4l13 8-13 8z',
+  send: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
+  eye: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6zM12 12h.01',
+  phone: 'M5 4h4l2 5-2.5 1.5a12 12 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
+  check: 'M5 13l4 4L19 7',
+  x: 'M6 6l12 12M18 6L6 18',
+  calendar: 'M5 5h14v15H5zM5 10h14M9 3v4M15 3v4M12 13v4M10 15h4',
+  refresh: 'M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5',
+  ban: 'M5 5a10 10 0 1 0 14 14A10 10 0 0 0 5 5zM5.5 5.5l13 13',
+  userCheck: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM3 21c0-3 3-5 6-5 1.6 0 3 .6 4 1.5M15 19l2 2 4-4',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  download: 'M12 4v11M7 11l5 5 5-5M5 20h14',
+  plus: 'M12 5v14M5 12h14',
+  receipt: 'M6 3h12v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21zM9 8h6M9 12h6',
+} as const;
+type ActionIcon = keyof typeof ACTION_ICONS;
+function IconBtn({ icon, label, onClick, disabled, tone, busy }: {
+  icon: ActionIcon; label: string; onClick?: () => void; disabled?: boolean;
+  tone?: 'danger' | 'primary'; busy?: boolean;
+}) {
+  return (<button type="button" disabled={disabled} onClick={onClick}
+    className={`icon-btn${tone === 'danger' ? ' icon-btn-danger' : ''}${tone === 'primary' ? ' icon-btn-primary' : ''}`}
+    aria-label={label} title={label} data-tooltip={busy ? 'Working…' : label}>
+    {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS[icon]} size={17} />}
+  </button>);
+}
+
 /** Consistent page header: breadcrumb, title, one-line purpose. */
 function PageHead({ route, projectName, actions }: {
   route: Route; projectName?: string | null; actions?: ReactNode;
@@ -49,6 +82,23 @@ function PageHead({ route, projectName, actions }: {
 }
 
 /** Status pill — one component replaces dot-soup status text everywhere. */
+const initialsOf = (name?: string | null, fallback = '?') =>
+  (name || fallback).trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || fallback;
+function Avatar({ name, size = 'md' }: { name?: string | null; size?: 'sm' | 'md' | 'lg' }) {
+  return <span className={`avatar avatar-${size}`} aria-hidden="true">{initialsOf(name)}</span>;
+}
+/** True data table: column headers on desktop, labelled cards on mobile
+ *  (each td carries data-label). Caption names the dataset for SR users. */
+function DataTable({ caption, columns, children }: {
+  caption: string; columns: string[]; children: ReactNode;
+}) {
+  return (<div className="table-wrap"><table className="data-table">
+    <caption className="sr-only">{caption}</caption>
+    <thead><tr>{columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
+    <tbody>{children}</tbody>
+  </table></div>);
+}
+
 function Pill({ tone = 'neutral', children }: {
   tone?: 'ok' | 'warn' | 'danger' | 'neutral' | 'brand'; children: ReactNode;
 }) {
@@ -66,12 +116,6 @@ function useHashRoute(): [Route, (r: Route) => void] {
     return ROUTES.includes(h) ? h : 'dashboard';
   };
   const [route, setRoute] = useState<Route>(read);
-  // Mobile bottom nav is horizontally scrollable: keep the active item visible.
-  useEffect(() => {
-    if (window.innerWidth > 720) return;
-    document.querySelector('aside nav button.active')
-      ?.scrollIntoView({ inline: 'center', block: 'nearest' });
-  }, [route]);
   useEffect(() => {
     const on = () => setRoute(read());
     window.addEventListener('hashchange', on);
@@ -484,6 +528,7 @@ export default function App() {
   const [cmdIdx, setCmdIdx] = useState(0);
   const [userMenu, setUserMenu] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   async function loadShell() {
     setShellLoading(true); setShellError('');
@@ -560,6 +605,7 @@ export default function App() {
   const firstRouteRef = useRef(true);
   useEffect(() => {
     if (firstRouteRef.current) { firstRouteRef.current = false; return; }
+    setMoreOpen(false);
     document.getElementById('main-content')?.focus({ preventScroll: true });
     window.scrollTo({ top: 0 });
   }, [route]);
@@ -601,6 +647,11 @@ export default function App() {
   }
 
   const effectiveRoute: Route = visibleRoutes.includes(route) ? route : 'dashboard';
+  // Mobile bottom nav: 4 primary tabs + More sheet (never sideways scroll).
+  const primaryRoutes = (['dashboard', 'inbox', 'bookings', 'contacts'] as Route[])
+    .filter((r) => visibleRoutes.includes(r));
+  const moreRoutes = visibleRoutes.filter((r) => !primaryRoutes.includes(r));
+  const moreActive = moreRoutes.includes(effectiveRoute);
   const cmdMatches = visibleRoutes.filter((r) =>
     NAV_META[r].label.toLowerCase().includes(cmd.trim().toLowerCase()));
   const initials = (me?.user.email || 'A').slice(0, 2).toUpperCase();
@@ -642,7 +693,7 @@ export default function App() {
       <div className="main-wrap">
       <header className="topbar">
         <div className="topbar-project">
-          <label className="sr-only" htmlFor="project-select">Project</label>
+          <label className="topbar-label" htmlFor="project-select">Project</label>
           <span className={`status-dot ${project?.metaConnected ? 'on' : ''}`} aria-hidden="true" />
           <select id="project-select" value={project?.id || ''}
             onChange={(e) => { setProject(e.target.value); setProjectId(e.target.value); }}>
@@ -653,8 +704,9 @@ export default function App() {
             aria-label="New project" onClick={openCreateProject}>+</button>}
         </div>
         <div className="topbar-search">
+          <label className="topbar-label" htmlFor="cmd-search">Go to</label>
           <Icon d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l5 5" size={16} />
-          <input type="search" value={cmd} placeholder="Jump to section…  (Inbox, Billing)"
+          <input id="cmd-search" type="search" value={cmd} placeholder="Jump to section…"
             aria-label="Jump to a section" role="combobox" aria-expanded={cmdOpen && !!cmd.trim()}
             aria-controls="cmd-menu" aria-activedescendant={cmdMatches[cmdIdx] ? `cmd-${cmdMatches[cmdIdx]}` : undefined}
             onFocus={() => setCmdOpen(true)}
@@ -752,6 +804,52 @@ export default function App() {
         {effectiveRoute === 'settings' && <SettingsPage project={project} isAdmin={isAdmin} go={go} />}
       </main>
       </div>
+      <nav className="mobile-bottom" aria-label="Primary">
+        {primaryRoutes.map((r) => (
+          <button key={r} type="button" aria-current={effectiveRoute === r ? 'page' : undefined}
+            className={effectiveRoute === r ? 'active' : ''} onClick={() => go(r)}>
+            <span className="mobile-tab-icon"><Icon d={NAV_META[r].icon} size={20} />
+              {r === 'inbox' && unread > 0 && <span className="nav-badge">{unread}</span>}</span>
+            <span>{NAV_META[r].label}</span>
+          </button>
+        ))}
+        <button type="button" aria-haspopup="dialog" aria-expanded={moreOpen}
+          className={moreActive ? 'active' : ''} onClick={() => setMoreOpen(true)}>
+          <span className="mobile-tab-icon"><Icon d="M5 12h.01M12 12h.01M19 12h.01" size={22} /></span>
+          <span>More</span>
+        </button>
+      </nav>
+      {moreOpen && (
+        <div className="more-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setMoreOpen(false); }}>
+          <div className="more-sheet" role="dialog" aria-modal="true" aria-label="More sections">
+            <div className="more-head">
+              <span className="modal-grab" aria-hidden="true" />
+              <div><strong>{me?.tenant?.name || 'Workspace'}</strong>
+                <small>{project?.name || 'No project'} · {me?.user.email}</small></div>
+              <button type="button" className="modal-close" aria-label="Close more menu"
+                onClick={() => setMoreOpen(false)}><Icon d="M6 6l12 12M18 6L6 18" size={17} /></button>
+            </div>
+            <div className="more-grid">
+              {moreRoutes.map((r) => (
+                <button key={r} type="button" aria-current={effectiveRoute === r ? 'page' : undefined}
+                  className={effectiveRoute === r ? 'active' : ''}
+                  onClick={() => { setMoreOpen(false); go(r); }}>
+                  <Icon d={NAV_META[r].icon} size={21} />
+                  <span>{NAV_META[r].label}</span>
+                  <small>{NAV_META[r].group}</small>
+                </button>
+              ))}
+              <button type="button" onClick={() => { setMoreOpen(false); setHelpOpen(true); }}>
+                <Icon d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 9a2 2 0 1 1 3 1c-.7.3-1 .8-1 2M12 16h.01" size={21} />
+                <span>Help</span><small>Support</small>
+              </button>
+            </div>
+            <button type="button" className="ghost more-logout"
+              onClick={async () => { setMoreOpen(false); await logout(); setToken(null); setMe(null); }}>
+              Logout</button>
+          </div>
+        </div>
+      )}
       {helpOpen && (
         <Modal size="lg" icon="M9 9a3 3 0 1 1 4.6 2.3c-.9.5-1.6 1.2-1.6 2.7M12 18h.01M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z" title="Help — getting around" onClose={() => setHelpOpen(false)}
           description="Akspira WhatsApp replies, bookings, reminders and reviews for your business.">
@@ -1219,6 +1317,8 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
   const [deleteReplyTarget, setDeleteReplyTarget] = useState<SavedReply | null>(null);
   const [replyBusy, setReplyBusy] = useState(false);
   const paneRef = useRef<HTMLDivElement>(null);
+  const chatRef = useRef<HTMLDivElement>(null);
+  const autoOpenedRef = useRef('');
   const replyRef = useRef<HTMLTextAreaElement>(null);
 
   async function loadList() {
@@ -1326,7 +1426,6 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
     try {
       const t = await api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${id}`);
       setThread(t);
-      if (window.innerWidth <= 860) paneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       if (t.conversation.unreadCount > 0) {
         await api(`/conversations/${id}/read`, { method: 'POST', body: {} });
         await loadList();
@@ -1456,42 +1555,73 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
     setDrafts((d) => ({ ...d, [conv.id]: '' }));
   }, 'Reply sent. Bot paused for this thread.');
 
-  return (<><PageHead route="inbox" projectName={projectName} />
+  const backToList = () => { setSelected(null); setThread(null); };
+  // Desktop master/detail: open first chat so detail pane is never a
+  // wasted empty half. Mobile stays list-first (tap to open, back to list).
+  const [, setViewportTick] = useState(0);
+  useEffect(() => {
+    const onResize = () => setViewportTick((n) => n + 1);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  useEffect(() => {
+    const key = `${projectId || ''}|${filter}|${triage}|${debouncedSearch}`;
+    if (selected || listLoading || !visibleConvs.length) return;
+    if (window.innerWidth <= 900 || autoOpenedRef.current === key) return;
+    autoOpenedRef.current = key;
+    void open(visibleConvs[0].id);
+  }, [visibleConvs, selected, listLoading, projectId, filter, triage, debouncedSearch]); // eslint-disable-line
+  useEffect(() => {
+    const el = chatRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [thread?.messages.length, selected]);
+
+  return (<section className={`inbox-page ${selected ? 'has-thread' : ''}`}>
+    <PageHead route="inbox" projectName={projectName} actions={<>
+      <span className="muted inbox-count">{visibleConvs.length} chats{updatedAt ? ` · updated ${updatedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}` : ''}</span>
+      <button type="button" className="ghost mini" aria-pressed={live} onClick={() => setLive(!live)}>
+        {live ? '● Live' : 'Live off'}</button>
+      <IconBtn icon="refresh" label="Refresh conversations" onClick={() => loadList().catch((e) => setListError(e.message))} />
+    </>} />
     <ErrorBanner message={listError} onRetry={() => void loadList().catch(() => {})} />
-    <div className="composer inbox-search">
-      <label className="sr-only" htmlFor="inbox-search">Search conversations by name, number or last message</label>
-      <input id="inbox-search" type="search" placeholder="Search name, phone number or any message…"
-        value={search} onChange={(e) => setSearch(e.target.value)} />
-      <label htmlFor="inbox-triage">Show
-        <select id="inbox-triage" value={triage} onChange={(e) => setTriage(e.target.value)}>
-          <option value="all">All chats</option>
-          <option value="needs-human">Needs human reply</option>
-          <option value="unread">Unread</option>
-          <option value="mine">Assigned to me</option>
-          <option value="unassigned">Unassigned</option>
-          <option value="bot-paused">Bot paused</option>
-          <option value="window-closed">24h window closed</option>
-          <option value="opted-out">Opted out (STOP)</option>
-        </select></label>
-    </div>
-    <div className="actions" role="group" aria-label="Conversation status filter">
-      {(['open', 'closed', 'all'] as const).map((f) => (
-        <button key={f} aria-pressed={filter === f} className={filter === f ? '' : 'ghost'} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
-      ))}
-      <button className="ghost" onClick={() => loadList().catch((e) => setListError(e.message))}>Refresh</button>
-      <button className="ghost" aria-pressed={live} onClick={() => setLive(!live)}>
-        {live ? '● Live' : 'Live off'}
-      </button>
-      {updatedAt && <span className="muted" title="Last updated">{updatedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}</span>}
-      <span className="muted">{visibleConvs.length} chats</span>
-    </div>
-    <div className="inbox">
+    <div className="inbox-shell">
+    <section className="inbox-master" aria-label="Conversation list">
+      <div className="inbox-tools">
+        <div className="field">
+          <label htmlFor="inbox-search">Search conversations</label>
+          <input id="inbox-search" type="search" placeholder="Name, phone number or any message…"
+            value={search} onChange={(e) => setSearch(e.target.value)} />
+        </div>
+        <div className="inbox-filter-row">
+        <div className="segmented" role="group" aria-label="Conversation status filter">
+          {(['open', 'closed', 'all'] as const).map((f) => (
+            <button key={f} type="button" aria-pressed={filter === f}
+              className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
+          ))}
+        </div>
+        <div className="field inbox-triage-field">
+          <label htmlFor="inbox-triage">Show</label>
+          <select id="inbox-triage" value={triage} onChange={(e) => setTriage(e.target.value)}>
+            <option value="all">All chats</option>
+            <option value="needs-human">Needs human reply</option>
+            <option value="unread">Unread</option>
+            <option value="mine">Assigned to me</option>
+            <option value="unassigned">Unassigned</option>
+            <option value="bot-paused">Bot paused</option>
+            <option value="window-closed">24h window closed</option>
+            <option value="opted-out">Opted out (STOP)</option>
+          </select>
+        </div>
+        </div>
+      </div>
       <div className="thread-list" role="list" aria-label="Conversations">
         {listLoading && convs.length === 0 && <SkeletonRows count={4} />}
         {visibleConvs.map((c) => (
           <button key={c.id} role="listitem" aria-current={selected === c.id || undefined}
             aria-label={`${c.contactName || `+${c.contactWaId || ''}`}${c.unreadCount > 0 ? `, ${c.unreadCount} unread` : ''}${drafts[c.id]?.trim() ? ', draft saved' : ''}`}
-            className={`thread-row ${selected === c.id ? 'active' : ''}`} onClick={() => open(c.id)}>
+            className={`thread-row ${selected === c.id ? 'active' : ''} ${c.unreadCount > 0 ? 'unread' : ''}`} onClick={() => open(c.id)}>
+            <Avatar name={c.contactName || c.contactWaId} />
+            <span className="thread-main">
             <span className="thread-head">
               <strong>{c.contactName || `+${c.contactWaId || ''}`}</strong>
               {c.unreadCount > 0 && <span className="badge" aria-hidden="true">{c.unreadCount}</span>}
@@ -1500,11 +1630,12 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
             </span>
             <span className="muted">{c.lastMessageDirection === 'out' ? 'You: ' : ''}{c.lastMessagePreview || 'No messages yet'}</span>
             <span className="thread-meta">
-              <Pill tone={statusTone(c.status)}>{humanStatus(c.status)}</Pill>
+              {c.status !== 'open' && <Pill tone={statusTone(c.status)}>{humanStatus(c.status)}</Pill>}
               <Pill tone={c.botPaused ? 'warn' : 'brand'}>{c.botPaused ? 'You are handling' : 'Bot replying'}</Pill>
               {!c.windowOpen && <Pill tone="warn">Window closed</Pill>}
               {!c.contactOptedIn && <Pill tone="danger">STOP</Pill>}
-              <span className="muted">{c.assignedTo || 'Unassigned'}</span>
+              <span className="muted thread-assignee">{c.assignedTo ? c.assignedTo.split('@')[0] : 'Unassigned'}</span>
+            </span>
             </span>
           </button>
         ))}
@@ -1520,19 +1651,27 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
             “All chats”. Search covers name, number and every message.
           </EmptyState>)}
       </div>
-      <div className="thread-pane" ref={paneRef}>
+    </section>
+    <section className="thread-pane" ref={paneRef} aria-label="Conversation detail">
         {!conv && <EmptyState title="Select a conversation">
           Pick a chat on the left to read and reply. Replying pauses the bot
           for that customer so you can handle them personally. Drafts are kept
           separately for each customer.
         </EmptyState>}
         {conv && <>
-          <div className="actions">
-            <strong>{conv.contactName || `+${conv.contactWaId}`}</strong>
-            <span className="muted">+{conv.contactWaId} · {conv.contactOptedIn ? 'opted in' : 'STOP (opted out)'}</span>
+          <div className="thread-detail-head">
+            <button type="button" className="icon-btn thread-back" aria-label="Back to conversation list"
+              onClick={backToList}><Icon d="M15 5l-7 7 7 7" size={18} /></button>
+            <Avatar name={conv.contactName || conv.contactWaId} size="lg" />
+            <div className="thread-detail-title">
+              <strong>{conv.contactName || `+${conv.contactWaId}`}</strong>
+              <small>+{conv.contactWaId} · {conv.contactOptedIn ? 'Opted in' : 'STOP (opted out)'}
+                {' '}· {conv.windowOpen ? '24h window open' : '24h window closed'}</small>
+            </div>
+            <Pill tone={conv.botPaused ? 'warn' : 'brand'}>{conv.botPaused ? 'You are handling' : 'Bot replying'}</Pill>
           </div>
-          <div className="actions">
-            <label>Assign
+          <div className="thread-controls">
+            <label className="field thread-assign"><span>Assign to</span>
               <select value={conv.assignedTo || ''} disabled={busy} onChange={(e) => act(
                 () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { assignedTo: e.target.value || null } }),
                 'Assignment updated.')}>
@@ -1543,18 +1682,16 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
                   <option value={conv.assignedTo}>{conv.assignedTo}</option>}
               </select>
             </label>
-            <button className="ghost" disabled={busy} onClick={() => act(
+            <IconBtn icon={conv.botPaused ? 'play' : 'pause'} disabled={busy}
+              label={conv.botPaused ? 'Resume bot' : 'Pause bot (human handoff)'} onClick={() => act(
               () => api(`/conversations/${conv.id}/handoff`, { method: 'POST', body: { paused: !conv.botPaused } }),
-              conv.botPaused ? 'Bot resumed.' : 'Bot paused — human handoff.')}>
-              {conv.botPaused ? 'Resume bot' : 'Pause bot (handoff)'}
-            </button>
-            <button className="ghost" disabled={busy} onClick={() => act(
+              conv.botPaused ? 'Bot resumed.' : 'Bot paused — human handoff.')} />
+            <IconBtn icon={conv.status === 'open' ? 'check' : 'refresh'} disabled={busy}
+              label={conv.status === 'open' ? 'Close conversation' : 'Reopen conversation'} onClick={() => act(
               () => api(`/conversations/${conv.id}`, { method: 'PATCH', body: { status: conv.status === 'open' ? 'closed' : 'open' } }),
-              conv.status === 'open' ? 'Conversation closed.' : 'Conversation reopened.')}>
-              {conv.status === 'open' ? 'Close' : 'Reopen'}
-            </button>
+              conv.status === 'open' ? 'Conversation closed.' : 'Conversation reopened.')} />
           </div>
-          <div className="chat" aria-label="Message history">
+          <div className="chat" ref={chatRef} aria-label="Message history">
             {(thread?.messages || []).map((m) => (
               <p key={m.id} className={m.direction === 'out' ? 'msg-out' : 'msg-in'}>
                 <span>{m.body || `(${m.type})`}</span>
@@ -1580,13 +1717,15 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
                 <p className="muted" role="status">Team saved replies could not be loaded —
                   showing this browser's replies. New ones stay in this browser until the
                   connection is back, then move to the team list automatically.</p>)}
-              <div className="composer">
-                <input aria-label="Saved reply label" placeholder="Label e.g. Offer" maxLength={40}
+              <div className="form-grid saved-reply-form">
+                <div className="field"><label htmlFor="saved-reply-label">Saved reply label</label>
+                <input id="saved-reply-label" placeholder="e.g. Offer" maxLength={40}
                   value={newReply.label}
-                  onChange={(e) => setNewReply({ ...newReply, label: e.target.value })} />
-                <input aria-label="Saved reply text" placeholder="Tanglish text…" maxLength={2000}
+                  onChange={(e) => setNewReply({ ...newReply, label: e.target.value })} /></div>
+                <div className="field"><label htmlFor="saved-reply-text">Saved reply text</label>
+                <input id="saved-reply-text" placeholder="Tanglish text…" maxLength={2000}
                   value={newReply.text}
-                  onChange={(e) => setNewReply({ ...newReply, text: e.target.value })} />
+                  onChange={(e) => setNewReply({ ...newReply, text: e.target.value })} /></div>
                 <button type="button" className="ghost"
                   disabled={!newReply.label.trim() || !newReply.text.trim() || replyBusy}
                   onClick={() => void saveCustom()}>{replyBusy ? 'Saving…' : 'Save reply'}</button>
@@ -1600,12 +1739,10 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
                       <span className="muted">by {r.createdBy}</span>
                       {canManageReply(r) && (
                         <span className="actions">
-                          <button type="button" className="ghost mini"
-                            aria-label={`Edit saved reply ${r.label}`}
-                            onClick={() => setEditingReply({ ...r })}>Edit</button>
-                          <button type="button" className="ghost mini"
-                            aria-label={`Delete saved reply ${r.label}`}
-                            onClick={() => setDeleteReplyTarget(r)}>Delete</button>
+                          <IconBtn icon="edit" label={`Edit saved reply ${r.label}`}
+                            onClick={() => setEditingReply({ ...r })} />
+                          <IconBtn icon="trash" tone="danger" label={`Delete saved reply ${r.label}`}
+                            onClick={() => setDeleteReplyTarget(r)} />
                         </span>)}
                     </div>))}
                 </div>)}
@@ -1655,24 +1792,27 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
                 </div>
               </Modal>)}
           </div>
-          <div className="composer composer-reply">
-            <label className="sr-only" htmlFor="inbox-reply">Reply message</label>
-            <textarea id="inbox-reply" ref={replyRef} rows={3}
+          <div className="composer-reply">
+            <label htmlFor="inbox-reply">Reply to {conv.contactName || `+${conv.contactWaId}`}</label>
+            <div className="reply-row">
+            <textarea id="inbox-reply" ref={replyRef} rows={2}
               placeholder={conv.contactOptedIn ? 'Reply as staff (pauses bot)… Ctrl+Enter to send' : 'Contact opted out — replies blocked'}
               value={reply} disabled={!conv.contactOptedIn || busy}
               onChange={(e) => setReply(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendReply(); } }} />
             <button disabled={!reply.trim() || !conv.contactOptedIn || busy} onClick={sendReply}>
-              {busy ? 'Sending…' : 'Reply'}</button>
+              {busy ? 'Sending…' : <><Icon d={ACTION_ICONS.send} size={16} /> Send reply</>}</button>
+            </div>
           </div>
           <p className="muted">{conv.windowOpen
             ? `24-hour window open${conv.windowExpiresAt ? ` until ${new Date(conv.windowExpiresAt).toLocaleString('en-IN')}` : ''} — free-form reply allowed.`
             : '24-hour window closed — free-form reply blocked by WhatsApp. Send an approved template below.'}</p>
-          <div className="panel">
-            <strong>Send approved template</strong>
-            <span className="muted"> Works outside the 24-hour window. Fill each value — preview shows exactly what the customer gets.</span>
-            <div className="composer">
-              <label className="sr-only" htmlFor="inbox-template">Approved template</label>
+          <details className="panel template-send" open={!conv.windowOpen}>
+            <summary><strong>Send approved template</strong>
+              <span className="muted"> Works outside the 24-hour window.</span></summary>
+            <p className="muted">Fill each value — preview shows exactly what the customer gets.</p>
+            <div className="field">
+              <label htmlFor="inbox-template">Approved template</label>
               <select id="inbox-template" value={tpl.templateId}
                 onChange={(e) => setTpl({ templateId: e.target.value, params: [] })}>
                 <option value="">Choose approved template…</option>
@@ -1702,11 +1842,11 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
               }, 'Template sent. Bot paused for this thread.')}>Send template</button>
             </div>
             {templates.length === 0 && <p className="muted">No approved templates for this project yet — submit the template pack in Templates and wait for Meta approval.</p>}
-          </div>
+          </details>
         </>}
-      </div>
+    </section>
     </div>
-  </>);
+  </section>);
 }
 
 function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
@@ -1808,17 +1948,17 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
     <div className="panel create-panel">
       <strong>Add one contact</strong>
       <span className="muted"> Counter/walk-in customer — no CSV needed.</span>
-      <div className="composer">
-        <label className="sr-only" htmlFor="add-contact-name">Name</label>
-        <input id="add-contact-name" placeholder="Name" autoComplete="name" value={addForm.name}
-          onChange={(e) => setAddForm({ ...addForm, name: e.target.value })} />
-        <label className="sr-only" htmlFor="add-contact-phone">Mobile number</label>
-        <input id="add-contact-phone" placeholder="Mobile e.g. 9876543211" inputMode="tel" autoComplete="tel"
-          value={addForm.phone} onChange={(e) => setAddForm({ ...addForm, phone: e.target.value })} />
-        <label className="sr-only" htmlFor="add-contact-tags">Tags, comma separated</label>
-        <input id="add-contact-tags" placeholder="Tags e.g. vip, regular" value={addForm.tags}
-          onChange={(e) => setAddForm({ ...addForm, tags: e.target.value })} />
-        <label><input type="checkbox" checked={addForm.consent}
+      <div className="form-grid">
+        <div className="field"><label htmlFor="add-contact-name">Customer name</label>
+        <input id="add-contact-name" placeholder="e.g. Priya Sharma" autoComplete="name" value={addForm.name}
+          onChange={(e) => setAddForm({ ...addForm, name: e.target.value })} /></div>
+        <div className="field"><label htmlFor="add-contact-phone">Mobile number</label>
+        <input id="add-contact-phone" placeholder="e.g. 9876543211" inputMode="tel" autoComplete="tel"
+          value={addForm.phone} onChange={(e) => setAddForm({ ...addForm, phone: e.target.value })} /></div>
+        <div className="field"><label htmlFor="add-contact-tags">Tags (comma separated)</label>
+        <input id="add-contact-tags" placeholder="e.g. vip, regular" value={addForm.tags}
+          onChange={(e) => setAddForm({ ...addForm, tags: e.target.value })} /></div>
+        <label className="check-field"><input type="checkbox" checked={addForm.consent}
           onChange={(e) => setAddForm({ ...addForm, consent: e.target.checked })} />
           They agreed to WhatsApp messages from us</label>
         <button onClick={addContact} disabled={addBusy || !addForm.phone.trim()}>
@@ -1844,7 +1984,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
           disabled={!isAdmin || importing || !preview || preview.csv !== csv || (preview.report.wouldCreate ?? 0) === 0}>
           {importing ? 'Importing…' : `2. Confirm import${preview ? ` (${preview.report.wouldCreate ?? 0} new)` : ''}`}</button>
         {isAdmin
-          ? <button className="ghost" onClick={() => downloadContactsCsv(projectId).catch((e) => setMsg(e.message))}>Export CSV</button>
+          ? <button className="ghost btn-with-icon" onClick={() => downloadContactsCsv(projectId).catch((e) => setMsg(e.message))}><Icon d={ACTION_ICONS.download} size={16} /> Export CSV</button>
           : <span className="muted">Export is owner/admin only.</span>}
       </div>
       {preview && preview.csv === csv && (
@@ -1861,34 +2001,37 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
         </div>)}
       {report && importErrors(report, 'not imported — fix and re-import only these')}
     </div>
-    <div className="composer inbox-search">
-      <label className="sr-only" htmlFor="contacts-search">Search contacts by name, number or tag</label>
-      <input id="contacts-search" type="search" placeholder="Search name, phone number or tag…"
-        value={search} onChange={(e) => setSearch(e.target.value)} />
-      {data && <span className="muted">{rows.length} of {data.length} contacts · {data.filter((c) => c.optedIn).length} opted in</span>}
+    <div className="toolbar">
+      <div className="field toolbar-search"><label htmlFor="contacts-search">Search contacts</label>
+      <input id="contacts-search" type="search" placeholder="Name, phone number or tag…"
+        value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+      {data && <span className="muted toolbar-count">{rows.length} of {data.length} contacts · {data.filter((c) => c.optedIn).length} opted in</span>}
     </div>
     <TagChips tags={tagCounts(data || [])} active={tagFilter} onPick={setTagFilter} allLabel="All tags" />
     {loading && !data && <SkeletonRows />}
-    <div role="list" aria-label="Contacts">
+    {rows.length > 0 && (
+    <DataTable caption="Contacts" columns={['Customer', 'Phone', 'Tags', 'Status', 'Actions']}>
     {rows.map((c) => (
-      <div className="row" role="listitem" key={c.id}>
-        <span className="row-main"><strong>{c.name || 'No name'}</strong><small>+{c.waId}</small></span>
-        <span>{c.tags.length
+      <tr key={c.id}>
+        <td data-label="Customer"><span className="cell-main"><Avatar name={c.name || c.waId} size="sm" />
+          <strong>{c.name || 'No name'}</strong></span></td>
+        <td data-label="Phone" className="cell-nowrap">+{c.waId}</td>
+        <td data-label="Tags">{c.tags.length
           ? c.tags.map((t) => <button key={t} type="button" className="chip chip-small"
               onClick={() => setTagFilter(t)} aria-label={`Filter by tag ${t}`}>{t}</button>)
-          : 'No tags'}</span>
-        {c.optedIn ? <Pill tone="ok">Opted in</Pill> : <Pill tone="danger">STOP — opted out</Pill>}
-        <span className="actions">
-          <button className="ghost mini" disabled={rowBusy === c.id}
-            onClick={() => { setEditing(c); setEditForm({ name: c.name || '', tags: c.tags.join(', ') }); }}>Edit</button>
+          : <span className="muted">No tags</span>}</td>
+        <td data-label="Status">{c.optedIn ? <Pill tone="ok">Opted in</Pill> : <Pill tone="danger">STOP — opted out</Pill>}</td>
+        <td data-label="Actions"><span className="table-actions">
+          <IconBtn icon="edit" label={`Edit ${c.name || 'contact'}`} disabled={rowBusy === c.id} busy={rowBusy === c.id}
+            onClick={() => { setEditing(c); setEditForm({ name: c.name || '', tags: c.tags.join(', ') }); }} />
           {c.optedIn
-            ? <button className="ghost mini" disabled={rowBusy === c.id} onClick={() => setOptIn(c, false)}>Opt out</button>
+            ? <IconBtn icon="ban" tone="danger" label={`Opt out ${c.name || 'contact'} (STOP)`} disabled={rowBusy === c.id} onClick={() => setOptIn(c, false)} />
             : isAdmin
-              ? <button className="ghost mini" disabled={rowBusy === c.id} onClick={() => setOptIn(c, true)}>Opt back in</button>
+              ? <IconBtn icon="userCheck" label={`Opt back in ${c.name || 'contact'}`} disabled={rowBusy === c.id} onClick={() => setOptIn(c, true)} />
               : <span className="muted">Re-opt-in: admin only</span>}
-        </span>
-      </div>))}
-    </div>
+        </span></td>
+      </tr>))}
+    </DataTable>)}
     {!loading && data && data.length === 0 && (
       <EmptyState title="No contacts yet">
         Add one above, import your customer list, or wait — anyone who
@@ -2103,15 +2246,15 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
         contact on the Contacts page, then come back here.
       </EmptyState>)}
     {contacts && contacts.length > 0 && (
-      <div className="composer">
-        <label>Chat as
-          <select aria-label="Simulate as contact" value={contact?.id || ''}
+      <div className="field simulator-contact">
+        <label htmlFor="sim-contact">Chat as customer</label>
+          <select id="sim-contact" value={contact?.id || ''}
             onChange={(e) => { setContactId(e.target.value); setLog([]); }}>
             {contacts.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name || `+${c.waId}`}{c.optedIn ? '' : ' (STOP — opted out)'}
               </option>))}
-          </select></label>
+          </select>
         {contact && !contact.optedIn && (
           <span className="muted">This contact opted out — the bot stays silent until they send START.</span>)}
       </div>)}
@@ -2140,10 +2283,11 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
             </div>)}
         </div>))}
     </div>
-    <div className="composer">
-      <input aria-label="Test message as customer" placeholder="Type as the customer, e.g. hi"
+    <div className="composer simulator-send">
+      <div className="field"><label htmlFor="sim-message">Test message as customer</label>
+      <input id="sim-message" placeholder="Type as the customer, e.g. hi"
         value={text} disabled={!contacts?.length || !isAdmin}
-        onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void simulate()} />
+        onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void simulate()} /></div>
       <button onClick={() => void simulate()} disabled={busy || !contacts?.length || !text.trim() || !isAdmin}>
         {busy ? 'Sending…' : 'Send'}</button>
     </div>
@@ -2221,22 +2365,22 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     <ErrorBanner message={error} onRetry={reload} />
     {isAdmin && <div className="panel create-panel"><strong>New template</strong>
       <span className="muted"> Status is set by Meta approval — it starts pending, never self-approved.</span>
-      <div className="composer">
-        <label className="sr-only" htmlFor="tpl-name">Template name, lowercase with underscores</label>
+      <div className="form-grid">
+        <div className="field"><label htmlFor="tpl-name">Template name (lowercase_with_underscores)</label>
         <input id="tpl-name" placeholder="name_like_this" value={form.name} aria-invalid={!!nameError}
           aria-describedby={nameError ? 'tpl-name-error' : undefined}
-          onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        <label className="sr-only" htmlFor="tpl-category">Template category</label>
+          onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+        <div className="field"><label htmlFor="tpl-category">Template category</label>
         <select id="tpl-category" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
           <option value="utility">Utility (reminders, confirmations) — lower Meta rate</option>
           <option value="marketing">Marketing (offers) — higher Meta rate</option>
           <option value="authentication">Authentication (OTP)</option>
-        </select>
-        <label className="sr-only" htmlFor="tpl-language">Template language</label>
+        </select></div>
+        <div className="field"><label htmlFor="tpl-language">Template language</label>
         <select id="tpl-language" value={form.language} onChange={(e) => setForm({ ...form, language: e.target.value })}>
           <option value="en">English</option>
           <option value="ta">Tamil</option>
-        </select>
+        </select></div>
       </div>
       <FieldError id="tpl-name-error" message={nameError} />
       <label htmlFor="tpl-body" className="field-label">Message body — use {'{{1}}'}, {'{{2}}'} for fill-in values</label>
@@ -2276,7 +2420,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
         {(t.status === 'draft' || t.status === 'pending') && isAdmin &&
           <button disabled={!!busy} onClick={() => submit(t.id)}>{busy === t.id ? 'Submitting…' : 'Submit to Meta'}</button>}
         {t.status === 'rejected' && isAdmin &&
-          <button className="ghost" onClick={() => clone(t)}>Clone & fix</button>}
+          <button className="ghost btn-with-icon" onClick={() => clone(t)}><Icon d={ACTION_ICONS.copy} size={16} /> Clone &amp; fix</button>}
       </span></div>)}
     </div>
     {!loading && data && rows.length === 0 && (
@@ -2427,23 +2571,23 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     <ErrorBanner message={error} onRetry={reload} />
     {isAdmin && <div className="panel create-panel"><strong>New campaign</strong>
       <span className="muted"> Tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
-      <div className="composer">
-        <label className="sr-only" htmlFor="camp-name">Campaign name</label>
-        <input id="camp-name" placeholder="Campaign name e.g. Diwali offer" value={form.name}
-          onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        <label className="sr-only" htmlFor="camp-template">Template for this campaign (required)</label>
+      <div className="form-grid">
+        <div className="field"><label htmlFor="camp-name">Campaign name</label>
+        <input id="camp-name" placeholder="e.g. Diwali offer" value={form.name}
+          onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+        <div className="field"><label htmlFor="camp-template">Template (required)</label>
         <select id="camp-template" value={form.templateId} aria-invalid={!form.templateId}
           onChange={(e) => { setForm({ ...form, templateId: e.target.value }); setParams([]); setFormError(''); }}>
           <option value="">Choose template (required)…</option>
           {projectTemplates.map((t) => <option key={t.id} value={t.id}>{t.name} ({humanStatus(t.category)} · {humanStatus(t.status)})</option>)}
-        </select>
-        <label className="sr-only" htmlFor="camp-audience">Audience</label>
+        </select></div>
+        <div className="field"><label htmlFor="camp-audience">Audience</label>
         <select id="camp-audience" value={form.audienceTag}
           onChange={(e) => setForm({ ...form, audienceTag: e.target.value })}>
           <option value="">All opted-in contacts</option>
           {tagCounts(contacts || []).map(([tag, n]) => (
             <option key={tag} value={tag}>Tag: {tag} ({n} contacts)</option>))}
-        </select>
+        </select></div>
       </div>
       {chosen && chosenLabels.map((label, i) => (
         <div className="composer" key={i}>
@@ -2480,9 +2624,9 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
           {busy === 'create' ? 'Creating…' : 'Create draft'}</button>
       </div>
       {projectTemplates.length === 0 && <p className="muted">No templates yet — create and get one approved on the Templates page first.</p>}
-      <div className="composer">
-        <label className="sr-only" htmlFor="camp-test-number">Your own WhatsApp number for test-send</label>
-        <input id="camp-test-number" placeholder="Your own WhatsApp number for test-send (91…)" inputMode="tel" value={testWaId} onChange={(e) => setTestWaId(e.target.value)} />
+      <div className="field test-number-field">
+        <label htmlFor="camp-test-number">Your own WhatsApp number for test-send</label>
+        <input id="camp-test-number" placeholder="91…" inputMode="tel" value={testWaId} onChange={(e) => setTestWaId(e.target.value)} />
       </div>
       <p className="muted">Tip: use “Test to my number” on a campaign to see the exact message on your own phone before sending to customers.</p></div>}
     {preview && <div className="panel"><strong>Preview — {preview.template.name} ({humanStatus(preview.template.status)})</strong>
@@ -2492,13 +2636,18 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
       {preview.sample.length === 0 && <p className="muted">No opted-in recipients in this audience.</p>}
     </div>}
     {loading && !data && <SkeletonRows />}
-    <div role="list" aria-label="Campaigns">
+    {rows.length > 0 && (
+    <DataTable caption="Campaigns" columns={['Campaign', 'Status', 'Audience & cost', 'Actions']}>
     {rows.map((c) => {
       const draftLike = ['draft', 'scheduled', 'paused'].includes(c.status);
       const sendable = ['draft', 'scheduled'].includes(c.status);
       const previewRecipients = c.previewRecipientCount ?? c.recipientCount;
       const previewCost = c.previewCostPaise ?? c.costPaise;
-      return <div className="row" role="listitem" key={c.id}><span className="row-main"><strong>{c.name}</strong></span><Pill tone={statusTone(c.status)}>{humanStatus(c.status)}</Pill>
+      return <tr key={c.id}>
+      <td data-label="Campaign"><strong>{c.name}</strong>
+        <small className="cell-sub">{c.audienceTag ? `Tag “${c.audienceTag}”` : 'All opted-in contacts'}</small></td>
+      <td data-label="Status"><Pill tone={statusTone(c.status)}>{humanStatus(c.status)}</Pill></td>
+      <td data-label="Audience & cost">
       {!isAdmin
         ? <span>{c.audienceTag ? `Audience tag “${c.audienceTag}”` : 'All opted-in contacts'} · cost details are owner/admin only</span>
         : draftLike
@@ -2510,21 +2659,22 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
             {c.metaRatesVerified === false ? ' · ⚠ rates not yet verified' : ''}
             {c.audienceTag ? ` · tag “${c.audienceTag}”` : ''}</span>
         : <span>{previewRecipients} recipients · {rs(previewCost)} charged/estimated (ex-GST)</span>}
-      <span className="actions">
-        {isAdmin && <button className="ghost" disabled={busy === `${c.id}-preview`} onClick={() => showPreview(c.id)}>
-          {busy === `${c.id}-preview` ? 'Loading…' : 'Preview'}</button>}
-        {isAdmin && <button className="ghost" disabled={!testWaId.trim() || busy === `${c.id}-test`}
-          title={testWaId.trim() ? undefined : 'Enter your own WhatsApp number above first'}
-          onClick={() => testSend(c.id)}>Test to my number</button>}
+      </td>
+      <td data-label="Actions"><span className="table-actions">
+        {isAdmin && <IconBtn icon="eye" label={`Preview ${c.name}`} disabled={busy === `${c.id}-preview`}
+          busy={busy === `${c.id}-preview`} onClick={() => showPreview(c.id)} />}
+        {isAdmin && <IconBtn icon="phone" label={testWaId.trim() ? `Test ${c.name} to my number` : 'Enter your own WhatsApp number first, then test'}
+          disabled={!testWaId.trim() || busy === `${c.id}-test`} busy={busy === `${c.id}-test`}
+          onClick={() => testSend(c.id)} />}
         {sendable && isAdmin &&
-          <button disabled={!!busy} onClick={() => void openConfirm(c, 'send')}>Send…</button>}
-        {c.status === 'sending' && isAdmin && <button disabled={!!busy} onClick={() => act(c.id, 'pause')}>Pause</button>}
-        {c.status === 'paused' && isAdmin && <button disabled={!!busy} onClick={() => act(c.id, 'resume')}>Resume</button>}
+          <IconBtn icon="send" tone="primary" label={`Send ${c.name}…`} disabled={!!busy} onClick={() => void openConfirm(c, 'send')} />}
+        {c.status === 'sending' && isAdmin && <IconBtn icon="pause" label={`Pause ${c.name}`} disabled={!!busy} onClick={() => act(c.id, 'pause')} />}
+        {c.status === 'paused' && isAdmin && <IconBtn icon="play" label={`Resume ${c.name}`} disabled={!!busy} onClick={() => act(c.id, 'resume')} />}
         {!['sent', 'cancelled'].includes(c.status) && isAdmin &&
-          <button className="ghost" disabled={!!busy} onClick={() => void openConfirm(c, 'cancel')}>Cancel</button>}
-      </span></div>;
+          <IconBtn icon="x" tone="danger" label={`Cancel ${c.name}`} disabled={!!busy} onClick={() => void openConfirm(c, 'cancel')} />}
+      </span></td></tr>;
     })}
-    </div>
+    </DataTable>)}
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No campaigns yet for this project">
         Campaigns send an approved template to opted-in contacts only, and
@@ -2669,16 +2819,21 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
       </div>)}
     {isAdmin ? (
     <div className="panel create-panel"><strong>Add product</strong>
-      <div className="composer">
-        <input aria-label="SKU (retailer id)" placeholder="SKU (retailer id)" value={form.retailerId} onChange={(e) => setForm({ ...form, retailerId: e.target.value })} />
-        <input aria-label="Name" placeholder="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-        <input aria-label="Price in rupees" placeholder="Price ₹" inputMode="decimal" value={form.price}
-          aria-invalid={priceInvalid} onChange={(e) => setForm({ ...form, price: e.target.value })} />
+      <div className="form-grid">
+        <div className="field"><label htmlFor="product-sku">SKU (retailer id)</label>
+        <input id="product-sku" placeholder="e.g. dental-cleaning" value={form.retailerId} onChange={(e) => setForm({ ...form, retailerId: e.target.value })} /></div>
+        <div className="field"><label htmlFor="product-name">Product name</label>
+        <input id="product-name" placeholder="e.g. Teeth Cleaning" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+        <div className="field"><label htmlFor="product-price">Price (₹)</label>
+        <input id="product-price" placeholder="e.g. 999" inputMode="decimal" value={form.price}
+          aria-invalid={priceInvalid} onChange={(e) => setForm({ ...form, price: e.target.value })} /></div>
+        <div className="field"><label htmlFor="product-desc">Description (optional)</label>
+        <input id="product-desc" placeholder="Short customer-facing description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></div>
+        <div className="field field-wide"><label htmlFor="product-image">Image URL (https, optional)</label>
+        <input id="product-image" placeholder="https://…" value={form.imageUrl}
+          aria-invalid={imageInvalid} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} /></div>
       </div>
-      <div className="composer">
-        <input aria-label="Description (optional)" placeholder="Description (optional)" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
-        <input aria-label="Image URL https (optional)" placeholder="Image URL https://… (optional)" value={form.imageUrl}
-          aria-invalid={imageInvalid} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} />
+      <div className="actions">
         <button onClick={() => void create()}
           disabled={busy || !form.retailerId.trim() || !form.name.trim() || form.price === '' || !(Number(form.price) >= 0) || imageInvalid}>
           {busy ? 'Working…' : 'Add product'}</button>
@@ -2699,22 +2854,31 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
         deleting and syncing products needs an owner/admin login.</p>
       </div>)}
     {loading && !data && <SkeletonRows />}
-    {(data || []).map((p) => <div className="row" key={p.id}>
-      {p.imageUrl ? <img className="thumb" src={p.imageUrl} alt="" loading="lazy" />
-        : <span className="thumb thumb-empty" aria-hidden="true">{p.name.slice(0, 1).toUpperCase()}</span>}
-      <span className="row-main"><strong>{p.name}</strong><small>SKU {p.retailerId}</small></span>
-      <span className="row-amount">{rs(p.pricePaise)}</span>
-      <Pill tone={statusTone(p.availability)}>{humanStatus(p.availability)}</Pill>
-      <Pill tone={p.active ? 'ok' : 'danger'}>{p.active ? 'Active' : 'Inactive'}</Pill>
-      <span className="muted">{report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || p.catalogSyncStatus || 'never synced'}</span>
-      {isAdmin && <span className="actions">
-        <button type="button" className="ghost mini" aria-label={`Edit product ${p.name}`}
-          onClick={() => setEditing({ product: p, name: p.name, price: String(p.pricePaise / 100),
-            description: p.description || '', imageUrl: p.imageUrl || '',
-            availability: p.availability, active: p.active })}>Edit</button>
-        <button type="button" className="ghost mini" aria-label={`Delete product ${p.name}`}
-          onClick={() => setDeleteTarget(p)}>Delete</button>
-      </span>}</div>)}
+    {(data || []).length > 0 && (
+    <DataTable caption="Products" columns={['Product', 'SKU', 'Price', 'Availability', 'Active', 'Meta sync', 'Actions']}>
+    {(data || []).map((p) => <tr key={p.id}>
+      <td data-label="Product"><span className="cell-main">
+        {p.imageUrl ? <img className="thumb" src={p.imageUrl} alt="" loading="lazy" />
+          : <span className="thumb thumb-empty" aria-hidden="true">{p.name.slice(0, 1).toUpperCase()}</span>}
+        <span><strong>{p.name}</strong>{p.description && <small className="cell-sub">{p.description}</small>}</span>
+      </span></td>
+      <td data-label="SKU" className="cell-nowrap">{p.retailerId}</td>
+      <td data-label="Price" className="cell-amount">{rs(p.pricePaise)}</td>
+      <td data-label="Availability"><Pill tone={statusTone(p.availability)}>{humanStatus(p.availability)}</Pill></td>
+      <td data-label="Active"><Pill tone={p.active ? 'ok' : 'danger'}>{p.active ? 'Active' : 'Inactive'}</Pill></td>
+      <td data-label="Meta sync"><span className="muted">{report?.products.find((x) => x.id === p.id)?.catalogSyncStatus || p.catalogSyncStatus || 'never synced'}</span></td>
+      <td data-label="Actions">{isAdmin
+        ? <span className="table-actions">
+            <IconBtn icon="edit" label={`Edit product ${p.name}`}
+              onClick={() => setEditing({ product: p, name: p.name, price: String(p.pricePaise / 100),
+                description: p.description || '', imageUrl: p.imageUrl || '',
+                availability: p.availability, active: p.active })} />
+            <IconBtn icon="trash" tone="danger" label={`Delete product ${p.name}`}
+              onClick={() => setDeleteTarget(p)} />
+          </span>
+        : <span className="muted">—</span>}</td>
+    </tr>)}
+    </DataTable>)}
     {!loading && data && data.length === 0 && (
       <EmptyState title="No products yet">
         {isAdmin
@@ -2833,7 +2997,7 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
         ? <button className="ghost" onClick={() => downloadReportCsv(projectId, range).catch((e) => setMsg(e.message))}>
             Export CSV</button>
         : <span className="muted">Export is owner/admin only.</span>}
-      <button className="ghost" onClick={() => void load()}>Refresh</button>
+      <IconBtn icon="refresh" label="Refresh reports" onClick={() => void load()} />
     </div>
     {preset === 'custom' && <div className="composer">
       <label htmlFor="report-from">From (IST date)</label>
@@ -2870,32 +3034,36 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
     </div>)}
     <p className="muted">Billing check compares wallet debits against expected Meta charges — it must stay ₹0.00. If it is not zero, contact Akspira support before topping up. {data?.reconciliation.note}</p>
     <h3>Daily (IST{preset === 'all' ? ', last 14 days with activity' : `, ${periodLabel.toLowerCase()}`})</h3>
-    <div role="list" aria-label="Daily message counts">
+    {days.length > 0 && (
+    <DataTable caption="Daily message counts" columns={['Date (IST)', 'Received', 'Sent']}>
     {days.map((day) => (
-      <div className="row" role="listitem" key={day}><span>{day}</span>
-        <span>{data?.messages.byDay[day].inbound} received</span>
-        <span>{data?.messages.byDay[day].outbound} sent</span></div>
+      <tr key={day}><td data-label="Date (IST)"><strong>{day}</strong></td>
+        <td data-label="Received" className="cell-amount">{data?.messages.byDay[day].inbound}</td>
+        <td data-label="Sent" className="cell-amount">{data?.messages.byDay[day].outbound}</td></tr>
     ))}
-    </div>
+    </DataTable>)}
     {!loading && days.length === 0 && (
       <EmptyState title="No message activity in this period">
         Try a wider period above. Once customers start messaging your number,
         daily counts appear here.
       </EmptyState>)}
     <h3>Failed messages — retry centre</h3>
+    {failed.length > 0 && (
+    <DataTable caption="Failed messages" columns={['Customer', 'Message', 'Error', 'Actions']}>
     {failed.map((m) => (
-      <div className="row" key={m.id}>
-        <span>{m.contactName || (m.contactWaId ? `+${m.contactWaId}` : 'Customer')}</span>
-        <span>{humanStatus(m.type)} · {humanStatus(m.category)} · {fmtWhen(m.createdAt)}</span>
-        <span>{m.body.slice(0, 80)}</span>
-        <span>{m.errorMessage || m.errorCode || 'failed'} · retries {m.retryCount}</span>
-        <span className="muted">{m.retryHint}</span>
-        <span className="actions">
-          <button disabled={!m.retryable || retryBusy === m.id} onClick={() => retry(m.id)}>
-            {retryBusy === m.id ? 'Retrying…' : 'Retry'}</button>
-        </span>
-      </div>
+      <tr key={m.id}>
+        <td data-label="Customer"><strong>{m.contactName || (m.contactWaId ? `+${m.contactWaId}` : 'Customer')}</strong>
+          <small className="cell-sub">{humanStatus(m.type)} · {humanStatus(m.category)} · {fmtWhen(m.createdAt)}</small></td>
+        <td data-label="Message">{m.body.slice(0, 80)}</td>
+        <td data-label="Error">{m.errorMessage || m.errorCode || 'failed'} · retries {m.retryCount}
+          <small className="cell-sub">{m.retryHint}</small></td>
+        <td data-label="Actions"><span className="table-actions">
+          <IconBtn icon="refresh" label="Retry this message" disabled={!m.retryable || retryBusy === m.id}
+            busy={retryBusy === m.id} onClick={() => retry(m.id)} />
+        </span></td>
+      </tr>
     ))}
+    </DataTable>)}
     {!loading && failed.length === 0 && (
       <EmptyState title="No failed messages">
         Every message went through. If one fails (wrong number, template
@@ -2919,6 +3087,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
   const [referenceBusy, setReferenceBusy] = useState(false);
   const [orderBusy, setOrderBusy] = useState('');
   const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<'overview' | 'packages' | 'wallet' | 'invoices'>('overview');
   const load = () => {
     setLoading(true);
     api<BillingView>('/billing')
@@ -2970,8 +3139,61 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       Package, wallet and invoice details are hidden for agent accounts.
       Ask your workspace owner/admin for billing changes.
     </EmptyState></>);
+  const usagePct = (used?: number, limit?: number | null) =>
+    limit ? Math.min(100, Math.round(((used ?? 0) / limit) * 100)) : 0;
   return (<><PageHead route="billing" projectName={projectName} />
     <ErrorBanner message={error} onRetry={load} />
+    <section className="billing-hero" aria-label="Billing summary">
+      <div className="billing-hero-main">
+        <p className="billing-hero-label">Wallet balance{projectName ? ` · ${projectName}` : ''}</p>
+        <p className="billing-balance">{wallet ? rs(wallet.balancePaise) : loading ? '…' : '—'}</p>
+        <p className="billing-hero-sub">
+          {wallet && wallet.balancePaise <= 0
+            ? '₹0 — template/campaign sends are blocked until top-up.'
+            : 'Available for Meta message charges at actuals, no markup.'}
+          {wallet?.serviceAllowance
+            ? ` ${wallet.serviceAllowance.remainingFree.toLocaleString('en-IN')} free service replies left this month.`
+            : ''}
+        </p>
+        <div className="billing-hero-actions">
+          <button type="button" onClick={() => setTab('wallet')}>Top up wallet</button>
+          <button type="button" className="ghost" onClick={() => setTab('packages')}>
+            {data ? `${humanStatus(data.plan)} package` : 'Packages'}</button>
+          <button type="button" className="ghost" onClick={() => setTab('invoices')}>Invoices</button>
+        </div>
+      </div>
+      <div className="billing-hero-side">
+        <div className="billing-fact"><span>Package</span>
+          <strong>{data ? humanStatus(data.plan) : '…'}</strong>
+          <small>{data?.catalog.find((c) => c.plan === data.plan)?.label || ''}</small></div>
+        <div className="billing-fact"><span>Status</span>
+          <strong>{data ? humanStatus(data.subscriptionStatus) : '…'}</strong>
+          <small>{data?.suspendedReason || (data?.trialEndsAt ? `Trial ends ${data.trialEndsAt.slice(0, 10)}` : '')}</small></div>
+        <div className="billing-fact"><span>Paid period ends</span>
+          <strong>{data?.currentPeriodEndsAt?.slice(0, 10) || '—'}</strong>
+          <small>{data?.trialEndsAt ? `Trial ends ${data.trialEndsAt.slice(0, 10)}` : ''}</small></div>
+        <div className="usage-meter">
+          <span>Contacts <strong>{data?.usage.contacts ?? 0} / {data?.quotas.contacts ?? '∞'}</strong></span>
+          <div className="progress" role="progressbar" aria-label="Contacts used"
+            aria-valuenow={usagePct(data?.usage.contacts, data?.quotas.contacts)} aria-valuemin={0} aria-valuemax={100}>
+            <span style={{ width: `${usagePct(data?.usage.contacts, data?.quotas.contacts)}%` }} /></div>
+        </div>
+        <div className="usage-meter">
+          <span>Messages this month <strong>{data?.usage.messagesThisMonth ?? 0} / {data?.quotas.messagesPerMonth ?? '∞'}</strong></span>
+          <div className="progress" role="progressbar" aria-label="Messages used this month"
+            aria-valuenow={usagePct(data?.usage.messagesThisMonth, data?.quotas.messagesPerMonth)} aria-valuemin={0} aria-valuemax={100}>
+            <span style={{ width: `${usagePct(data?.usage.messagesThisMonth, data?.quotas.messagesPerMonth)}%` }} /></div>
+        </div>
+      </div>
+    </section>
+    <div className="tabs" role="tablist" aria-label="Billing sections">
+      {([['overview', 'Overview'], ['packages', 'Packages'], ['wallet', 'Wallet'],
+        ['invoices', `Invoices${data?.orders.length ? ` (${data.orders.length})` : ''}`]] as const).map(([v, label]) => (
+        <button key={v} type="button" role="tab" aria-selected={tab === v}
+          className={tab === v ? 'active' : ''} onClick={() => setTab(v)}>{label}</button>
+      ))}
+    </div>
+    {tab === 'overview' && <>
     <div className="panel">
       <strong>How payment works</strong>
       <ol className="steps-inline">
@@ -2999,6 +3221,27 @@ function BillingPage({ projectId, projectName, isAdmin }: {
     {data && Object.keys(data.quotas).length > 2 && (
       <p className="muted">Package limits: {Object.entries(data.quotas)
         .map(([k, v]) => `${quotaLabel(k)} ${data.usage[k === 'messagesPerMonth' ? 'messagesThisMonth' : k] ?? 0}/${v ?? '∞'}`).join(' · ')}</p>)}
+    </>}
+    {tab === 'wallet' && <>
+    {isAdmin && projectId && <div className="panel">
+      <strong>Wallet top-up{projectName ? ` for ${projectName}` : ''}</strong>
+      <span className="muted"> Credits only this project's wallet, after payment reference approval.</span>
+      <div className="topup-row">
+        <div className="field"><label htmlFor="topup-amount">Top-up amount (₹)</label>
+        <input id="topup-amount" placeholder="e.g. 500" inputMode="decimal" value={topupRs}
+          aria-invalid={!!topupRs && !topupValid}
+          onChange={(e) => setTopupRs(e.target.value)} /></div>
+        <button disabled={!topupValid || !!orderBusy} onClick={() => order(
+          { kind: 'wallet_topup', projectId, amountPaise: Math.round(Number(topupRs) * 100) },
+          `Wallet top-up${projectName ? ` (${projectName})` : ''}`, 'topup')}>
+          {orderBusy === 'topup' ? 'Creating invoice…' : 'Create wallet top-up invoice'}
+        </button>
+      </div>
+      {!!topupRs && !topupValid && <p className="field-error" role="alert">Enter a top-up amount of at least ₹1.</p>}
+    </div>}
+    {isAdmin && !projectId && <p className="muted">Wallet top-up needs a selected project — create one from the project switcher.</p>}
+    </>}
+    {tab === 'wallet' && <>
     <div className="panel">
       <strong>Wallet{projectName ? ` — ${projectName}` : ''}</strong>
       <span className="muted"> Meta message charges debit this project's wallet (ex-GST; +18% GST extra, not in the debit yet).</span>
@@ -3021,17 +3264,18 @@ function BillingPage({ projectId, projectName, isAdmin }: {
           {' '}for {wallet.serviceAllowance.month}. After that, service replies debit the wallet.</p>}
         <h3>Recent wallet activity</h3>
         {ledger.length === 0 && <p className="muted">No wallet activity yet. Your first top-up (after Akspira approval) and every Meta debit/refund will appear here.</p>}
-        <div role="list" aria-label="Wallet ledger">
+        {ledger.length > 0 && (
+        <DataTable caption="Wallet ledger" columns={['Date', 'Category', 'Reason', 'Amount', 'Balance after']}>
         {ledger.map((e) => (
-          <div className="row" role="listitem" key={e.id}>
-            <span>{fmtIst(e.createdAt)}</span>
-            <span>{humanStatus(e.category)}</span>
-            <span>{e.reason}</span>
-            <span className={e.amountPaise >= 0 ? 'amount-in' : 'amount-out'}>
-              {e.amountPaise >= 0 ? '+' : '−'}{rs(Math.abs(e.amountPaise))}</span>
-            <span className="muted">Balance {rs(e.balanceAfterPaise)}</span>
-          </div>))}
-        </div>
+          <tr key={e.id}>
+            <td data-label="Date" className="cell-nowrap">{fmtIst(e.createdAt)}</td>
+            <td data-label="Category">{humanStatus(e.category)}</td>
+            <td data-label="Reason">{e.reason}</td>
+            <td data-label="Amount" className={`cell-amount ${e.amountPaise >= 0 ? 'amount-in' : 'amount-out'}`}>
+              {e.amountPaise >= 0 ? '+' : '−'}{rs(Math.abs(e.amountPaise))}</td>
+            <td data-label="Balance after" className="cell-amount muted">{rs(e.balanceAfterPaise)}</td>
+          </tr>))}
+        </DataTable>)}
       </>}
     </div>
     {data && <div className="panel">
@@ -3052,6 +3296,8 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       </div>
     </div>}
     <p className="muted">{data?.manualPaymentNote}</p>
+    </>}
+    {tab === 'packages' && <>
     <h3>Packages (Akspira service fee, monthly)</h3>
     <p className="muted">Package = our software + setup/support. Meta message charges are always separate, from the wallet above.</p>
     <div className="cards">
@@ -3067,48 +3313,36 @@ function BillingPage({ projectId, projectName, isAdmin }: {
         </div>
       ))}
     </div>
-    {isAdmin && projectId && <div className="panel">
-      <strong>Wallet top-up{projectName ? ` for ${projectName}` : ''}</strong>
-      <span className="muted"> Credits only this project's wallet, after payment reference approval.</span>
-      <div className="actions">
-        <label htmlFor="topup-amount">Amount ₹</label>
-        <input id="topup-amount" placeholder="500" inputMode="decimal" value={topupRs}
-          aria-invalid={!!topupRs && !topupValid}
-          onChange={(e) => setTopupRs(e.target.value)} />
-        <button disabled={!topupValid || !!orderBusy} onClick={() => order(
-          { kind: 'wallet_topup', projectId, amountPaise: Math.round(Number(topupRs) * 100) },
-          `Wallet top-up${projectName ? ` (${projectName})` : ''}`, 'topup')}>
-          {orderBusy === 'topup' ? 'Creating invoice…' : 'Create wallet top-up invoice'}
-        </button>
-      </div>
-      {!!topupRs && !topupValid && <p className="field-error" role="alert">Enter a top-up amount of at least ₹1.</p>}
-    </div>}
-    {isAdmin && !projectId && <p className="muted">Wallet top-up needs a selected project — create one from the project switcher.</p>}
+    </>}
+    {tab === 'invoices' && <>
     <h3>Invoices / orders</h3>
     {loading && !data && <SkeletonRows />}
-    <div role="list" aria-label="Invoices">
+    {(data?.orders || []).length > 0 && (
+    <DataTable caption="Invoices" columns={['Invoice', 'Type', 'Amount', 'Status', 'Date', 'Payment reference', 'Actions']}>
     {(data?.orders || []).map((o) => (
-      <div className="row" role="listitem" key={o.id}><span>{o.invoiceNumber}</span>
-        <span>{o.kind === 'wallet_topup' ? 'Wallet top-up' : `Package${o.plan ? ` — ${humanStatus(o.plan)}` : ''}`}</span>
-        <span className="row-amount">{rs(o.amountPaise)}</span><Pill tone={statusTone(o.status)}>{humanStatus(o.status)}</Pill>
-        <span className="muted">{fmtIst(o.createdAt)}</span>
-        <span>{o.reference ? `Ref: ${o.reference}` : 'No payment reference yet'}</span>
-        {isAdmin && o.status === 'pending' && (
-          <span className="actions">
-            <button className="mini" onClick={() => {
+      <tr key={o.id}>
+        <td data-label="Invoice"><strong>{o.invoiceNumber}</strong></td>
+        <td data-label="Type">{o.kind === 'wallet_topup' ? 'Wallet top-up' : `Package${o.plan ? ` — ${humanStatus(o.plan)}` : ''}`}</td>
+        <td data-label="Amount" className="cell-amount">{rs(o.amountPaise)}</td>
+        <td data-label="Status"><Pill tone={statusTone(o.status)}>{humanStatus(o.status)}</Pill></td>
+        <td data-label="Date" className="cell-nowrap">{fmtIst(o.createdAt)}</td>
+        <td data-label="Payment reference">{o.reference ? `Ref: ${o.reference}` : <span className="muted">No payment reference yet</span>}</td>
+        <td data-label="Actions">{isAdmin && o.status === 'pending'
+          ? <span className="table-actions"><button className="mini btn-with-icon" onClick={() => {
               setReference(o.reference || ''); setReferenceError('');
               setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber,
                 label: o.kind === 'wallet_topup' ? 'Wallet top-up' : `Package${o.plan ? ` — ${humanStatus(o.plan)}` : ''}` });
-            }}>{o.reference ? 'Update reference' : 'Submit reference'}</button>
-          </span>)}
-      </div>
+            }}>{o.reference ? 'Update reference' : 'Submit reference'}</button></span>
+          : <span className="muted">—</span>}</td>
+      </tr>
     ))}
-    </div>
+    </DataTable>)}
     {!loading && data && data.orders.length === 0 && (
       <EmptyState title="No invoices yet">
         When you choose a package or top up the wallet, the invoice appears
         here with its payment status.
       </EmptyState>)}
+    </>}
     {pendingOrder && (
       <Modal icon="M4 6h16v12H4zM4 10h16M8 15h4" title="Submit payment reference" busy={referenceBusy}
         description={`${pendingOrder.label} invoice ${pendingOrder.invoiceNumber}. Pay by UPI/bank, then enter the transaction reference. Activation happens after Akspira verifies receipt. You can also submit later from the invoice list — do not create a duplicate invoice.`}
@@ -3177,30 +3411,38 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
   }
   return (<><PageHead route="audit" projectName={projectName} />
     <ErrorBanner message={error} onRetry={() => void load()} />
-    <div className="composer">
-      <label>Person
-        <select aria-label="Filter by person" value={actor} onChange={(e) => setActor(e.target.value)}>
+    <div className="form-grid audit-filters">
+      <div className="field"><label htmlFor="audit-person">Person</label>
+        <select id="audit-person" value={actor} onChange={(e) => setActor(e.target.value)}>
           <option value="">Everyone</option>
           {facets.actors.map((a) => <option key={a} value={a}>{a}</option>)}
           {actor && !facets.actors.includes(actor) && <option value={actor}>{actor}</option>}
-        </select></label>
-      <label>Action
-        <select aria-label="Filter by action" value={action} onChange={(e) => setAction(e.target.value)}>
+        </select></div>
+      <div className="field"><label htmlFor="audit-action">Action</label>
+        <select id="audit-action" value={action} onChange={(e) => setAction(e.target.value)}>
           <option value="">All actions</option>
           {facets.actions.map((a) => <option key={a} value={a}>{humanStatus(a)}</option>)}
           {action && !facets.actions.includes(action) && <option value={action}>{humanStatus(action)}</option>}
-        </select></label>
-      <label>From <input type="date" aria-label="From date (IST)" value={from}
-        onChange={(e) => setFrom(e.target.value)} /></label>
-      <label>To <input type="date" aria-label="To date (IST)" value={to}
-        onChange={(e) => setTo(e.target.value)} /></label>
+        </select></div>
+      <div className="field"><label htmlFor="audit-from">From date (IST)</label>
+        <input id="audit-from" type="date" value={from}
+        onChange={(e) => setFrom(e.target.value)} /></div>
+      <div className="field"><label htmlFor="audit-to">To date (IST)</label>
+        <input id="audit-to" type="date" value={to}
+        onChange={(e) => setTo(e.target.value)} /></div>
       <button onClick={() => void load()} disabled={loading || dateInvalid}>{loading ? 'Loading…' : 'Filter'}</button>
       {hasFilters && <button className="ghost" onClick={clearFilters} disabled={loading}>Clear</button>}
     </div>
     {dateInvalid && <p className="field-error" role="alert">“From” date is after “To” date — swap them to see entries.</p>}
     {loading && entries.length === 0 && <SkeletonRows />}
-    {entries.map((e) => <div className="row" key={e.id}><span>{fmtWhen(e.createdAt)}</span><span>{e.actor}</span>
-      <span>{humanStatus(e.action)}</span><span>{e.detail}</span></div>)}
+    {entries.length > 0 && (
+    <DataTable caption="Audit log" columns={['When', 'Person', 'Action', 'Detail']}>
+    {entries.map((e) => <tr key={e.id}>
+      <td data-label="When" className="cell-nowrap">{fmtWhen(e.createdAt)}</td>
+      <td data-label="Person">{e.actor}</td>
+      <td data-label="Action">{humanStatus(e.action)}</td>
+      <td data-label="Detail">{e.detail}</td></tr>)}
+    </DataTable>)}
     {!loading && entries.length > 0 && entries.length < total && (
       <div className="actions">
         <button className="ghost" onClick={() => void load(entries.length)}>
@@ -3348,40 +3590,52 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
     readiness.push(`Package “${settings.package}” is reply-only — booking/reminders need Growth.`);
   if (settings?.bookingNeedsEnable)
     readiness.push('Your package includes booking, but Booking is OFF in Settings — turn it on there so customers can book.');
-  const bookingRow = (b: Booking) => <div className="row" role="listitem" key={b.id}>
-    <span>{fmtIst(b.appointmentAt)} IST</span>
-    <span>{b.customerName}{phoneOf(b) ? ` · +${phoneOf(b)}` : ''}</span>
-    <span>{b.serviceName || b.treatment}</span><Pill tone={statusTone(b.status)}>{humanStatus(b.status)}</Pill>
-    {b.status === 'confirmed' && <span className="actions">
-      <button className="ghost" onClick={() => openReschedule(b)}>Reschedule</button>
-      <button className="ghost" onClick={() => act(b.id, 'complete')}>Mark complete</button>
-      <button className="ghost btn-danger-ghost" onClick={() => setCancelling(b)}>Cancel booking</button>
-    </span>}
-  </div>;
+  const bookingRow = (b: Booking) => <tr key={b.id}>
+    <td data-label="When" className="cell-nowrap"><strong>{fmtIst(b.appointmentAt)}</strong><small className="cell-sub">IST</small></td>
+    <td data-label="Customer"><span className="cell-main"><Avatar name={b.customerName} size="sm" />
+      <span><strong>{b.customerName}</strong>{phoneOf(b) && <small className="cell-sub">+{phoneOf(b)}</small>}</span></span></td>
+    <td data-label="Service">{b.serviceName || b.treatment}</td>
+    <td data-label="Status"><Pill tone={statusTone(b.status)}>{humanStatus(b.status)}</Pill></td>
+    <td data-label="Actions">{b.status === 'confirmed'
+      ? <span className="table-actions">
+          <IconBtn icon="calendar" label={`Reschedule ${b.customerName || 'booking'}`} onClick={() => openReschedule(b)} />
+          <IconBtn icon="check" label={`Mark ${b.customerName || 'booking'} complete`} onClick={() => act(b.id, 'complete')} />
+          <IconBtn icon="x" tone="danger" label={`Cancel booking for ${b.customerName || 'customer'}`} onClick={() => setCancelling(b)} />
+        </span>
+      : <span className="muted">—</span>}</td>
+  </tr>;
   return (<><PageHead route="bookings" projectName={projectName} />
     <ErrorBanner message={error} onRetry={() => void load()} />
     {readiness.length > 0
       ? <div className="panel readiness" role="alert"><strong>⚠ Reminder readiness</strong>
           <ul>{readiness.map((r, i) => <li key={i}>{r}</li>)}</ul></div>
       : settings && <p className="muted">✓ Reminder readiness: reminders on, template approved{wallet ? `, wallet ${rs(wallet.balancePaise)}` : ''}.</p>}
-    <div className="actions" role="group" aria-label="Booking status filter">
-      <button onClick={() => { setCreating(true); setCreateError(''); }}>+ Add booking</button>
-      {(['confirmed', 'cancelled', 'completed', 'all'] as const).map((f) => (
-        <button key={f} aria-pressed={filter === f} className={filter === f ? '' : 'ghost'} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
-      ))}
-      <button className="ghost" onClick={() => void load()}>Refresh</button>
+    <div className="booking-toolbar">
+      <div className="segmented booking-filter" role="group" aria-label="Booking status filter">
+        {(['confirmed', 'cancelled', 'completed', 'all'] as const).map((f) => (
+          <button key={f} type="button" aria-pressed={filter === f}
+            className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
+        ))}
+      </div>
+      <span className="booking-toolbar-actions">
+        <IconBtn icon="refresh" label="Refresh bookings" onClick={() => void load()} />
+        <button className="btn-with-icon" onClick={() => { setCreating(true); setCreateError(''); }}>
+          <Icon d={ACTION_ICONS.plus} size={16} /> Add booking</button>
+      </span>
     </div>
-    <div className="composer inbox-search">
-      <label className="sr-only" htmlFor="bookings-search">Search bookings by customer, service or phone</label>
-      <input id="bookings-search" type="search" placeholder="Search customer, service or phone…"
-        value={search} onChange={(e) => setSearch(e.target.value)} />
-      <span className="muted">{visible.length} booking{visible.length === 1 ? '' : 's'}</span>
+    <div className="toolbar">
+      <div className="field toolbar-search"><label htmlFor="bookings-search">Search bookings</label>
+      <input id="bookings-search" type="search" placeholder="Customer, service or phone…"
+        value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+      <span className="muted toolbar-count">{visible.length} booking{visible.length === 1 ? '' : 's'}</span>
     </div>
     {loading && rows.length === 0 && <SkeletonRows />}
     {groups.map(([label, list]) => list.length > 0 && (
       <div key={label || 'all'}>
         {label && <h3>{label} ({list.length})</h3>}
-        <div role="list" aria-label={label || 'Bookings'}>{list.map(bookingRow)}</div>
+        <DataTable caption={label || 'Bookings'} columns={['When', 'Customer', 'Service', 'Status', 'Actions']}>
+          {list.map(bookingRow)}
+        </DataTable>
       </div>
     ))}
     {!loading && visible.length === 0 && (
@@ -3534,39 +3788,47 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
     <strong>Business settings — WhatsApp flow</strong>
     <span className="muted"> Package: {form.package}
       {form.planAllowsBooking ? ' (booking/reminders included)' : ' (reply only — booking/reminders need Growth)'}</span>
-    <div className="composer">
-      <input aria-label="Business name" autoComplete="organization" placeholder="Business name" value={form.businessName} disabled={!isAdmin}
-        onChange={(e) => set({ businessName: e.target.value })} />
-      <select aria-label="Chat language" value={form.language} disabled={!isAdmin} onChange={(e) => set({ language: e.target.value as ProjectSettings['language'] })}>
+    <div className="form-grid">
+      <div className="field"><label htmlFor="settings-business">Business name</label>
+      <input id="settings-business" autoComplete="organization" placeholder="e.g. Sri Dental Care" value={form.businessName} disabled={!isAdmin}
+        onChange={(e) => set({ businessName: e.target.value })} /></div>
+      <div className="field"><label htmlFor="settings-language">Chat language</label>
+      <select id="settings-language" value={form.language} disabled={!isAdmin} onChange={(e) => set({ language: e.target.value as ProjectSettings['language'] })}>
         <option value="tanglish">Tanglish</option><option value="en">English</option><option value="ta">Tamil</option>
-      </select>
-      <input aria-label="Timezone" placeholder="Timezone" value={form.timezone} disabled={!isAdmin}
-        onChange={(e) => set({ timezone: e.target.value })} />
-      <input aria-label="Human-help keyword" placeholder="Human-help keyword" value={form.humanHelpKeyword} disabled={!isAdmin}
-        onChange={(e) => set({ humanHelpKeyword: e.target.value })} />
-    </div>
-    <textarea aria-label="Greeting (blank = auto welcome with business name)" placeholder="Greeting (blank = auto welcome with business name)" rows={2}
-      value={form.greeting} disabled={!isAdmin} onChange={(e) => set({ greeting: e.target.value })} />
-    <label htmlFor="settings-services" className="field-label">Services &amp; prices (one per line: Name | Price ₹)</label>
-    <textarea id="settings-services" placeholder={'Haircut | 300\nBeard Trim | 150'} rows={5}
-      value={servicesText} disabled={!isAdmin} onChange={(e) => setServicesText(e.target.value)} />
-    <div className="composer">
-      <input aria-label="Location / address" placeholder="Location / address" value={form.location} disabled={!isAdmin}
-        onChange={(e) => set({ location: e.target.value })} />
-      <input aria-label="Timings text (blank = auto from hours)" placeholder="Timings text (blank = auto from hours)" value={form.timingsText} disabled={!isAdmin}
-        onChange={(e) => set({ timingsText: e.target.value })} />
-      <input aria-label="Google review link (https://)" placeholder="Google review link (https://…)" value={form.reviewLink || ''} disabled={!isAdmin}
-        onChange={(e) => set({ reviewLink: e.target.value || null })} />
+      </select></div>
+      <div className="field"><label htmlFor="settings-timezone">Timezone</label>
+      <input id="settings-timezone" placeholder="Asia/Kolkata" value={form.timezone} disabled={!isAdmin}
+        onChange={(e) => set({ timezone: e.target.value })} /></div>
+      <div className="field"><label htmlFor="settings-keyword">Human-help keyword</label>
+      <input id="settings-keyword" placeholder="e.g. human" value={form.humanHelpKeyword} disabled={!isAdmin}
+        onChange={(e) => set({ humanHelpKeyword: e.target.value })} /></div>
+      <div className="field field-wide"><label htmlFor="settings-greeting">Greeting (blank = auto welcome with business name)</label>
+      <textarea id="settings-greeting" placeholder="Vanakkam! Eppadi help pannanum?" rows={2}
+        value={form.greeting} disabled={!isAdmin} onChange={(e) => set({ greeting: e.target.value })} /></div>
+      <div className="field field-wide"><label htmlFor="settings-services">Services &amp; prices (one per line: Name | Price ₹)</label>
+      <textarea id="settings-services" placeholder={'Haircut | 300\nBeard Trim | 150'} rows={5}
+        value={servicesText} disabled={!isAdmin} onChange={(e) => setServicesText(e.target.value)} /></div>
+      <div className="field"><label htmlFor="settings-location">Location / address</label>
+      <input id="settings-location" placeholder="Street, area, city" value={form.location} disabled={!isAdmin}
+        onChange={(e) => set({ location: e.target.value })} /></div>
+      <div className="field"><label htmlFor="settings-timings">Timings text (blank = auto from hours)</label>
+      <input id="settings-timings" placeholder="Open Mon–Sat 10 AM–8 PM" value={form.timingsText} disabled={!isAdmin}
+        onChange={(e) => set({ timingsText: e.target.value })} /></div>
+      <div className="field field-wide"><label htmlFor="settings-review">Google review link</label>
+      <input id="settings-review" placeholder="https://…" value={form.reviewLink || ''} disabled={!isAdmin}
+        onChange={(e) => set({ reviewLink: e.target.value || null })} /></div>
     </div>
     <div>
       {form.hours.map((h) => (
         <div className="row" key={h.day}><span>{dayNames[h.day]}</span>
           <label><input type="checkbox" checked={!h.closed} disabled={!isAdmin}
             onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, closed: !e.target.checked } : x) })} /> open</label>
+          <label className="time-field"><span>Opens</span>
           <input type="time" aria-label={`${dayNames[h.day]} opening time`} value={h.open} disabled={!isAdmin || h.closed}
-            onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, open: e.target.value } : x) })} />
+            onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, open: e.target.value } : x) })} /></label>
+          <label className="time-field"><span>Closes</span>
           <input type="time" aria-label={`${dayNames[h.day]} closing time`} value={h.close} disabled={!isAdmin || h.closed}
-            onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, close: e.target.value } : x) })} />
+            onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, close: e.target.value } : x) })} /></label>
         </div>
       ))}
     </div>
@@ -3636,14 +3898,16 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
     {users.map((u) => (
       <div className="row" key={u.id}><span>{u.email}</span><span>{u.role}</span></div>
     ))}
-    {isAdmin && <div className="composer">
-      <input aria-label="Teammate email" placeholder="Teammate email" type="email"
-        value={email} onChange={(e) => setEmail(e.target.value)} />
-      <select aria-label="Teammate role" value={role}
+    {isAdmin && <div className="form-grid team-invite">
+      <div className="field"><label htmlFor="team-email">Teammate email</label>
+      <input id="team-email" placeholder="staff@business.in" type="email"
+        value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+      <div className="field"><label htmlFor="team-role">Teammate role</label>
+      <select id="team-role" value={role}
         onChange={(e) => setRole(e.target.value as 'admin' | 'agent')}>
         <option value="agent">Agent</option>
         <option value="admin">Admin</option>
-      </select>
+      </select></div>
       <button disabled={!email.includes('@')} onClick={invite}>Invite teammate</button>
     </div>}
     {lastToken && <p className="muted">Invite token (copy now): <code>{lastToken}</code><br />
@@ -3653,7 +3917,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
         <span>{i.email}</span><span>{i.role}</span><span>{i.status}</span>
         <span className="muted">expires {i.expiresAt.slice(0, 10)}</span>
         {isAdmin && i.status === 'pending' && (
-          <span className="actions"><button className="ghost" onClick={() => revoke(i.id)}>Revoke</button></span>
+          <span className="actions"><IconBtn icon="ban" tone="danger" label={`Revoke invite for ${i.email}`} onClick={() => revoke(i.id)} /></span>
         )}
       </div>
     ))}
@@ -3763,10 +4027,11 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
       <strong>Connect WhatsApp</strong>
       <p className="muted">Opens Meta embedded signup. You keep ownership of your number and data.
         Set a 6-digit PIN for number registration (never stored by Akspira).</p>
-      <div className="composer">
-        <input aria-label="6-digit PIN for number registration" placeholder="6-digit PIN" inputMode="numeric" autoComplete="off" maxLength={6} value={pin}
+      <div className="composer pin-row">
+        <div className="field"><label htmlFor="connect-pin">6-digit PIN for number registration</label>
+        <input id="connect-pin" placeholder="6 digits" inputMode="numeric" autoComplete="off" maxLength={6} value={pin}
           aria-invalid={pinInvalid}
-          onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} />
+          onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} /></div>
         <button onClick={connect} disabled={busy || !signup?.configured || pinInvalid}>
           {busy ? `Connecting… (${humanStatus(state.phase)})` : 'Connect WhatsApp'}
         </button>
