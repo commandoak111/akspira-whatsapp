@@ -1212,3 +1212,151 @@ section[id]{scroll-margin-top:130px}
 @media (min-width:861px){.thread-back{display:none!important}}
 .topbar-search{max-width:280px}
 @media (max-width:720px){.reply-row button{padding:10px 14px}}
+
+/* ============================================================
+   Scroll + window-fit repair 2026-12-29 (Karuna: scrolling dead
+   on top of inbox chat list, content must fit the window).
+   Root causes: document scrolled while inbox used
+   height:calc(100dvh-196px)+min-height:540px (taller than short
+   windows), and overscroll-behavior:contain on inner lists
+   trapped wheel/touch when the list itself could not scroll.
+   Architecture now: fixed 100dvh shell, ONE main scroller
+   (.main-wrap, topbar sticky inside it so wheel over the header
+   still scrolls), inbox panes are the scrollers with sticky
+   tools/head/composer so wheel anywhere in a pane scrolls it.
+   ============================================================ */
+html,body,#root{height:100%}
+body{overflow:hidden;overscroll-behavior:auto}
+.shell{height:100vh;height:100dvh;min-height:0;overflow:hidden}
+.main-wrap{flex:1;min-width:0;min-height:0;height:100%;overflow-y:auto;overflow-x:hidden;
+  overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#dcc9b8 transparent;
+  -webkit-overflow-scrolling:touch}
+.main-wrap::-webkit-scrollbar{width:8px}
+.main-wrap::-webkit-scrollbar-thumb{background:#dcc9b8;border-radius:999px}
+.topbar{flex:none}
+.page{flex:none;min-height:0}
+.page>*{flex:none;min-width:0}
+/* Sidebar: whole column scrolls (wheel over brand/user works),
+   brand + user card stick to top/bottom. */
+aside{height:auto;min-height:0;overflow-y:auto;overflow-x:hidden;
+  overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#dcc9b8 transparent}
+aside nav{flex:none;min-height:0;overflow:visible;overscroll-behavior:auto}
+.brand{position:sticky;top:-14px;z-index:2;background:var(--sidebar);padding-top:14px;margin-top:-14px}
+.side-user{position:sticky;bottom:-12px;z-index:2;background:var(--sidebar);
+  padding-bottom:12px;margin-bottom:-12px;margin-top:auto}
+/* Horizontal strips/tables: contain sideways, never trap vertical. */
+.table-wrap,table,.tabs,.chip-row,.actions,.segmented{
+  overscroll-behavior-x:contain;overscroll-behavior-y:auto;touch-action:pan-x pan-y}
+.table-wrap{-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.cmd-menu,.user-menu{max-height:min(62dvh,440px);overflow-y:auto;overscroll-behavior:contain;
+  scrollbar-width:thin}
+textarea{max-height:42dvh;overflow-y:auto}
+.toast-stack{max-height:calc(100dvh - 32px);overflow:hidden}
+/* Auth fits short windows by scrolling its own column. */
+.auth-wrap{height:100vh;height:100dvh;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.auth-main{min-height:0}
+@media (max-height:640px){.auth-main{place-items:start center;padding-top:18px}}
+
+/* ---- Inbox: exact window fit, pane-level scrolling ---- */
+.main-wrap:has(.inbox-page){overflow:hidden;display:flex;flex-direction:column}
+.page:has(.inbox-page){flex:1 1 auto;min-height:0;overflow:hidden;display:flex;
+  flex-direction:column;padding-top:16px;padding-bottom:16px}
+.page>.inbox-page{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+.inbox-page>*{flex:none;min-width:0}
+.inbox-page>.inbox-shell{flex:1 1 auto;min-height:0}
+.inbox-shell{height:auto;min-height:0;grid-template-rows:minmax(0,1fr)}
+.inbox-master{height:100%;min-height:0;overflow-y:auto;overflow-x:hidden;
+  overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#dcc9b8 transparent;
+  -webkit-overflow-scrolling:touch}
+.inbox-tools{position:sticky;top:0;z-index:5;background:#fffdf9}
+.thread-list{flex:none;min-height:0;overflow:visible;overscroll-behavior:auto;max-height:none}
+.thread-pane{height:100%;min-height:0;overflow-y:auto;overflow-x:hidden;
+  overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#dcc9b8 transparent;
+  -webkit-overflow-scrolling:touch}
+.thread-pane>*{flex:none;min-width:0}
+.thread-detail-head{position:sticky;top:0;z-index:6}
+.thread-pane .chat{flex:none;min-height:0;overflow:visible;overscroll-behavior:auto;max-height:none}
+.thread-pane>.empty-state{margin:auto}
+.composer-reply{position:sticky;bottom:10px;z-index:6}
+.template-send{max-height:none;overflow:visible}
+.inbox-master::-webkit-scrollbar,.thread-pane::-webkit-scrollbar{width:7px}
+.inbox-master::-webkit-scrollbar-thumb,.thread-pane::-webkit-scrollbar-thumb{
+  background:#dcc9b8;border-radius:999px}
+
+/* ---- Modals / More sheet: sheet scrolls, header+footer stick,
+   wheel over header/footer scrolls the body too ---- */
+.modal-overlay{overscroll-behavior:contain}
+.modal-sheet{display:block;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:#dcc9b8 transparent;-webkit-overflow-scrolling:touch}
+.modal-head{position:sticky;top:0;z-index:3}
+.modal-body{overflow:visible;min-height:0;padding-bottom:0}
+.more-sheet{overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin}
+.more-head{position:sticky;top:-14px;z-index:2;background:#fff;padding-top:24px;margin-top:-14px}
+
+/* Settings sub-nav sticks under the topbar inside the main scroller */
+.subnav{top:56px}
+section[id]{scroll-margin-top:124px}
+
+/* Short windows: compact chrome so content fits, nothing clipped */
+@media (max-height:800px) and (min-width:721px){
+  .page{padding-top:14px;padding-bottom:28px}
+  .page:has(.inbox-page){padding-top:10px;padding-bottom:10px}
+  .page-head{margin-bottom:10px}
+  .inbox-tools{padding:10px 12px;gap:7px}
+  .thread-detail-head{padding:9px 14px}
+  .thread-controls{padding:7px 14px}
+  .thread-pane .chat{padding:12px 16px}
+  .saved-replies{padding-top:6px}
+  .composer-reply{margin-top:6px;padding:8px 10px}
+  .reply-row textarea{min-height:38px}
+}
+@media (max-width:860px){
+  .inbox-shell{display:block;height:auto;min-height:0}
+  .inbox-master,.thread-pane{height:100%}
+  .page:has(.inbox-page){padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+  .inbox-page.has-thread .inbox-shell{height:auto}
+}
+@media (max-width:720px){
+  .shell{flex-direction:column}
+  aside{display:none}
+  .main-wrap{height:auto;flex:1}
+  .page{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
+  .page:has(.inbox-page){padding:10px 10px calc(84px + env(safe-area-inset-bottom))}
+  /* Bottom nav already says Inbox; reclaim the title row for chats */
+  .inbox-page .page-head{display:none}
+  .inbox-tools{padding:10px;gap:7px}
+  .subnav{top:104px}
+  section[id]{scroll-margin-top:164px}
+  .modal-sheet{max-height:94dvh}
+  .composer-reply{bottom:8px}
+}
+@media (max-width:400px){
+  .page{padding-left:12px;padding-right:12px}
+  .page:has(.inbox-page){padding-left:8px;padding-right:8px}
+  .topbar{padding-left:10px;padding-right:10px}
+}
+
+/* Fit audit follow-up: tables become labelled cards before columns
+   would need sideways scroll (768 tablet), chips wrap on phones. */
+@media (max-width:900px){
+  .table-wrap{border:0;background:transparent;box-shadow:none;overflow:visible}
+  .data-table,.data-table tbody,.data-table tr,.data-table td{display:block;width:100%}
+  .data-table thead{display:none}
+  .data-table tr{background:#fff;border:1px solid var(--line);border-radius:14px;
+    padding:8px 14px;margin-bottom:10px;box-shadow:var(--shadow)}
+  .data-table td{display:flex;align-items:center;justify-content:space-between;gap:16px;
+    padding:9px 0;border-bottom:1px solid #f5ecdf;text-align:right}
+  .data-table td:last-child{border-bottom:0}
+  .data-table td::before{content:attr(data-label);flex:none;text-align:left;font-size:11px;
+    font-weight:760;letter-spacing:1px;text-transform:uppercase;color:var(--muted)}
+  .data-table td .cell-main{text-align:left}
+  .table-actions{justify-content:flex-end;flex-wrap:wrap}
+}
+@media (max-width:720px){
+  .chip-row{flex-wrap:wrap;overflow:visible;mask-image:none}
+  .actions{flex-wrap:wrap;overflow:visible;mask-image:none}
+}
+input[type="file"]{max-width:100%;width:100%;min-width:0}
+.actions label{min-width:0;max-width:100%}
+.thread-controls{position:sticky;top:68px;z-index:5}
+@media (max-width:860px){.thread-controls{top:72px}}

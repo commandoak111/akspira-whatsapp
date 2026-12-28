@@ -607,7 +607,8 @@ export default function App() {
     if (firstRouteRef.current) { firstRouteRef.current = false; return; }
     setMoreOpen(false);
     document.getElementById('main-content')?.focus({ preventScroll: true });
-    window.scrollTo({ top: 0 });
+    // Main column is the scroller now (fixed shell), not the document.
+    document.getElementById('main-wrap')?.scrollTo({ top: 0 });
   }, [route]);
   useEffect(() => {
     const on = (e: Event) => setSuspendedMsg(
@@ -690,7 +691,7 @@ export default function App() {
           </span>
         </div>
       </aside>
-      <div className="main-wrap">
+      <div className="main-wrap" id="main-wrap">
       <header className="topbar">
         <div className="topbar-project">
           <label className="topbar-label" htmlFor="project-select">Project</label>
@@ -1572,8 +1573,10 @@ function InboxPage({ projectId, projectName, onUnread, meEmail, isAdmin }: { pro
     void open(visibleConvs[0].id);
   }, [visibleConvs, selected, listLoading, projectId, filter, triage, debouncedSearch]); // eslint-disable-line
   useEffect(() => {
-    const el = chatRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    // Thread pane is the scroller (chat flows inside it); land on the
+    // latest message with the sticky composer visible.
+    const pane = paneRef.current; const chat = chatRef.current;
+    if (pane && chat) pane.scrollTop = chat.offsetTop + chat.scrollHeight;
   }, [thread?.messages.length, selected]);
 
   return (<section className={`inbox-page ${selected ? 'has-thread' : ''}`}>
@@ -2359,7 +2362,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     setForm({ name: `${t.name}_v2`.slice(0, 60), category: t.category, body: t.body, language: t.language || 'en' });
     setLabelText((t.paramLabels || []).join(' | '));
     setMsg(`Copied “${t.name}” into the form as ${t.name}_v2 — fix the wording, then Create and submit again.`);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    document.getElementById('main-wrap')?.scrollTo({ top: 0, behavior: 'smooth' });
   }
   return (<><PageHead route="templates" projectName={projectName} />
     <ErrorBanner message={error} onRetry={reload} />
