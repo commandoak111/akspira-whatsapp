@@ -380,7 +380,7 @@ export default function App() {
             bookings and campaigns all live inside a project.
           </EmptyState>
         )}
-        {effectiveRoute === 'dashboard' && <DashboardPage project={project} go={go} isAdmin={isAdmin} onCreateProject={isAdmin ? openCreateProject : undefined} />}
+        {effectiveRoute === 'dashboard' && <DashboardPage project={project} go={go} isAdmin={isAdmin} isOwner={me?.user.role === 'owner'} onCreateProject={isAdmin ? openCreateProject : undefined} />}
         {effectiveRoute === 'inbox' && <InboxPage projectId={project?.id || null} onUnread={setUnread} meEmail={me?.user.email || ''} isAdmin={isAdmin} />}
         {effectiveRoute === 'contacts' && <ContactsPage projectId={project?.id || null} isAdmin={isAdmin} />}
         {effectiveRoute === 'flows' && <FlowsPage projectId={project?.id || null} isAdmin={isAdmin} />}
@@ -574,8 +574,60 @@ function useData<T>(path: string | null, deps: unknown[] = []) {
   return { data, error, loading, reload: () => setNonce((n) => n + 1) };
 }
 
-function DashboardPage({ project, go, isAdmin, onCreateProject }: {
-  project: Project | null; go: (r: Route) => void; isAdmin: boolean; onCreateProject?: () => void;
+/** One-click mock demo data (owner only, not-connected projects).
+ *  Confirm modal first; server refuses connected projects and never sends. */
+function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () => void }) {
+  const [confirming, setConfirming] = useState<null | 'load' | 'reset'>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  if (project.metaConnected) return null;
+  async function run() {
+    setBusy(true); setErr(''); setMsg('');
+    try {
+      const r = await api<{ note: string; totals: Record<string, number> }>(
+        `/projects/${project.id}/demo-seed`,
+        { method: 'POST', body: { reset: confirming === 'reset' } });
+      setMsg(`${r.note} Contacts ${r.totals.contacts} · Bookings ${r.totals.bookings} · Campaigns ${r.totals.campaigns}.`);
+      setConfirming(null);
+      onLoaded?.();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'Demo data load failed. Please try again.');
+      setConfirming(null);
+    } finally { setBusy(false); }
+  }
+  return (
+    <div className="panel">
+      <strong>Demo data (mock)</strong>
+      <p className="muted">Load sample dental contacts, inbox chats, bookings, products and campaigns
+        into “{project.name}” to try every screen. No WhatsApp messages are sent.
+        Loading again adds no duplicates.</p>
+      <div className="chip-row">
+        <button type="button" disabled={busy} onClick={() => setConfirming('load')}>Load demo data</button>
+        <button type="button" className="ghost" disabled={busy} onClick={() => setConfirming('reset')}>Reset demo data</button>
+      </div>
+      {msg && <p className="muted" role="status">{msg}</p>}
+      <ErrorBanner message={err} />
+      {confirming && (
+        <Modal busy={busy} onClose={() => setConfirming(null)}
+          title={confirming === 'reset' ? 'Reset demo data?' : 'Load demo data?'}>
+          <p className="modal-desc">
+            {confirming === 'reset'
+              ? 'Demo booking dates and unread chats refresh to today. Your own data is not deleted, and no messages are sent.'
+              : `Sample dental demo data will be added to “${project.name}” (mock only, clearly labelled Demo). No WhatsApp messages are sent.`}
+          </p>
+          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={busy} onClick={() => setConfirming(null)}>Cancel</button>
+            <button type="button" disabled={busy} onClick={() => void run()}>
+              {busy ? 'Loading…' : confirming === 'reset' ? 'Reset demo data' : 'Load demo data'}
+            </button>
+          </div>
+        </Modal>)}
+    </div>);
+}
+
+function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
+  project: Project | null; go: (r: Route) => void; isAdmin: boolean; isOwner?: boolean; onCreateProject?: () => void;
 }) {
   const { data, error, loading, reload } = useData<Dashboard>('/dashboard');
   // Wave3: onboarding completeness.steps from the API (owner/admin only —
@@ -694,6 +746,7 @@ function DashboardPage({ project, go, isAdmin, onCreateProject }: {
     {isAdmin && (data?.billingAlerts || []).map((a, i) => (
       <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</p>
     ))}
+    {isOwner && project && <DemoSeedPanel project={project} onLoaded={reload} />}
     {isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
   </>);
 }
@@ -3278,6 +3331,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         <p className="muted">{onboarding?.nextStep || 'Use “Connect WhatsApp” below to link your business number through Meta. Until then the app is in mock mode and no real customer messages go out.'}</p>
       </div>
     )}
+    {data?.user.role === 'owner' && project && <DemoSeedPanel project={project} />}
     {project && <BusinessSettingsForm projectId={project.id} isAdmin={isAdmin} />}
     {isAdmin && <h3>WhatsApp connection — {project?.name || 'no project selected'} (embedded signup)</h3>}
     {!isAdmin && <p className="muted">WhatsApp connection, team invites and billing are managed by your workspace owner/admin.</p>}

@@ -37,6 +37,7 @@ import { BookingsService } from './modules/bookings.service.ts';
 import { TemplatePackService, bookingTemplateParams } from './modules/template-pack.service.ts';
 import type { Project } from './store/types.ts';
 import { assertMetaIdsAvailable, validateMetaId } from './modules/meta-ids.ts';
+import { seedDemoProject } from './modules/demo-seed.service.ts';
 
 /** Never expose encrypted Meta token (or any secret) via API. */
 export function publicProject(p: Project) {
@@ -716,6 +717,18 @@ export function createHandler(ctx: AppContext) {
           existing: r.existing.map((t) => ({ name: t.name, status: t.status })),
           note: 'Pack templates start pending; submit to Meta and wait for approval before sending.',
         });
+      }
+      if (seg[0] === 'projects' && seg[2] === 'demo-seed' && seg.length === 3 && method === 'POST') {
+        // One-click mock demo data. Owner only; service refuses
+        // connected projects and never sends WhatsApp.
+        ctx.auth.requireRole(auth, ['owner']);
+        const project = ctx.contacts.getProject(tenantId, seg[1]);
+        ctx.settings.ensure(project);
+        return json(200, seedDemoProject(
+          { store: ctx.store, templatePack: ctx.templatePack, savedReplies: ctx.savedReplies,
+            catalogue: ctx.catalogue, settings: ctx.settings,
+            contacts: ctx.contacts, wallet: ctx.wallet },
+          project, { actorEmail: auth.email, reset: body.reset === true }));
       }
       if (seg[0] === 'projects' && seg[2] === 'meta' && method === 'POST') {
         // Connect Meta: store waba/phone ids + ENCRYPTED token. Token never echoed back.
