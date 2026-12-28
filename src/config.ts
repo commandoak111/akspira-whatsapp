@@ -104,6 +104,8 @@ export interface AppConfig {
   lowBalanceThresholdPaise: number;
   /** Emails allowed to approve manual payments / assign plans / suspend (Akspira owner). */
   platformAdminEmails: string[];
+  /** One-time owner claim code (env) to register a platform-admin email. Null = claim disabled. */
+  platformOwnerClaimCode: string | null;
   /** HMAC secret for payment-provider webhooks. Null = webhook endpoint disabled. */
   paymentWebhookSecret: string | null;
   /** Slice 3 storage/email adapters (mock-safe defaults). */
@@ -250,6 +252,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     trialDays: Math.max(0, Number(env.TRIAL_DAYS ?? 14)),
     lowBalanceThresholdPaise: Math.max(0, Number(env.LOW_BALANCE_THRESHOLD_PAISE ?? 20_000)),
     platformAdminEmails: (env.PLATFORM_ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
+    platformOwnerClaimCode: normalizeSecret(env.PLATFORM_OWNER_CLAIM_CODE) || null,
     paymentWebhookSecret: normalizeSecret(env.PAYMENT_WEBHOOK_SECRET) || null,
     storageProvider: (env.STORAGE_PROVIDER || 'memory').toLowerCase(),
     s3Bucket: env.S3_BUCKET || null,

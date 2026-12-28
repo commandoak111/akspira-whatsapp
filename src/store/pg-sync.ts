@@ -144,7 +144,18 @@ export async function persistStoreToPg(
     for (const { def, rows } of batches) {
       for (const row of rows) {
         const upsert = buildUpsert(def.table, rowToColumns(def, row));
-        await q(upsert.text, upsert.params);
+        try {
+          await q(upsert.text, upsert.params);
+        } catch (e) {
+          // Tag table + Postgres SQLSTATE so a 503 is diagnosable from
+          // logs/response detail without leaking row values.
+          const code = (e as { code?: string })?.code || 'unknown';
+          const msg = e instanceof Error ? e.message : 'unknown';
+          const err = new Error(`persist ${def.table} failed [${code}]: ${msg}`);
+          (err as { code?: string }).code = code;
+          (err as { table?: string }).table = def.table;
+          throw err;
+        }
       }
     }
   };
@@ -211,8 +222,15 @@ export interface StorePersister {
 }
 
 /** Serialises persist/reload so concurrent requests cannot interleave upserts. */
-export function createPgPersister(pool: PgPoolLike, store: Store): StorePersister {
+export function createPgPersister(
+  pool: PgPoolLike, store: Store, opts: { loadedClean?: boolean } = {},
+): StorePersister {
   const tracker = new DirtyTracker();
+  // After loadStoreFromPg the in-memory rows ARE the DB state: mark them
+  // clean so the first mutation writes only its own rows, not a full
+  // re-upsert of every legacy row (one poisoned legacy row would
+  // otherwise 503 every write after each boot — register 2026-12-29).
+  if (opts.loadedClean) tracker.markClean(ENTITY_DEFS, store);
   let chain: Promise<unknown> = Promise.resolve();
   const enqueue = (fn: () => Promise<unknown>) => {
     const run = chain.then(fn, fn);

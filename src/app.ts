@@ -136,6 +136,7 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
     }),
     publicBaseUrl: config.publicBaseUrl, trialDays: config.trialDays,
     platformAdminEmails: config.platformAdminEmails,
+    platformOwnerClaimCode: config.platformOwnerClaimCode,
     // Invite quota: current users + pending invites must fit the plan.
     assertInviteQuota: (tenantId: string) => {
       const tenant = billing.tenant(tenantId);
@@ -303,7 +304,7 @@ export async function createContextAsync(
       ctx.store.walletBalances.set(e.projectId,
         (ctx.store.walletBalances.get(e.projectId) ?? 0) + e.amountPaise);
     }
-    ctx.persister = createPgPersister(pool, ctx.store);
+    ctx.persister = createPgPersister(pool, ctx.store, { loadedClean: true });
     logger.info('store.postgres_ready', { migrationsApplied: applied, rowsLoaded: loaded });
   }
   return ctx;
@@ -460,11 +461,18 @@ export function createHandler(ctx: AppContext) {
             logRequest();
             flush();
           })
-          .catch((e) => {
+          .catch(async (e) => {
             logger.error('store.persist_failed', { error: e instanceof Error ? e.message : 'unknown' });
+            // Discard the un-persisted in-memory mutation by reloading
+            // from Postgres, so a client retry does not collide with a
+            // phantom row (e.g. register retry -> email conflict).
+            await ctx.persister!.reload().catch(() => undefined);
             if (res.statusCode < 400) {
+              const detail = (e as { code?: string })?.code;
+              const table = (e as { table?: string })?.table;
               flush(503, JSON.stringify({
                 error: 'persistence_failed', requestId,
+                ...(detail ? { detail } : {}), ...(table ? { table } : {}),
                 message: 'Write could not be persisted; please retry. No success was recorded.',
               }));
             } else flush();

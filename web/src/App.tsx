@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { api, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT } from './api';
+import { api, ApiError, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT } from './api';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
   pollDelayMs, readyToExchange, signupReducer,
@@ -426,7 +426,8 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
     window.location.hash.split('?')[1] || '').get('token') || '';
   const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset' | 'invite'>(
     inviteTokenFromUrl ? 'invite' : 'login');
-  const [form, setForm] = useState({ tenantName: '', email: '', password: '', token: inviteTokenFromUrl, newPassword: '' });
+  const [form, setForm] = useState({ tenantName: '', email: '', password: '', token: inviteTokenFromUrl, newPassword: '', claimCode: '' });
+  const [showClaim, setShowClaim] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -454,7 +455,7 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
       } else if (mode === 'register') {
         saveSession(await api<Session>('/auth/register', {
           method: 'POST',
-          body: { tenantName: form.tenantName, email: form.email, password: form.password },
+          body: { tenantName: form.tenantName, email: form.email, password: form.password, ...(form.claimCode ? { claimCode: form.claimCode } : {}) },
         }));
         onAuthed();
       } else if (mode === 'forgot') {
@@ -476,7 +477,10 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
         setNotice('Password reset done. Login with the new password.');
         setMode('login');
       }
-    } catch (e) { setError(e instanceof Error ? e.message : 'Something failed'); }
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'platform_admin_reserved') setShowClaim(true);
+      setError(e instanceof Error ? e.message : 'Something failed');
+    }
     finally { setBusy(false); }
   }
 
@@ -499,6 +503,8 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
           <input id="auth-business" autoComplete="organization" placeholder="e.g. Sri Dental Care" value={form.tenantName} onChange={set('tenantName')} /></>}
         {mode !== 'reset' && <><label htmlFor="auth-email">Email</label>
           <input id="auth-email" autoComplete="email" placeholder="you@business.in" type="email" inputMode="email" value={form.email} onChange={set('email')} /></>}
+        {mode === 'register' && showClaim && <><label htmlFor="auth-claim">Owner claim code</label>
+          <input id="auth-claim" autoComplete="one-time-code" placeholder="Code from server settings" value={form.claimCode} onChange={set('claimCode')} /></>}
         {(mode === 'login' || mode === 'register') && <><label htmlFor="auth-password">Password</label>
           <input id="auth-password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder="Minimum 8 characters" type="password" value={form.password}
             onChange={set('password')} /></>}

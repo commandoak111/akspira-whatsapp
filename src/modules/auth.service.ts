@@ -1,4 +1,4 @@
-import { createHash, randomUUID, randomBytes } from 'node:crypto';
+import { createHash, randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Store } from '../store/store.ts';
 import type { Role, Tenant, User, UserInvite } from '../store/types.ts';
 import { AppError, badRequest, conflict, forbidden, unauthorized } from '../core/errors.ts';
@@ -40,6 +40,11 @@ export interface AuthOptions {
    * seeded, nobody can claim it via the API — deliberate fail-closed.
    */
   platformAdminEmails?: string[];
+  /** Env one-time claim code: register() with a platform-admin email is
+   *  allowed only when input.claimCode matches (constant-time). Unset =
+   *  admin emails stay unregistrable (fail-closed). Remove the env var
+   *  after the owner account exists. */
+  platformOwnerClaimCode?: string | null;
 }
 
 /**
@@ -60,6 +65,7 @@ export class AuthService {
   trialDays: number;
   assertInviteQuota?: (tenantId: string) => void;
   platformAdminEmails: string[];
+  platformOwnerClaimCode: string | null;
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>();
   private resetRequests = new Map<string, number[]>();
   private dummyHash: string | null = null;
@@ -72,6 +78,7 @@ export class AuthService {
     this.trialDays = opts.trialDays ?? 14;
     this.assertInviteQuota = opts.assertInviteQuota;
     this.platformAdminEmails = (opts.platformAdminEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean);
+    this.platformOwnerClaimCode = opts.platformOwnerClaimCode?.trim() || null;
   }
 
   isPlatformAdminEmail(email: string): boolean {
@@ -81,8 +88,16 @@ export class AuthService {
   /** Block creating an account for a platform-admin email via any API path. */
   assertNotPlatformAdminEmail(email: string): void {
     if (this.isPlatformAdminEmail(email)) {
-      throw forbidden('This email is reserved for the Akspira platform owner and cannot be registered or invited. Contact Akspira support.');
+      throw new AppError(403, 'platform_admin_reserved',
+        'This email is reserved for the Akspira platform owner. Enter the owner claim code to register it, or use a different email.');
     }
+  }
+
+  private claimCodeOk(code: unknown): boolean {
+    if (!this.platformOwnerClaimCode || typeof code !== 'string' || !code) return false;
+    const a = Buffer.from(code.trim());
+    const b = Buffer.from(this.platformOwnerClaimCode);
+    return a.length === b.length && timingSafeEqual(a, b);
   }
 
   private pruneMap<K, V>(map: Map<K, V>): void {
@@ -93,7 +108,7 @@ export class AuthService {
     }
   }
 
-  register(input: { tenantName: string; email: string; password: string; plan?: string },
+  register(input: { tenantName: string; email: string; password: string; plan?: string; claimCode?: string },
     opts: { allowPlatformAdminEmail?: boolean } = {}) {
     if (typeof input?.tenantName !== 'string' || typeof input?.email !== 'string'
       || typeof input?.password !== 'string') {
@@ -104,7 +119,8 @@ export class AuthService {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
     if (input.password.length < 8) throw badRequest('Password must be at least 8 characters');
     if (input.password.length > PASSWORD_MAX_LENGTH) throw badRequest(`Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
-    if (!opts.allowPlatformAdminEmail) this.assertNotPlatformAdminEmail(email);
+    if (!opts.allowPlatformAdminEmail && this.isPlatformAdminEmail(email)
+      && !this.claimCodeOk(input.claimCode)) this.assertNotPlatformAdminEmail(email);
     if ([...this.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
     // Slice 3: plan is server-controlled. Registration ALWAYS lands on the
     // Starter trial; a client-supplied plan is ignored (no self-upgrade).
