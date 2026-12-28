@@ -998,3 +998,10 @@ section[id]{scroll-margin-top:130px}
   .wallet-chip{padding:7px 9px;font-size:12px}
   .topbar-project select{min-width:0}
 }
+.wallet-chip strong{margin-left:5px}
+@media (max-width:720px){
+  .row{align-items:stretch;text-align:left}
+  .row>span:first-child{font-size:11px;font-weight:750;letter-spacing:1.1px;
+    text-transform:uppercase;color:var(--muted)}
+  .row>.row-main>strong{font-size:14px;letter-spacing:0;text-transform:none;color:var(--ink)}
+}
