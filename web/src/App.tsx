@@ -73,13 +73,12 @@ function IconBtn({ icon, label, onClick, disabled, tone, busy }: {
 }
 
 /** Consistent page header: breadcrumb, title, one-line purpose. */
-function PageHead({ route, projectName, actions }: {
+function PageHead({ route, projectName: _projectName, actions }: {
   route: Route; projectName?: string | null; actions?: ReactNode;
 }) {
   const m = NAV_META[route];
   return (<header className="page-head">
     <div className="page-head-text">
-      <p className="breadcrumb">{projectName || 'Akspira WhatsApp'}<span aria-hidden="true"> / </span><span>{m.label}</span></p>
       <h2>{m.title}</h2>
       <p className="page-desc">{m.desc}</p>
     </div>
@@ -116,6 +115,45 @@ const statusTone = (st: string): 'ok' | 'warn' | 'danger' | 'neutral' =>
   : /pending|draft|scheduled|queued|trial|mock/i.test(st) ? 'warn'
   : /rejected|failed|cancelled|inactive|out of stock|suspended|opted out/i.test(st) ? 'danger'
   : 'neutral';
+
+/** Shared pagination: consistent footer for every long list.
+ *  Filters/search live in the page; paging never clears them.
+ *  Page resets only when resetKey (search/filter/project) changes. */
+function usePagination(total: number, defaultSize: number, resetKey: string) {
+  const [page, setPage] = useState(1);
+  const [size, setSizeState] = useState(defaultSize);
+  const [seenKey, setSeenKey] = useState(resetKey);
+  if (seenKey !== resetKey) { setSeenKey(resetKey); setPage(1); }
+  const pages = Math.max(1, Math.ceil(total / size));
+  const safePage = Math.min(page, pages);
+  const start = total === 0 ? 0 : (safePage - 1) * size;
+  const end = Math.min(total, start + size);
+  const setSize = (n: number) => { setSizeState(n); setPage(Math.floor(start / n) + 1); };
+  return { page: safePage, setPage, size, setSize, pages, start, end };
+}
+function Pagination({ total, page, size, pages, start, end, setPage, setSize, sizes, label }: {
+  total: number; page: number; size: number; pages: number; start: number; end: number;
+  setPage: (n: number) => void; setSize: (n: number) => void; sizes: number[]; label: string;
+}) {
+  if (total === 0) return null;
+  const nums: number[] = [];
+  for (let n = Math.max(1, page - 2); n <= Math.min(pages, page + 2); n++) nums.push(n);
+  return (<nav className="pagination" aria-label={`${label} pagination`}>
+    <span className="pagination-range">{start + 1}–{end} of {total} {label}</span>
+    <span className="pagination-controls">
+      <label className="pagination-size">Per page
+        <select value={size} onChange={(e) => setSize(Number(e.target.value))} aria-label={`${label} per page`}>
+          {sizes.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select></label>
+      <button type="button" className="icon-btn" disabled={page <= 1} aria-label="Previous page"
+        title="Previous page" onClick={() => setPage(page - 1)}>‹</button>
+      {nums.map((n) => (<button key={n} type="button" aria-current={n === page ? 'page' : undefined}
+        className={`pagination-num${n === page ? ' active' : ''}`} onClick={() => setPage(n)}>{n}</button>))}
+      <button type="button" className="icon-btn" disabled={page >= pages} aria-label="Next page"
+        title="Next page" onClick={() => setPage(page + 1)}>›</button>
+    </span>
+  </nav>);
+}
 
 function useHashRoute(): [Route, (r: Route) => void] {
   const read = (): Route => {
@@ -1294,8 +1332,8 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
     {isAdmin && (data?.billingAlerts || []).map((a, i) => (
       <div key={i} className={a.severity === 'critical' ? 'error error-banner' : 'panel next-step'} role={a.severity === 'critical' ? 'alert' : undefined}><span>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</span></div>
     ))}
-    {isOwner && project && <DemoSeedPanel project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} />}
-    {isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
+    {isOwner && project && <details className="panel demo-details"><summary>Demo data (mock)</summary><DemoSeedPanel project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} /></details>}
+    {false && isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
   </>);
 }
 function Card({ label, value, hint, onClick, tone }: { label: string; value?: number | string; hint?: string; onClick?: () => void; tone?: 'alert' | 'warn' }) {
@@ -1357,12 +1395,13 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   const [detailsOpen, setDetailsOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1360);
   const [showEmoji, setShowEmoji] = useState(false);
   const [tplOpen, setTplOpen] = useState<boolean | null>(null);
+  const [listLimit, setListLimit] = useState(25);
 
   async function loadList() {
     // Wave3: search/filter on the server (search matches name, number, or
     // ANY message body). Client triage below stays as a safety net, and
     // 'needs-human' (botPaused OR unread) has no single server param.
-    const q = new URLSearchParams({ limit: '100' });
+    const q = new URLSearchParams({ limit: String(listLimit) });
     if (projectId) q.set('projectId', projectId);
     if (filter !== 'all') q.set('status', filter);
     if (debouncedSearch) q.set('search', debouncedSearch);
@@ -1389,7 +1428,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     loadList()
       .catch((e) => setListError(e instanceof Error ? e.message : 'Could not load conversations.'))
       .finally(() => setListLoading(false));
-  }, [projectId, filter, debouncedSearch, triage]); // eslint-disable-line
+  }, [projectId, filter, debouncedSearch, triage, listLimit]); // eslint-disable-line
   // /users is owner/admin only (403 for agents) — agents assign to self/unassigned.
   useEffect(() => { if (isAdmin) api<User[]>('/users').then(setUsers).catch(() => {}); }, [isAdmin]);
   useEffect(() => {
@@ -1668,11 +1707,11 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           <div className="segmented" role="group" aria-label="Conversation status filter">
             {(['open', 'closed', 'all'] as const).map((f) => (
               <button key={f} type="button" aria-pressed={filter === f}
-                className={filter === f ? 'active' : ''} onClick={() => setFilter(f)}>{humanStatus(f)}</button>
+                className={filter === f ? 'active' : ''} onClick={() => { setFilter(f); setListLimit(25); }}>{humanStatus(f)}</button>
             ))}
           </div>
           <select id="inbox-triage" className="inbox-triage" aria-label="Show chats" value={triage}
-            onChange={(e) => setTriage(e.target.value)}>
+            onChange={(e) => { setTriage(e.target.value); setListLimit(25); }}>
             <option value="all">All chats</option>
             <option value="needs-human">Needs human</option>
             <option value="unread">Unread</option>
@@ -1726,6 +1765,14 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
             When a customer messages your WhatsApp number, the chat appears here.
             Make sure the number is connected in Settings.
           </EmptyState>)}
+        {convs.length >= listLimit && (
+          <div className="inbox-load-more">
+            <span className="muted">Showing {visibleConvs.length} chats</span>
+            <label>Per page <select value={listLimit} aria-label="Chats per page"
+              onChange={(e) => setListLimit(Number(e.target.value))}>
+              {[25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
+            <button type="button" className="mini ghost" onClick={() => setListLimit((n) => n + 25)}>Load more</button>
+          </div>)}
         {!listLoading && visibleConvs.length === 0 && (debouncedSearch || triage !== 'all') && (
           <EmptyState title="No chats match this filter"
             action={<button className="ghost mini" onClick={() => { setSearch(''); setTriage('all'); }}>Clear search & filter</button>}>
@@ -2093,16 +2140,17 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
     finally { setRowBusy(''); }
   }
   const needle = search.trim().toLowerCase();
-  const rows = (data || []).filter((c) =>
+  const rowsAll = (data || []).filter((c) =>
     (!tagFilter || c.tags.includes(tagFilter)) &&
     (!needle || (c.name || '').toLowerCase().includes(needle)
       || c.waId.includes(needle.replace(/\D/g, '') || needle)
       || c.tags.join(' ').toLowerCase().includes(needle)));
+  const pg = usePagination(rowsAll.length, 10, `${projectId}|${search}|${tagFilter}`);
+  const rows = rowsAll.slice(pg.start, pg.end);
   return (<><PageHead route="contacts" projectName={projectName} actions={
-      <button className="btn-with-icon" onClick={() => document.getElementById('add-contact-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon d={ACTION_ICONS.plus} size={16} />Add contact</button>} />
+      <button className="btn-with-icon" onClick={() => { const d = document.getElementById('add-contact-panel') as HTMLDetailsElement | null; if (d) d.open = true; document.getElementById('add-contact-name')?.focus(); }}><Icon d={ACTION_ICONS.plus} size={16} />Add contact</button>} />
     <ErrorBanner message={error} onRetry={reload} />
-    <div className="panel create-panel">
-      <strong>Add one contact</strong>
+    <details className="panel create-panel" id="add-contact-panel"><summary>Add one contact</summary>
       <span className="muted"> Counter/walk-in customer — no CSV needed.</span>
       <div className="form-grid">
         <div className="field field-4"><label htmlFor="add-contact-name">Customer name</label>
@@ -2120,9 +2168,8 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
         <button className="field-4" onClick={addContact} disabled={addBusy || !addForm.phone.trim()}>
           {addBusy ? 'Saving…' : 'Add contact'}</button>
       </div>
-    </div>
-    <div className="panel create-panel">
-      <strong>Import contacts (CSV)</strong>
+    </details>
+    <details className="panel create-panel"><summary>Import contacts (CSV)</summary>
       <span className="muted"> One customer per line: name, phone, tags. Only import people who agreed to receive WhatsApp messages from your business — anyone who replies STOP is opted out automatically.</span>
       {!isAdmin && <p className="muted">Bulk import is owner/admin only. You can still add one contact above.</p>}
       <label htmlFor="contacts-csv" className="field-label">CSV data</label>
@@ -2156,12 +2203,12 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
           {importErrors(preview.report, 'will not be imported — fix them, then preview again')}
         </div>)}
       {report && importErrors(report, 'not imported — fix and re-import only these')}
-    </div>
+    </details>
     <div className="toolbar">
       <div className="field toolbar-search"><label htmlFor="contacts-search">Search contacts</label>
       <input id="contacts-search" type="search" placeholder="Name, phone number or tag…"
         value={search} onChange={(e) => setSearch(e.target.value)} /></div>
-      {data && <span className="muted toolbar-count">{rows.length} of {data.length} contacts · {data.filter((c) => c.optedIn).length} opted in</span>}
+      {data && <span className="muted toolbar-count">{rowsAll.length} of {data.length} contacts · {data.filter((c) => c.optedIn).length} opted in</span>}
     </div>
     <TagChips tags={tagCounts(data || [])} active={tagFilter} onPick={setTagFilter} allLabel="All tags" />
     {loading && !data && <SkeletonRows />}
@@ -2193,7 +2240,8 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
         Add one above, import your customer list, or wait — anyone who
         messages your WhatsApp number is saved here automatically.
       </EmptyState>)}
-    {!loading && data && data.length > 0 && rows.length === 0 && (
+    <Pagination total={rowsAll.length} {...pg} sizes={[10, 25, 50]} label="contacts" />
+    {!loading && data && data.length > 0 && rowsAll.length === 0 && (
       <EmptyState title="No contacts match"
         action={<button className="ghost mini" onClick={() => { setSearch(''); setTagFilter(''); }}>Clear search & tag</button>} />)}
     {editing && (
@@ -2370,8 +2418,7 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
   return (<><PageHead route="flows" projectName={projectName} />
     <ErrorBanner message={error || settingsError} onRetry={() => { reload(); loadSettings(); }} />
 
-    <div className="panel">
-      <strong>Start from a preset</strong>
+    <details className="panel"><summary>Start from a preset</summary>
       <span className="muted"> One tap fills services, greeting, hours and slots for your business type.
         Your business name, location and review link stay untouched; edit prices afterwards in Settings.</span>
       <div className="preset-grid">
@@ -2383,18 +2430,18 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
           </button>))}
       </div>
       {!isAdmin && <p className="muted">Presets change business settings, so only the workspace owner/admin can apply them.</p>}
-    </div>
+    </details>
 
     {settings && (
-      <div className="panel checklist">
-        <strong>Flow check — {blockers.length === 0 ? 'ready for customers ✓' : `${blockers.length} thing${blockers.length === 1 ? '' : 's'} to fix first`}</strong>
-        <ol>{checks.map((c) => (
+      <details className="panel checklist" open={blockers.length > 0}>
+        <summary>Flow check — {blockers.length === 0 ? 'ready for customers ✓' : `${blockers.length} thing${blockers.length === 1 ? '' : 's'} to fix first`}</summary>
+        <ol className="checklist-grid">{checks.map((c) => (
           <li key={c.label} className={c.ok ? 'done' : ''}>
             <span className="check" aria-hidden="true">{c.ok ? '✓' : c.warn ? '○' : '!'}</span>
             <span className="step-text"><strong>{c.label}</strong>
               {!c.ok && <span className="muted">{c.fix}</span>}</span>
           </li>))}</ol>
-      </div>)}
+      </details>)}
 
     {!loading && contacts && contacts.length === 0 && (
       <EmptyState title="Add a contact first">
@@ -2477,8 +2524,10 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
   const [busy, setBusy] = useState('');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
-  const visibleRows = rows.filter((t) => (statusFilter === 'all' || t.status === statusFilter)
+  const visibleAll = rows.filter((t) => (statusFilter === 'all' || t.status === statusFilter)
     && (!query.trim() || `${t.name} ${t.category} ${t.body}`.toLowerCase().includes(query.trim().toLowerCase())));
+  const pg = usePagination(visibleAll.length, 5, `${projectId}|${query}|${statusFilter}`);
+  const visibleRows = visibleAll.slice(pg.start, pg.end);
   const nameError = form.name && !/^[a-z0-9_]+$/.test(form.name)
     ? 'Template name: small letters, numbers and _ only (e.g. festive_offer). No spaces or capitals — Meta rejects those.'
     : rows.some((t) => t.name === form.name) ? 'A template with this name already exists in this project.' : '';
@@ -2519,14 +2568,14 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     setForm({ name: `${t.name}_v2`.slice(0, 60), category: t.category, body: t.body, language: t.language || 'en' });
     setLabelText((t.paramLabels || []).join(' | '));
     setMsg(`Copied “${t.name}” into the form as ${t.name}_v2 — fix the wording, then Create and submit again.`);
-    document.getElementById('tpl-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    { const d=document.getElementById('new-template-panel') as HTMLDetailsElement|null; if(d)d.open=true; document.getElementById('tpl-name')?.focus(); };
   }
   return (<><PageHead route="templates" projectName={projectName} actions={<>
       <button className="ghost btn-with-icon" onClick={sync} disabled={!!busy}><Icon d={ACTION_ICONS.refresh} size={16} />{busy === 'sync' ? 'Syncing…' : 'Sync from Meta'}</button>
-      {isAdmin && <button className="btn-with-icon" onClick={() => document.getElementById('tpl-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon d={ACTION_ICONS.plus} size={16} />New template</button>}
+      {isAdmin && <button className="btn-with-icon" onClick={() => { const d=document.getElementById('new-template-panel') as HTMLDetailsElement|null; if(d)d.open=true; document.getElementById('tpl-name')?.focus(); }}><Icon d={ACTION_ICONS.plus} size={16} />New template</button>}
     </>} />
     <ErrorBanner message={error} onRetry={reload} />
-    {isAdmin && <div className="panel create-panel"><strong>New template</strong>
+    {isAdmin && <details className="panel create-panel" id="new-template-panel"><summary>New template</summary>
       <span className="muted"> Status is set by Meta approval — it starts pending, never self-approved.</span>
       <div className="form-grid">
         <div className="field field-4"><label htmlFor="tpl-name">Template name (lowercase_with_underscores)</label>
@@ -2561,7 +2610,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
       <TemplateBubble body={form.body} labels={formLabels} />
       <div className="actions"><button onClick={create} disabled={!canCreate}>
         {busy === 'create' ? 'Creating…' : 'Create template'}</button></div>
-    </div>}
+    </details>}
     <div className="toolbar">
       <div className="field toolbar-search"><label htmlFor="tpl-search">Search templates</label>
         <input id="tpl-search" type="search" placeholder="Name, category or message…" value={query}
@@ -2571,7 +2620,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
           <button key={st} type="button" className={statusFilter === st ? 'active' : ''}
             aria-pressed={statusFilter === st} onClick={() => setStatusFilter(st)}>{humanStatus(st)}</button>))}
       </div>
-      <span className="toolbar-count">{visibleRows.length} of {rows.length} templates</span>
+      <span className="toolbar-count">{visibleAll.length} of {rows.length} templates</span>
       {isAdmin && <button className="ghost" disabled={!!busy} onClick={async () => {
         try {
           const r = await api<{ created: string[]; note: string }>(`/projects/${projectId}/template-pack/provision`, { method: 'POST', body: {} });
@@ -2584,7 +2633,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     <div role="list" aria-label="Templates">
     {visibleRows.map((t) => <div className="row row-template" role="listitem" key={t.id}>
       <span className="template-name"><strong>{t.name}</strong><small className="cell-sub">{humanStatus(t.category)}{t.language ? ` · ${t.language}` : ''}</small>
-      <Pill tone={statusTone(t.status)}>{humanStatus(t.status)}{t.status === 'approved' ? ' — ready' : t.status === 'pending' ? ' — waiting for Meta' : ''}</Pill></span>
+      <Pill tone={statusTone(t.status)}>{humanStatus(t.status)}{t.status === 'approved' ? ' — ready' : t.status === 'pending' ? '' : ''}</Pill></span>
       {t.status === 'rejected' && <span className="error">Meta rejected{t.rejectionReason ? `: ${t.rejectionReason}` : ' (no reason given)'} — clone it below, fix the wording, create and submit again.</span>}
       <TemplateBubble body={t.body} labels={labelsFor(t)} caption={labelsFor(t).length
         ? `Fill-ins: ${labelsFor(t).map((l, i) => `{{${i + 1}}} ${l}`).join(' · ')}` : 'No fill-ins'} />
@@ -2595,6 +2644,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
           <button className="ghost btn-with-icon" onClick={() => clone(t)}><Icon d={ACTION_ICONS.copy} size={16} /> Clone &amp; fix</button>}
       </span></div>)}
     </div>
+    <Pagination total={visibleAll.length} {...pg} sizes={[5, 10, 20]} label="templates" />
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No templates yet for this project">
         {isAdmin
@@ -2623,6 +2673,8 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
   const [confirming, setConfirming] = useState<{ campaign: Campaign; action: 'send' | 'cancel';
     preview: CampaignPreview | null; previewError: string; loadingPreview: boolean } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [campQuery, setCampQuery] = useState('');
+  const [campStatus, setCampStatus] = useState('all');
 
   const chosen = projectTemplates.find((t) => t.id === form.templateId);
   const chosenLabels = labelsFor(chosen);
@@ -2737,11 +2789,15 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     <EstimateNote verified={p.metaRatesVerified ?? ratesVerified} warning={p.metaRatesWarning} />
     {p.estimateNote && <p className="muted">{p.estimateNote}</p>}
   </>); };
+  const visibleCampaigns = rows.filter((c) => (campStatus === 'all' || c.status === campStatus)
+    && (!campQuery.trim() || c.name.toLowerCase().includes(campQuery.trim().toLowerCase())));
+  const pg = usePagination(visibleCampaigns.length, 10, `${projectId}|${campQuery}|${campStatus}`);
+  const pagedCampaigns = visibleCampaigns.slice(pg.start, pg.end);
   const confirmPreview = confirming?.preview;
   const confirmCanSend = !!confirmPreview && confirmPreview.canSend && !confirmBusy;
   return (<><PageHead route="campaigns" projectName={projectName} />
     <ErrorBanner message={error} onRetry={reload} />
-    {isAdmin && <div className="panel create-panel"><strong>New campaign</strong>
+    {isAdmin && <details className="panel create-panel"><summary>New campaign</summary>
       <span className="muted"> Tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
       <div className="form-grid">
         <div className="field field-4"><label htmlFor="camp-name">Campaign name</label>
@@ -2801,17 +2857,28 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
         <label htmlFor="camp-test-number">Your own WhatsApp number for test-send</label>
         <input id="camp-test-number" placeholder="91…" inputMode="tel" value={testWaId} onChange={(e) => setTestWaId(e.target.value)} />
       </div>
-      <p className="muted">Tip: use “Test to my number” on a campaign to see the exact message on your own phone before sending to customers.</p></div>}
+      <p className="muted">Tip: use “Test to my number” on a campaign to see the exact message on your own phone before sending to customers.</p></details>}
     {preview && <div className="panel"><strong>Preview — {preview.template.name} ({humanStatus(preview.template.status)})</strong>
       {costBlock(preview)}
       {preview.sample.map((x) => <div className="row" key={x.contactId}><span>{x.name || `+${x.waId}`}</span>
         <TemplateBubble body={x.renderedBody} caption="As this customer receives it" /></div>)}
       {preview.sample.length === 0 && <p className="muted">No opted-in recipients in this audience.</p>}
     </div>}
+    <div className="toolbar">
+      <div className="field toolbar-search"><label htmlFor="camp-search">Search campaigns</label>
+        <input id="camp-search" type="search" placeholder="Campaign name…" value={campQuery}
+          onChange={(e) => setCampQuery(e.target.value)} /></div>
+      <div className="segmented" role="group" aria-label="Campaign status">
+        {['all','draft','sending','sent','cancelled'].map((st) => (
+          <button key={st} type="button" className={campStatus === st ? 'active' : ''}
+            aria-pressed={campStatus === st} onClick={() => setCampStatus(st)}>{humanStatus(st)}</button>))}
+      </div>
+      <span className="toolbar-count">{visibleCampaigns.length} of {rows.length} campaigns</span>
+    </div>
     {loading && !data && <SkeletonRows />}
-    {rows.length > 0 && (
+    {pagedCampaigns.length > 0 && (
     <DataTable caption="Campaigns" columns={['Campaign', 'Status', 'Audience & cost', 'Actions']}>
-    {rows.map((c) => {
+    {pagedCampaigns.map((c) => {
       const draftLike = ['draft', 'scheduled', 'paused'].includes(c.status);
       const sendable = ['draft', 'scheduled'].includes(c.status);
       const previewRecipients = c.previewRecipientCount ?? c.recipientCount;
@@ -2848,6 +2915,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
       </span></td></tr>;
     })}
     </DataTable>)}
+    <Pagination total={visibleCampaigns.length} {...pg} sizes={[5, 10, 20]} label="campaigns" />
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No campaigns yet for this project">
         Campaigns send an approved template to opted-in contacts only, and
@@ -2908,7 +2976,9 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
     description: string; imageUrl: string; availability: string; active: boolean } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [query, setQuery] = useState('');
-  const visibleProducts = (data || []).filter((x) => !query.trim() || `${x.name} ${x.retailerId} ${x.description || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const visibleAll = (data || []).filter((x) => !query.trim() || `${x.name} ${x.retailerId} ${x.description || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const pg = usePagination(visibleAll.length, 10, `${projectId}|${query}`);
+  const visibleProducts = visibleAll.slice(pg.start, pg.end);
   const refreshAll = () => { reload(); reloadReadiness(); };
 
   async function catalogAct(action: 'sync' | 'pull') {
@@ -2996,7 +3066,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
               </li>))}</ol></details>}
       </div>)}
     {isAdmin ? (
-    <div className="panel create-panel"><strong>Add product</strong>
+    <details className="panel create-panel"><summary>Add product</summary>
       <div className="form-grid">
         <div className="field field-3"><label htmlFor="product-sku">SKU (retailer id)</label>
         <input id="product-sku" placeholder="e.g. dental-cleaning" value={form.retailerId} onChange={(e) => setForm({ ...form, retailerId: e.target.value })} /></div>
@@ -3020,7 +3090,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
       {priceInvalid && <p className="field-error" role="alert">Price must be ₹0 or more (₹0 works for a free consultation/item).</p>}
       {report && <p className="muted">Sync: {Object.entries(report.byStatus).map(([k, v]) => `${k}=${v}`).join(' · ')}
         {report.lastSyncedAt ? ` · last ${report.lastSyncedAt}` : ''}</p>}
-      </div>
+      </details>
     ) : (
     <div className="panel">
       <strong>Products are managed by your workspace owner/admin</strong>
@@ -3031,7 +3101,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
       <div className="field toolbar-search"><label htmlFor="products-search">Search products</label>
         <input id="products-search" type="search" placeholder="Name, SKU or description…" value={query}
           onChange={(e) => setQuery(e.target.value)} /></div>
-      <span className="toolbar-count">{visibleProducts.length} of {(data || []).length} products</span>
+      <span className="toolbar-count">{visibleAll.length} of {(data || []).length} products</span>
     </div>
     {loading && !data && <SkeletonRows />}
     {visibleProducts.length > 0 && (
@@ -3058,6 +3128,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
         : <span className="muted">—</span>}</td>
     </tr>)}
     </DataTable>)}
+    <Pagination total={visibleAll.length} {...pg} sizes={[10, 25, 50]} label="products" />
     {!loading && data && data.length === 0 && (
       <EmptyState title="No products yet">
         {isAdmin
@@ -3159,7 +3230,11 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Retry failed'); }
     finally { setRetryBusy(''); }
   }
-  const days = Object.keys(data?.messages.byDay || {}).sort().slice(-14);
+  const allDays = Object.keys(data?.messages.byDay || {}).sort();
+  const dayPg = usePagination(allDays.length, 7, `${projectId}|${preset}|${custom.from}|${custom.to}`);
+  const days = allDays.slice(dayPg.start, dayPg.end);
+  const failPg = usePagination(failed.length, 10, `${projectId}|${preset}`);
+  const pagedFailed = failed.slice(failPg.start, failPg.end);
   if (!isAdmin) return (<><PageHead route="reports" projectName={projectName} />
     <EmptyState title="Reports are owner/admin only">
       Message, wallet and billing reports are hidden for agent accounts.
@@ -3205,7 +3280,7 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
             : ` Billing check ${rs(data.reconciliation.differencePaise)} — Akspira support kitta kelunga.`}</p>
       </div>)}
     {loading && !data ? <SkeletonCards count={6} /> : (
-    <div className="cards">
+    <div className="cards reports-cards">
       <Card label="Messages received" value={data?.messages.inbound} hint={periodLabel} />
       <Card label="Messages sent" value={data?.messages.outbound} hint="Bot + staff + campaigns" />
       <Card label="Failed messages" value={data?.messages.failed} hint="Retry below" tone={data && data.messages.failed > 0 ? 'alert' : undefined} />
@@ -3226,7 +3301,8 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
         <td data-label="Sent" className="cell-amount">{data?.messages.byDay[day].outbound}</td></tr>
     ))}
     </DataTable>)}
-    {!loading && days.length === 0 && (
+    <Pagination total={allDays.length} {...dayPg} sizes={[7, 14, 30]} label="days" />
+    {!loading && allDays.length === 0 && (
       <EmptyState title="No message activity in this period">
         Try a wider period above. Once customers start messaging your number,
         daily counts appear here.
@@ -3234,7 +3310,7 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
     <h3>Failed messages — retry centre</h3>
     {failed.length > 0 && (
     <DataTable caption="Failed messages" columns={['Customer', 'Message', 'Error', 'Actions']}>
-    {failed.map((m) => (
+    {pagedFailed.map((m) => (
       <tr key={m.id}>
         <td data-label="Customer"><strong>{m.contactName || (m.contactWaId ? `+${m.contactWaId}` : 'Customer')}</strong>
           <small className="cell-sub">{humanStatus(m.type)} · {humanStatus(m.category)} · {fmtWhen(m.createdAt)}</small></td>
@@ -3248,7 +3324,10 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
       </tr>
     ))}
     </DataTable>)}
+    <Pagination total={failed.length} {...failPg} sizes={[10, 25, 50]} label="failed messages" />
     {!loading && failed.length === 0 && (
+      <p className="muted empty-strip">No failed messages — every message went through.</p>)}
+    {false && !loading && failed.length === 0 && (
       <EmptyState title="No failed messages">
         Every message went through. If one fails (wrong number, template
         issue, low wallet), it appears here with a retry option.
@@ -3316,7 +3395,12 @@ function BillingPage({ projectId, projectName, isAdmin }: {
     setPendingOrder(null);
   }
   const topupValid = Number.isFinite(Number(topupRs)) && Number(topupRs) >= 1;
-  const ledger = [...(wallet?.ledger || [])].reverse().slice(0, 15);
+  const ledgerAll = [...(wallet?.ledger || [])].reverse();
+  const ledgerPg = usePagination(ledgerAll.length, 10, `${projectId}|wallet`);
+  const ledger = ledgerAll.slice(ledgerPg.start, ledgerPg.end);
+  const ordersAll = data?.orders || [];
+  const ordersPg = usePagination(ordersAll.length, 10, `${projectId}|invoices`);
+  const orders = ordersAll.slice(ordersPg.start, ordersPg.end);
   const quotaLabel = (k: string) => humanStatus(k.replace(/PerMonth$/, ' / month'));
   if (!isAdmin) return (<><PageHead route="billing" projectName={projectName} />
     <EmptyState title="Billing is owner/admin only">
@@ -3341,9 +3425,6 @@ function BillingPage({ projectId, projectName, isAdmin }: {
         </p>
         <div className="billing-hero-actions">
           <button type="button" onClick={() => setTab('wallet')}>Top up wallet</button>
-          <button type="button" className="ghost" onClick={() => setTab('packages')}>
-            {data ? `${humanStatus(data.plan)} package` : 'Packages'}</button>
-          <button type="button" className="ghost" onClick={() => setTab('invoices')}>Invoices</button>
         </div>
       </div>
       <div className="billing-hero-side">
@@ -3435,7 +3516,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
           per project each IST calendar month are free —
           {' '}<strong>{wallet.serviceAllowance.remainingFree.toLocaleString('en-IN')} free remaining</strong>
           {' '}for {wallet.serviceAllowance.month}. After that, service replies debit the wallet.</p>}
-        <h3>Recent wallet activity</h3>
+        <h3>Wallet activity</h3>
         {ledger.length === 0 && <p className="muted">No wallet activity yet. Your first top-up (after Akspira approval) and every Meta debit/refund will appear here.</p>}
         {ledger.length > 0 && (
         <DataTable caption="Wallet ledger" columns={['Date', 'Category', 'Reason', 'Amount', 'Balance after']}>
@@ -3449,6 +3530,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
             <td data-label="Balance after" className="cell-amount muted">{rs(e.balanceAfterPaise)}</td>
           </tr>))}
         </DataTable>)}
+        <Pagination total={ledgerAll.length} {...ledgerPg} sizes={[10, 25, 50]} label="ledger entries" />
       </>}
     </div>
     {data && <div className="panel">
@@ -3492,7 +3574,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
     {loading && !data && <SkeletonRows />}
     {(data?.orders || []).length > 0 && (
     <DataTable caption="Invoices" columns={['Invoice', 'Type', 'Amount', 'Status', 'Date', 'Payment reference', 'Actions']}>
-    {(data?.orders || []).map((o) => (
+    {orders.map((o) => (
       <tr key={o.id}>
         <td data-label="Invoice"><strong>{o.invoiceNumber}</strong></td>
         <td data-label="Type">{o.kind === 'wallet_topup' ? 'Wallet top-up' : `Package${o.plan ? ` — ${humanStatus(o.plan)}` : ''}`}</td>
@@ -3510,6 +3592,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       </tr>
     ))}
     </DataTable>)}
+    <Pagination total={ordersAll.length} {...ordersPg} sizes={[10, 25, 50]} label="invoices" />
     {!loading && data && data.orders.length === 0 && (
       <EmptyState title="No invoices yet">
         When you choose a package or top up the wallet, the invoice appears
@@ -3551,10 +3634,11 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
   const [msg, setMsg] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const PAGE = 100;
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
-  async function load(offset = 0, filters = { actor, action, from, to }) {
-    const q = new URLSearchParams({ limit: String(PAGE), offset: String(offset) });
+  async function load(offset = 0, filters = { actor, action, from, to }, limit = pageSize) {
+    const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
     if (filters.actor) q.set('actor', filters.actor);
     if (filters.action) q.set('action', filters.action);
     // Date inputs are IST calendar days for this audience: from = start of
@@ -3564,9 +3648,9 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
     setLoading(true);
     try {
       const r = await api<{ total: number; entries: AuditEntry[] }>(`/audit?${q.toString()}`);
-      setEntries((prev) => (offset ? [...prev, ...r.entries] : r.entries));
+      setEntries(r.entries);
       setTotal(r.total);
-      setMsg(`${r.total} ${r.total === 1 ? 'entry' : 'entries'}${offset ? ` — showing ${offset + r.entries.length}` : ''}`);
+      setMsg(`${r.total} ${r.total === 1 ? 'entry' : 'entries'}`);
       setError('');
     } catch (e) { setError(e instanceof Error ? e.message : 'Audit log failed to load.'); }
     finally { setLoading(false); }
@@ -3579,12 +3663,13 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
   const hasFilters = !!(actor || action || from || to);
   const dateInvalid = !!from && !!to && from > to;
   function clearFilters() {
-    setActor(''); setAction(''); setFrom(''); setTo('');
+    setActor(''); setAction(''); setFrom(''); setTo(''); setPage(1);
     void load(0, { actor: '', action: '', from: '', to: '' });
   }
+  const auditPages = Math.max(1, Math.ceil(total / pageSize));
   return (<><PageHead route="audit" projectName={projectName} />
     <ErrorBanner message={error} onRetry={() => void load()} />
-    <form className="audit-toolbar" onSubmit={(e) => { e.preventDefault(); if (!dateInvalid) void load(); }}>
+    <form className="audit-toolbar" onSubmit={(e) => { e.preventDefault(); if (!dateInvalid) { setPage(1); void load(0); } }}>
       <div className="field"><label htmlFor="audit-person">Person</label>
         <select id="audit-person" value={actor} onChange={(e) => setActor(e.target.value)}>
           <option value="">Everyone</option>
@@ -3617,11 +3702,11 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
       <td data-label="Action">{humanStatus(e.action)}</td>
       <td data-label="Detail" className="cell-wrap">{e.detail}</td></tr>)}
     </DataTable>)}
-    {!loading && entries.length > 0 && entries.length < total && (
-      <div className="actions">
-        <button className="ghost" onClick={() => void load(entries.length)}>
-          Load more ({total - entries.length} older)</button>
-      </div>)}
+    <Pagination total={total} page={page} size={pageSize} pages={auditPages}
+      start={total === 0 ? 0 : (page - 1) * pageSize} end={Math.min(total, page * pageSize)}
+      sizes={[10, 25, 50, 100]} label="entries"
+      setPage={(n) => { setPage(n); void load((n - 1) * pageSize); }}
+      setSize={(n) => { setPageSize(n); setPage(1); void load(0, { actor, action, from, to }, n); }} />
     {!loading && entries.length === 0 && (
       <EmptyState title="No audit entries match"
         action={hasFilters ? <button className="ghost mini" onClick={clearFilters}>Clear filters</button> : undefined}>
@@ -3738,15 +3823,17 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
     || b.customerName.toLowerCase().includes(needle)
     || (b.serviceName || b.treatment).toLowerCase().includes(needle)
     || (phoneOf(b) || '').includes(needle.replace(/\D/g, '') || needle));
+  const pg = usePagination(visible.length, 10, `${projectId}|${filter}|${search}`);
+  const paged = visible.slice(pg.start, pg.end);
   const today = istToday(); const tomorrow = istAddDays(today, 1);
   const groups: Array<[string, Booking[]]> = filter === 'confirmed'
-    ? [['Today (IST)', visible.filter((b) => istDateKey(b.appointmentAt) === today)],
-       ['Tomorrow (IST)', visible.filter((b) => istDateKey(b.appointmentAt) === tomorrow)],
-       ['Upcoming', visible.filter((b) => istDateKey(b.appointmentAt) > tomorrow)
+    ? [['Today (IST)', paged.filter((b) => istDateKey(b.appointmentAt) === today)],
+       ['Tomorrow (IST)', paged.filter((b) => istDateKey(b.appointmentAt) === tomorrow)],
+       ['Upcoming', paged.filter((b) => istDateKey(b.appointmentAt) > tomorrow)
          .sort((a, b) => a.appointmentAt.localeCompare(b.appointmentAt))],
-       ['Past — still marked confirmed', visible.filter((b) => istDateKey(b.appointmentAt) < today)
+       ['Past — still marked confirmed', paged.filter((b) => istDateKey(b.appointmentAt) < today)
          .sort((a, b) => b.appointmentAt.localeCompare(a.appointmentAt))]]
-    : [['', [...visible].sort((a, b) => b.appointmentAt.localeCompare(a.appointmentAt))]];
+    : [['', [...paged].sort((a, b) => b.appointmentAt.localeCompare(a.appointmentAt))]];
   // Reminder readiness: a silent no-send is the failure mode to surface.
   const reminderTpl = templates.find((t) => t.purpose === 'reminder' || t.name === 'appointment_reminder');
   const reviewTpl = templates.find((t) => t.purpose === 'review' || t.name === 'review_request');
@@ -3781,8 +3868,8 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
   return (<><PageHead route="bookings" projectName={projectName} />
     <ErrorBanner message={error} onRetry={() => void load()} />
     {readiness.length > 0
-      ? <div className="panel readiness" role="alert"><strong>⚠ Reminder readiness</strong>
-          <ul>{readiness.map((r, i) => <li key={i}>{r}</li>)}</ul></div>
+      ? <details className="panel readiness"><summary>⚠ Reminder readiness — {readiness.length} issue{readiness.length === 1 ? '' : 's'}</summary>
+          <ul>{readiness.map((r, i) => <li key={i}>{r}</li>)}</ul></details>
       : settings && <p className="muted">✓ Reminder readiness: reminders on, template approved{wallet ? `, wallet ${rs(wallet.balancePaise)}` : ''}.</p>}
     <div className="booking-toolbar">
       <div className="segmented booking-filter" role="group" aria-label="Booking status filter">
@@ -3810,6 +3897,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
         </DataTable>
       </div>
     ))}
+    <Pagination total={visible.length} {...pg} sizes={[5, 10, 20]} label="bookings" />
     {!loading && visible.length === 0 && (
       <EmptyState title={search ? 'No bookings match your search' : `No ${filter} bookings for this project`}
         action={search ? <button className="ghost mini" onClick={() => setSearch('')}>Clear search</button>
@@ -4171,15 +4259,16 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
     }
   }
 
+  const [settingsTab, setSettingsTab] = useState<'business' | 'connection' | 'team'>('business');
   const busy = ['loading_sdk', 'awaiting_login', 'exchanging', 'polling'].includes(state.phase);
   const pinInvalid = pin.length > 0 && pin.length !== 6;
   return (<><PageHead route="settings" projectName={project?.name || null} />
-    <nav className="subnav" aria-label="Settings sections">
-      <a href="#settings-business">Business</a>
-      <a href="#settings-connection">WhatsApp connection</a>
-      <a href="#settings-team">Team</a>
-    </nav>
-    <section id="settings-business" aria-label="Business">
+    <div className="tabs" role="tablist" aria-label="Settings sections">
+      {([['business', 'Business'], ['connection', 'WhatsApp connection'], ['team', 'Team']] as const).map(([v, label]) => (
+        <button key={v} type="button" role="tab" aria-selected={settingsTab === v}
+          className={settingsTab === v ? 'active' : ''} onClick={() => setSettingsTab(v)}>{label}</button>))}
+    </div>
+    {settingsTab === 'business' && <section id="settings-business" aria-label="Business">
     <div className="facts-grid">
       <div className="fact"><span>Business</span><strong>{data?.tenant.name || '…'}</strong></div>
       <div className="fact"><span>Package</span><strong>{data ? humanStatus(data.tenant.plan) : '…'}</strong></div>
@@ -4191,10 +4280,10 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         <p className="muted">{onboarding?.nextStep || 'Use “Connect WhatsApp” below to link your business number through Meta. Until then the app is in mock mode and no real customer messages go out.'}</p>
       </div>
     )}
-    {data?.user.role === 'owner' && project && <DemoSeedPanel project={project} />}
+    {data?.user.role === 'owner' && project && <details className="panel demo-details"><summary>Demo data (mock)</summary><DemoSeedPanel project={project} /></details>}
     {project && <BusinessSettingsForm projectId={project.id} isAdmin={isAdmin} />}
-    </section>
-    <section id="settings-connection" aria-label="WhatsApp connection">
+    </section>}
+    {settingsTab === 'connection' && <section id="settings-connection" aria-label="WhatsApp connection">
     {isAdmin && <h3>WhatsApp connection — {project?.name || 'no project selected'} (embedded signup)</h3>}
     {!isAdmin && <p className="muted">WhatsApp connection, team invites and billing are managed by your workspace owner/admin.</p>}
     {isAdmin && <div className="facts-grid">
@@ -4255,9 +4344,9 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         </div>
       </div>
     )}
-    </section>
-    <section id="settings-team" aria-label="Team">
-    {isAdmin && <TeamPanel isAdmin={isAdmin} />}
-    </section>
+    </section>}
+    {settingsTab === 'team' && <section id="settings-team" aria-label="Team">
+    {isAdmin ? <TeamPanel isAdmin={isAdmin} /> : <p className="muted">Team invites are managed by your workspace owner/admin.</p>}
+    </section>}
   </>);
 }

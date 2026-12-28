@@ -17,8 +17,8 @@ test('modal focus: mount-once effect, danger focuses safe action', () => {
   assert.match(app, /Mount-once: inline onClose/);
   assert.match(app, /variant === 'danger' \? safe/);
 });
-test('modern primitives: pills, page-head actions, auth split, settings subnav', () => {
-  for (const needle of ['function Pill', 'page-head-actions', 'auth-brand', 'subnav',
+test('modern primitives: pills, page-head actions, auth split, settings tabs', () => {
+  for (const needle of ['function Pill', 'page-head-actions', 'auth-brand', 'settingsTab',
     'create-panel', 'dashboard-checklist', 'pw-toggle']) assert.ok(app.includes(needle), needle);
   for (const needle of ['.pill-ok', '.data-table', '.toolbar', '.form-grid', '.thumb'])
     assert.ok(css.includes(needle), needle);
