@@ -161,7 +161,7 @@ test('wave4 BUG-QA3: Pages _headers CSP/frame/HSTS/referrer/permissions, FB sign
   // Embedded signup SDK must keep working.
   assert.match(csp, /script-src 'self' https:\/\/connect\.facebook\.net/);
   assert.match(csp, /frame-src https:\/\/www\.facebook\.com https:\/\/web\.facebook\.com https:\/\/staticxx\.facebook\.com/);
-  assert.match(csp, /connect-src 'self' https:\/\/akspira-whatsapp-api\.onrender\.com https:\/\/api\.akspira\.in https:\/\/graph\.facebook\.com/);
+  assert.match(csp, /connect-src 'self' https:\/\/129\.203\.25\.100\.sslip\.io https:\/\/akspira-whatsapp-api\.onrender\.com https:\/\/api\.akspira\.in https:\/\/graph\.facebook\.com/);
   assert.match(csp, /frame-ancestors 'none'/);
   assert.match(csp, /object-src 'none'/);
   assert.doesNotMatch(csp, /script-src[^;]*'unsafe-inline'/);

@@ -307,7 +307,7 @@ test('teamB CSP: Pages _headers allows Embedded Signup popup, nothing broader', 
   assert.deepEqual(csp.get('frame-src'),
     ['https://www.facebook.com', 'https://web.facebook.com', 'https://staticxx.facebook.com']);
   assert.deepEqual(csp.get('connect-src'), [
-    "'self'", 'https://akspira-whatsapp-api.onrender.com', 'https://api.akspira.in',
+    "'self'", 'https://129.203.25.100.sslip.io', 'https://akspira-whatsapp-api.onrender.com', 'https://api.akspira.in',
     'https://graph.facebook.com', 'https://www.facebook.com', 'https://connect.facebook.net',
   ]);
   assert.ok(csp.get('img-src')?.includes('https://staticxx.facebook.com'));
