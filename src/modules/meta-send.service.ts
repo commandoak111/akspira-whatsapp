@@ -177,7 +177,9 @@ export class MetaSendService {
       .filter((m) => m.tenantId === tenantId && m.direction === 'out' && m.status === 'failed'
         && (!opts.projectId || m.projectId === opts.projectId))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, Math.min(200, Math.max(1, opts.limit ?? 50)))
+      // NaN limit (?limit=abc) defaults to 50, never an empty list.
+      .slice(0, Number.isFinite(opts.limit)
+        ? Math.min(200, Math.max(1, Math.floor(opts.limit!))) : 50)
       .map((m) => {
         const contact = this.store.contacts.get(m.contactId);
         return {

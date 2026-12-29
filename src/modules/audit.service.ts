@@ -14,8 +14,12 @@ export class AuditService {
     const to = filter.to ? Date.parse(filter.to) : null;
     if (filter.from && Number.isNaN(from)) throw badRequest('from must be a valid date/time');
     if (filter.to && Number.isNaN(to)) throw badRequest('to must be a valid date/time');
-    const limit = Math.min(500, Math.max(1, Math.floor(filter.limit || 100)));
-    const offset = Math.max(0, Math.floor(filter.offset || 0));
+    // Clamp: NaN -> default 100, huge/Infinity -> 500, negative -> 1.
+    const limit = Number.isFinite(filter.limit)
+      ? Math.min(500, Math.max(1, Math.floor(filter.limit!)))
+      : filter.limit === Number.POSITIVE_INFINITY ? 500 : 100;
+    const offset = Number.isFinite(filter.offset)
+      ? Math.max(0, Math.floor(filter.offset!)) : 0;
     const matched = this.store.audit
       .filter((e) => e.tenantId === tenantId)
       .filter((e) => !filter.actor || e.actor.toLowerCase().includes(filter.actor.toLowerCase()))

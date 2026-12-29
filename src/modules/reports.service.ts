@@ -3,6 +3,7 @@ import type { MessageCategory } from '../store/types.ts';
 import { badRequest } from '../core/errors.ts';
 import { csvEscape } from './contacts-csv.ts';
 import { istMonthKey } from './wallet.service.ts';
+import { isValidTimezone } from './business-settings.service.ts';
 
 export interface ReportRange { from?: string; to?: string; projectId?: string; timezone?: string }
 
@@ -47,6 +48,11 @@ export class ReportsService {
     if (range.from && Number.isNaN(from)) throw badRequest('from must be a valid date/time');
     if (range.to && Number.isNaN(to)) throw badRequest('to must be a valid date/time');
     if (from > to) throw badRequest('from must be before to');
+    // Invalid timezone is a 400, not a silent UTC fallback: day buckets
+    // in the wrong timezone make the report quietly wrong.
+    if (range.timezone !== undefined && !isValidTimezone(range.timezone)) {
+      throw badRequest(`timezone must be a valid IANA name, got "${range.timezone}"`);
+    }
     const inRange = (iso: string) => {
       const t = new Date(iso).getTime();
       return t >= from && t <= to;

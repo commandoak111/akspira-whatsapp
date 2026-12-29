@@ -48,42 +48,84 @@ function cleanServices(raw: unknown): BusinessService[] {
   if (!Array.isArray(raw)) throw badRequest('services must be an array');
   if (raw.length > 30) throw badRequest('services: max 30 items');
   return raw.map((s, i) => {
-    const svc = (s || {}) as Record<string, unknown>;
-    const name = String(svc.name || '').trim();
-    if (!name) throw badRequest(`services[${i}].name is required`);
+    if (!s || typeof s !== 'object' || Array.isArray(s)) {
+      throw badRequest(`services[${i}] must be an object`);
+    }
+    const svc = s as Record<string, unknown>;
+    if (typeof svc.name !== 'string' || !svc.name.trim()) {
+      throw badRequest(`services[${i}].name is required`);
+    }
+    const name = svc.name.trim();
     if (name.length > 80) throw badRequest(`services[${i}].name too long (max 80)`);
-    const pricePaise = svc.pricePaise !== undefined
-      ? Number(svc.pricePaise)
-      : Math.round(Number(svc.priceRupees ?? 0) * 100);
+    // Strict types, no coercion: "500" / null / true are not prices.
+    let pricePaise: number;
+    if (svc.pricePaise !== undefined) {
+      if (typeof svc.pricePaise !== 'number') throw badRequest(`services[${i}].pricePaise must be a number`);
+      pricePaise = svc.pricePaise;
+    } else if (svc.priceRupees !== undefined) {
+      if (typeof svc.priceRupees !== 'number') throw badRequest(`services[${i}].priceRupees must be a number`);
+      pricePaise = Math.round(svc.priceRupees * 100);
+    } else pricePaise = 0;
     if (!Number.isFinite(pricePaise) || pricePaise < 0 || pricePaise > 100_000_000) {
       throw badRequest(`services[${i}] price must be >= 0`);
     }
-    const duration = svc.durationMinutes === undefined ? undefined : Number(svc.durationMinutes);
-    if (duration !== undefined && (!Number.isFinite(duration) || duration < 5 || duration > 480)) {
-      throw badRequest(`services[${i}].durationMinutes must be 5-480`);
+    let duration: number | undefined;
+    if (svc.durationMinutes !== undefined) {
+      if (typeof svc.durationMinutes !== 'number'
+        || !Number.isFinite(svc.durationMinutes)
+        || svc.durationMinutes < 5 || svc.durationMinutes > 480) {
+        throw badRequest(`services[${i}].durationMinutes must be a number 5-480`);
+      }
+      duration = svc.durationMinutes;
+    }
+    if (svc.description !== undefined && typeof svc.description !== 'string') {
+      throw badRequest(`services[${i}].description must be a string`);
     }
     return {
       name, pricePaise: Math.round(pricePaise),
       ...(duration !== undefined ? { durationMinutes: Math.round(duration) } : {}),
-      ...(svc.description ? { description: String(svc.description).slice(0, 200) } : {}),
+      ...(svc.description ? { description: svc.description.slice(0, 200) } : {}),
     };
   });
 }
 
-function cleanHours(raw: unknown): DayHours[] {
+/**
+ * Merge a (possibly partial) hours patch onto the EXISTING week: days not
+ * mentioned keep their current open/close/closed instead of resetting to
+ * closed (previously patching Monday alone closed Tue-Sun). Fields not
+ * mentioned within a day also keep their current values.
+ */
+function cleanHours(raw: unknown, existing: DayHours[]): DayHours[] {
   if (!Array.isArray(raw)) throw badRequest('hours must be an array of {day, open, close, closed}');
-  const byDay = new Map<number, DayHours>();
+  const byDay = new Map<number, DayHours>(
+    existing.map((h) => [h.day, { ...h }]));
+  const seen = new Set<number>();
   for (const h of raw as Array<Record<string, unknown>>) {
-    const day = Number(h?.day);
-    if (!Number.isInteger(day) || day < 0 || day > 6) throw badRequest('hours[].day must be 0 (Sunday) to 6 (Saturday)');
-    const open = String(h.open || '10:00');
-    const close = String(h.close || '20:00');
+    if (!h || typeof h !== 'object' || Array.isArray(h)) {
+      throw badRequest('hours[] entries must be objects');
+    }
+    const day = h.day;
+    if (typeof day !== 'number' || !Number.isInteger(day) || day < 0 || day > 6) {
+      throw badRequest('hours[].day must be 0 (Sunday) to 6 (Saturday)');
+    }
+    if (seen.has(day)) throw badRequest(`hours has day ${day} twice`);
+    seen.add(day);
+    const prev = byDay.get(day) || { day, open: '10:00', close: '20:00', closed: true };
+    if (h.open !== undefined && typeof h.open !== 'string') throw badRequest('hours[].open must be a HH:MM string');
+    if (h.close !== undefined && typeof h.close !== 'string') throw badRequest('hours[].close must be a HH:MM string');
+    if (h.closed !== undefined && typeof h.closed !== 'boolean') throw badRequest('hours[].closed must be a boolean');
+    const open = h.open !== undefined ? h.open : prev.open;
+    const close = h.close !== undefined ? h.close : prev.close;
     if (!HHMM.test(open) || !HHMM.test(close)) throw badRequest('hours open/close must be HH:MM (24h)');
     if (open >= close) throw badRequest('hours open must be before close (overnight hours not supported yet)');
-    byDay.set(day, { day, open, close, closed: Boolean(h.closed) });
+    byDay.set(day, {
+      day, open, close,
+      closed: h.closed !== undefined ? h.closed : Boolean(prev.closed),
+    });
   }
   // Always store a full week so flow/booking checks never guess.
-  return [0, 1, 2, 3, 4, 5, 6].map((day) => byDay.get(day) || { day, open: '10:00', close: '20:00', closed: true });
+  return [0, 1, 2, 3, 4, 5, 6].map((day) => byDay.get(day)
+    || { day, open: '10:00', close: '20:00', closed: true });
 }
 
 export interface SettingsPatch {
@@ -143,58 +185,83 @@ export class BusinessSettingsService {
     const project = this.contacts.getProject(tenantId, projectId);
     const s = this.ensure(project);
     const canBook = planAllowsBooking(project.package);
-
-    // Plan gate first: Starter can never switch booking/reminders/review on.
-    if (!canBook && (patch.bookingEnabled === true || patch.remindersEnabled === true || patch.reviewEnabled === true)) {
-      throw planGateError('Booking/reminders');
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw badRequest('settings patch must be an object');
     }
+
+    // Atomic PATCH: validate EVERY field into `next` first (strict types,
+    // no coercion — "false"/0/null are not booleans, 123/null are not
+    // strings); the stored row changes only when the whole patch is valid.
+    // Previously fields applied one by one, so a patch that failed halfway
+    // left the earlier fields saved while the client saw an error.
+    const next: ProjectSettings = { ...s, services: s.services, hours: s.hours };
+    const strField = (value: unknown, field: string, max: number): string => {
+      if (typeof value !== 'string') throw badRequest(`${field} must be a string`);
+      return value.slice(0, max);
+    };
+    const boolField = (value: unknown, field: string): boolean => {
+      if (typeof value !== 'boolean') throw badRequest(`${field} must be a boolean`);
+      return value;
+    };
+    const numField = (value: unknown, field: string, min: number, max: number): number => {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+        throw badRequest(`${field} must be a number ${min}-${max}`);
+      }
+      return Math.round(value);
+    };
 
     if (patch.businessName !== undefined) {
-      const name = String(patch.businessName).trim();
+      const name = strField(patch.businessName, 'businessName', 120).trim();
       if (!name) throw badRequest('businessName is required');
-      s.businessName = name.slice(0, 120);
+      next.businessName = name;
     }
-    if (patch.greeting !== undefined) s.greeting = String(patch.greeting).slice(0, 500);
-    if (patch.services !== undefined) s.services = cleanServices(patch.services);
-    if (patch.location !== undefined) s.location = String(patch.location).slice(0, 500);
-    if (patch.timingsText !== undefined) s.timingsText = String(patch.timingsText).slice(0, 300);
-    if (patch.hours !== undefined) s.hours = cleanHours(patch.hours);
+    if (patch.greeting !== undefined) next.greeting = strField(patch.greeting, 'greeting', 500);
+    if (patch.services !== undefined) next.services = cleanServices(patch.services);
+    if (patch.location !== undefined) next.location = strField(patch.location, 'location', 500);
+    if (patch.timingsText !== undefined) next.timingsText = strField(patch.timingsText, 'timingsText', 300);
+    if (patch.hours !== undefined) next.hours = cleanHours(patch.hours, s.hours);
     if (patch.timezone !== undefined) {
-      const tz = String(patch.timezone).trim();
-      if (!isValidTimezone(tz)) throw badRequest(`timezone must be a valid IANA name, got "${tz}"`);
-      s.timezone = tz;
+      const tz = strField(patch.timezone, 'timezone', 100).trim();
+      if (!tz || !isValidTimezone(tz)) throw badRequest(`timezone must be a valid IANA name, got "${tz}"`);
+      next.timezone = tz;
     }
-    if (patch.bookingEnabled !== undefined) s.bookingEnabled = Boolean(patch.bookingEnabled) && canBook;
-    if (patch.remindersEnabled !== undefined) s.remindersEnabled = Boolean(patch.remindersEnabled) && canBook;
-    if (patch.reviewEnabled !== undefined) s.reviewEnabled = Boolean(patch.reviewEnabled) && canBook;
+    for (const field of ['bookingEnabled', 'remindersEnabled', 'reviewEnabled'] as const) {
+      if (patch[field] !== undefined) next[field] = boolField(patch[field], field) && canBook;
+    }
+    // Plan gate: Starter can never switch booking/reminders/review on.
+    if (!canBook && (patch.bookingEnabled === true || patch.remindersEnabled === true
+      || patch.reviewEnabled === true)) {
+      throw planGateError('Booking/reminders');
+    }
     if (patch.slotDurationMinutes !== undefined) {
-      const v = Number(patch.slotDurationMinutes);
-      if (!Number.isFinite(v) || v < 5 || v > 480) throw badRequest('slotDurationMinutes must be 5-480');
-      s.slotDurationMinutes = Math.round(v);
+      next.slotDurationMinutes = numField(patch.slotDurationMinutes, 'slotDurationMinutes', 5, 480);
     }
     if (patch.slotCapacity !== undefined) {
-      const v = Number(patch.slotCapacity);
-      if (!Number.isFinite(v) || v < 1 || v > 100) throw badRequest('slotCapacity must be 1-100');
-      s.slotCapacity = Math.round(v);
+      next.slotCapacity = numField(patch.slotCapacity, 'slotCapacity', 1, 100);
     }
     if (patch.humanHelpKeyword !== undefined) {
-      const kw = String(patch.humanHelpKeyword).trim().toLowerCase();
+      const kw = strField(patch.humanHelpKeyword, 'humanHelpKeyword', 100).trim().toLowerCase();
       if (!kw || kw.length > 30 || /\s/.test(kw)) throw badRequest('humanHelpKeyword must be one word (max 30 chars)');
       if (['stop', 'start', 'hi', 'menu', 'book'].includes(kw)) throw badRequest(`humanHelpKeyword cannot be "${kw}" (reserved)`);
-      s.humanHelpKeyword = kw;
+      next.humanHelpKeyword = kw;
     }
     if (patch.language !== undefined) {
-      if (!LANGUAGES.includes(patch.language as BusinessLanguage)) {
+      if (typeof patch.language !== 'string'
+        || !LANGUAGES.includes(patch.language as BusinessLanguage)) {
         throw badRequest(`language must be one of ${LANGUAGES.join(', ')}`);
       }
-      s.language = patch.language as BusinessLanguage;
+      next.language = patch.language as BusinessLanguage;
     }
     if (patch.reviewLink !== undefined) {
-      const link = patch.reviewLink ? String(patch.reviewLink).trim() : null;
+      if (patch.reviewLink !== null && typeof patch.reviewLink !== 'string') {
+        throw badRequest('reviewLink must be an https URL string or null');
+      }
+      const link = patch.reviewLink ? patch.reviewLink.trim() : null;
       if (link && !/^https:\/\//.test(link)) throw badRequest('reviewLink must be an https URL');
-      s.reviewLink = link;
+      next.reviewLink = link;
     }
-    s.updatedAt = this.store.now();
+    next.updatedAt = this.store.now();
+    Object.assign(s, next);
     this.store.auditLog(tenantId, actor, 'project.settings_updated',
       `${s.businessName} booking=${s.bookingEnabled} reminders=${s.remindersEnabled} services=${s.services.length}`);
     return s;

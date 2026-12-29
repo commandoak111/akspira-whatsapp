@@ -46,7 +46,7 @@ test('wake retry: only idempotent GET/HEAD, bounded, gateway/network only', () =
 
 test('wake messages: plain language, mutations say "not confirmed"', () => {
   assert.match(friendlyNetworkMessage('GET', { offline: true }), /offline/i);
-  assert.match(friendlyNetworkMessage('GET', { timedOut: true }), /wake/i);
+  assert.match(friendlyNetworkMessage('GET', { timedOut: true }), /taking too long/i);
   assert.match(friendlyNetworkMessage('POST', { timedOut: true }), /Nothing was confirmed/);
   assert.doesNotMatch(friendlyNetworkMessage('POST', {}), /Failed to fetch|AbortError/);
 });

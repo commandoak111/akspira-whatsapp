@@ -230,7 +230,7 @@ test('email: provider factory + reset email delivered via abstraction (no real s
   ctx.auth.requestPasswordReset('demo@akspira.local');
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(provider.sent.length, 1);
-  assert.match(provider.sent[0].text, /api\.akspira\.in\/reset-password\?token=/);
+  assert.match(provider.sent[0].text, /api\.akspira\.in\/#\/reset\?token=/);
   // Unknown email: no mail, no enumeration
   ctx.auth.requestPasswordReset('nobody@x.in');
   await new Promise((r) => setTimeout(r, 10));

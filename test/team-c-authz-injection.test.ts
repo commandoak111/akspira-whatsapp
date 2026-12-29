@@ -385,8 +385,8 @@ test('team-c secret redaction: API responses never expose password hashes or Met
       { email: 'demo@akspira.local' });
     const missing = await app.call('POST', '/auth/password-reset/request',
       { email: 'nobody@x.in' });
-    assert.deepEqual(existing.json, { ok: true });
-    assert.deepEqual(missing.json, { ok: true });
+    assert.deepEqual(existing.json, { ok: true, emailConfigured: false });
+    assert.deepEqual(missing.json, existing.json);
   } finally { app.close(); }
 });
 

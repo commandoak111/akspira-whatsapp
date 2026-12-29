@@ -1,7 +1,11 @@
 import type { Store } from '../store/store.ts';
 import type { Booking, Contact, Project, ProjectSettings, Template, TemplatePurpose } from '../store/types.ts';
+import { badRequest } from '../core/errors.ts';
 import { renderTemplateBody } from './meta-client.ts';
 import { localParts } from './business-settings.service.ts';
+
+/** Meta template language codes: en, ta, hi, en_US, pt_BR, ... */
+export const TEMPLATE_LANGUAGE_RE = /^[a-z]{2,3}(_[A-Z]{2})?$/;
 
 /**
  * Slice 2 default template pack, provisioned per project as PENDING
@@ -48,14 +52,29 @@ export const TEMPLATE_PACK: PackTemplateDef[] = [
 
 export class TemplatePackService {
   store: Store;
-  constructor(store: Store) { this.store = store; }
+  assertTemplateQuota: ((tenantId: string, adding: number) => void) | null;
+  constructor(store: Store,
+    opts: { assertTemplateQuota?: (tenantId: string, adding: number) => void } = {}) {
+    this.store = store;
+    this.assertTemplateQuota = opts.assertTemplateQuota || null;
+  }
 
   /**
    * Idempotently create missing pack templates for a project (pending).
    * Existing templates (any status) are left untouched except purpose/labels
    * backfill, so re-provisioning never resets Meta approval state.
    */
-  provision(project: Project, language = 'en'): { created: Template[]; existing: Template[] } {
+  provision(project: Project, language: unknown = 'en'): { created: Template[]; existing: Template[] } {
+    if (typeof language !== 'string' || !TEMPLATE_LANGUAGE_RE.test(language)) {
+      throw badRequest('language must be a Meta language code like en, ta or en_US');
+    }
+    // Quota checked for the whole pack BEFORE creating any of it, so a
+    // tenant at the template limit never gets a half-provisioned pack
+    // (and re-provisioning an existing pack costs no quota).
+    const missing = TEMPLATE_PACK.filter((def) => ![...this.store.templates.values()].some((t) =>
+      t.tenantId === project.tenantId && t.projectId === project.id
+      && t.name === def.name && t.language === language));
+    if (missing.length) this.assertTemplateQuota?.(project.tenantId, missing.length);
     const created: Template[] = [];
     const existing: Template[] = [];
     for (const def of TEMPLATE_PACK) {
@@ -63,8 +82,13 @@ export class TemplatePackService {
         t.tenantId === project.tenantId && t.projectId === project.id &&
         t.name === def.name && t.language === language);
       if (found) {
-        if (!found.purpose) found.purpose = def.purpose;
-        if (!found.paramLabels?.length) found.paramLabels = def.paramLabels;
+        // Backfill purpose/labels ONLY onto a genuine pack row (same
+        // body). A same-named custom template must not inherit a
+        // reserved purpose the booking flow auto-sends.
+        if (found.body === def.body) {
+          if (!found.purpose) found.purpose = def.purpose;
+          if (!found.paramLabels?.length) found.paramLabels = def.paramLabels;
+        }
         existing.push(found);
         continue;
       }
@@ -85,19 +109,18 @@ export class TemplatePackService {
     return { created, existing };
   }
 
-  /** Approved template for a purpose in a project, if Meta has approved it. */
+  /** Approved template for a purpose in a project, if Meta has approved it.
+   *  Purpose match ONLY: a custom template that merely shares the pack
+   *  name must never be auto-sent by the booking flow. */
   approvedFor(projectId: string, purpose: TemplatePurpose): Template | undefined {
-    const def = TEMPLATE_PACK.find((d) => d.purpose === purpose);
     return [...this.store.templates.values()].find((t) =>
-      t.projectId === projectId && t.status === 'approved' &&
-      (t.purpose === purpose || t.name === def?.name));
+      t.projectId === projectId && t.status === 'approved' && t.purpose === purpose);
   }
 
   /** Any-status template for a purpose (for status reporting). */
   forPurpose(projectId: string, purpose: TemplatePurpose): Template | undefined {
-    const def = TEMPLATE_PACK.find((d) => d.purpose === purpose);
     return [...this.store.templates.values()].find((t) =>
-      t.projectId === projectId && (t.purpose === purpose || t.name === def?.name));
+      t.projectId === projectId && t.purpose === purpose);
   }
 }
 
@@ -128,8 +151,11 @@ export function resolveCampaignParams(
   template: Template, campaignParams: string[] | undefined,
   contact: Contact, settings: ProjectSettings | null,
 ): string[] {
-  const needed = template.paramLabels?.length
-    || Math.max(0, ...[...template.body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1])));
+  // Preview/send safety for legacy rows whose paramLabels disagree with
+  // the body: always resolve enough params for the highest {{n}} so a
+  // raw placeholder never reaches a customer.
+  const needed = Math.max(template.paramLabels?.length || 0,
+    Math.max(0, ...[...template.body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]))));
   const business = settings?.businessName || '';
   const defaults: Record<string, string> = {
     'customer name': contact.name || 'Customer',

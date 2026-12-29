@@ -36,6 +36,16 @@ export const PLAN_CATALOG: Record<Plan, { pricePaise: number; label: string; quo
 export const PLANS = Object.keys(PLAN_CATALOG) as Plan[];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * Payment references identify ONE real UPI/bank transaction globally.
+ * Normalise for comparison so "UTR-123", "utr 123" and " UTR123 " are the
+ * same reference (case/punctuation evasion must not double-fund orders).
+ * The stored reference keeps the client's trimmed original for display.
+ */
+export function normalizePaymentReference(reference: string): string {
+  return reference.trim().toUpperCase().replace(/[\s\-_]/g, '');
+}
+
 export interface BillingOptions {
   trialDays?: number;
   lowBalanceThresholdPaise?: number;
@@ -182,6 +192,7 @@ export class BillingService {
       contacts: [...this.store.contacts.values()].filter((c) => c.tenantId === tenantId).length,
       templates: [...this.store.templates.values()].filter((t) => t.tenantId === tenantId).length,
       users: [...this.store.users.values()].filter((u) => u.tenantId === tenantId).length,
+      pendingInvites: this.pendingInviteCount(tenantId),
       projects: [...this.store.projects.values()].filter((p) => p.tenantId === tenantId).length,
       campaignsThisMonth: [...this.store.campaigns.values()]
         .filter((c) => c.tenantId === tenantId && inMonth(c.createdAt)
@@ -197,11 +208,22 @@ export class BillingService {
       `${kind} quota reached for the ${plan} plan (${limit}). Upgrade the plan to add more.`);
   }
 
+  /** Live (pending, unexpired) teammate invites for a tenant. */
+  pendingInviteCount(tenantId: string): number {
+    return [...this.store.userInvites.values()]
+      .filter((i) => i.tenantId === tenantId && i.status === 'pending'
+        && new Date(i.expiresAt).getTime() > this.nowFn()).length;
+  }
+
   assertQuota(tenantId: string, kind: 'contacts' | 'templates' | 'users' | 'projects', adding = 1): void {
     const tenant = this.tenant(tenantId);
     const limit = this.quotasFor(tenant)[kind];
     if (limit === null) return;
-    const used = this.usage(tenantId)[kind];
+    // Users quota counts pending invites too: a direct create must not
+    // take the seat a pending invite will claim on accept (and vice versa).
+    const used = kind === 'users'
+      ? this.usage(tenantId).users + this.pendingInviteCount(tenantId)
+      : this.usage(tenantId)[kind];
     if (used + adding > limit) throw this.quotaError(kind, limit, tenant.plan);
   }
 
@@ -226,19 +248,33 @@ export class BillingService {
   /** Server-side plan assignment (approved order / platform admin / seed only). */
   assignPlan(tenantId: string, plan: Plan, actor: string,
     opts: { status?: SubscriptionStatus; periodDays?: number } = {}): Tenant {
+    // Validate EVERYTHING before mutating (root assign is atomic): a bad
+    // status/periodDays must not leave the plan half-assigned.
     if (!PLANS.includes(plan)) throw badRequest(`plan must be one of ${PLANS.join(', ')}`);
+    const status = opts.status === undefined ? 'active' : opts.status;
+    if (!['trial', 'active', 'suspended'].includes(status)) {
+      throw badRequest('status must be trial, active or suspended');
+    }
+    if (opts.periodDays !== undefined
+      && (typeof opts.periodDays !== 'number' || !Number.isInteger(opts.periodDays)
+        || opts.periodDays < 1 || opts.periodDays > 3650)) {
+      throw badRequest('periodDays must be an integer between 1 and 3650');
+    }
     const tenant = this.tenant(tenantId);
     const previousPlan = tenant.plan;
     const now = this.nowFn();
     tenant.plan = plan;
-    tenant.subscriptionStatus = opts.status || 'active';
-    tenant.suspendedReason = null;
+    tenant.subscriptionStatus = status;
+    tenant.suspendedReason = status === 'suspended' ? 'suspended_by_platform' : null;
     tenant.planAssignedBy = actor;
     tenant.planAssignedAt = new Date(now).toISOString();
-    if (tenant.subscriptionStatus === 'active') {
+    if (status === 'active') {
       const base = tenant.currentPeriodEndsAt && new Date(tenant.currentPeriodEndsAt).getTime() > now
         ? new Date(tenant.currentPeriodEndsAt).getTime() : now;
       tenant.currentPeriodEndsAt = new Date(base + (opts.periodDays ?? 30) * DAY_MS).toISOString();
+    }
+    if (status === 'trial') {
+      tenant.trialEndsAt = new Date(now + (opts.periodDays ?? this.trialDays) * DAY_MS).toISOString();
     }
     // Project package mirrors the tenant plan (booking gates read package).
     for (const p of this.store.projects.values()) {
@@ -271,11 +307,16 @@ export class BillingService {
     return tenant;
   }
 
-  suspend(tenantId: string, actor: string, reason = 'suspended_by_platform'): Tenant {
+  suspend(tenantId: string, actor: string, reason: unknown = 'suspended_by_platform'): Tenant {
+    if (reason !== undefined && reason !== null && typeof reason !== 'string') {
+      throw badRequest('reason must be a string');
+    }
+    const cleanReason = (typeof reason === 'string' && reason.trim())
+      ? reason.trim().slice(0, 500) : 'suspended_by_platform';
     const tenant = this.tenant(tenantId);
     tenant.subscriptionStatus = 'suspended';
-    tenant.suspendedReason = reason;
-    this.store.auditLog(tenantId, actor, 'billing.suspended', reason);
+    tenant.suspendedReason = cleanReason;
+    this.store.auditLog(tenantId, actor, 'billing.suspended', cleanReason);
     return tenant;
   }
 
@@ -310,20 +351,37 @@ export class BillingService {
       const project = this.store.projects.get(input.projectId);
       if (!project || project.tenantId !== tenantId) throw notFound('Project not found');
       projectId = project.id;
-      amountPaise = Number(input.amountPaise);
-      if (!Number.isInteger(amountPaise) || amountPaise < 100 || amountPaise > 10_000_000) {
+      amountPaise = input.amountPaise as number;
+      if (typeof amountPaise !== 'number' || !Number.isInteger(amountPaise)
+        || amountPaise < 100 || amountPaise > 10_000_000) {
         throw badRequest('amountPaise must be an integer between 100 (Rs.1) and 10000000 (Rs.1,00,000)');
       }
     }
-    // Double-submit with the same payment reference = same payment:
-    // return the existing order instead of minting a second invoice that
-    // could be approved again for a double credit/activation.
-    const reference = input.reference?.trim() || null;
+    for (const field of ['reference', 'provider', 'providerOrderId', 'method'] as const) {
+      if (input[field] !== undefined && input[field] !== null && typeof input[field] !== 'string') {
+        throw badRequest(`${field} must be a string`);
+      }
+    }
+    const reference = input.reference?.trim() ? input.reference.trim().slice(0, 200) : null;
+    if (reference && !normalizePaymentReference(reference)) {
+      throw badRequest('reference must contain letters or digits');
+    }
     if (reference) {
+      // One payment reference funds exactly one order GLOBALLY (normalised
+      // comparison). Same tenant + same kind = double-submit of the same
+      // payment: return the existing order (idempotent). Any other clash
+      // (another tenant, or subscription vs wallet_topup) is a 409 — the
+      // same UPI transaction must never fund two credits/activations.
+      const norm = normalizePaymentReference(reference);
       const existing = [...this.store.billingOrders.values()].find(
-        (o) => o.tenantId === tenantId && o.reference === reference
+        (o) => o.reference && normalizePaymentReference(o.reference) === norm
           && ['pending', 'paid'].includes(o.status));
-      if (existing) return this.orderView(existing);
+      if (existing) {
+        if (existing.tenantId === tenantId && existing.kind === input.kind) {
+          return this.orderView(existing);
+        }
+        throw conflict('This payment reference is already attached to another order');
+      }
     }
     const order: BillingOrder = {
       id: this.store.id(), tenantId, projectId,
@@ -425,11 +483,17 @@ export class BillingService {
   submitReference(tenantId: string, orderId: string, reference: string, actor: string) {
     const order = this.getOrder(tenantId, orderId);
     if (order.status !== 'pending') throw badRequest(`Order is ${order.status}; reference cannot change`);
-    if (!reference?.trim()) throw badRequest('reference (UPI/bank transaction id) is required');
+    if (typeof reference !== 'string' || !reference.trim()
+      || !normalizePaymentReference(reference)) {
+      throw badRequest('reference (UPI/bank transaction id) is required');
+    }
     const ref = reference.trim().slice(0, 200);
-    // One UPI/bank transaction funds exactly one order.
+    // One UPI/bank transaction funds exactly one order — globally, across
+    // tenants and kinds, on the normalised reference.
+    const norm = normalizePaymentReference(ref);
     const clash = [...this.store.billingOrders.values()].find(
-      (o) => o.id !== order.id && o.tenantId === tenantId && o.reference === ref
+      (o) => o.id !== order.id && o.reference
+        && normalizePaymentReference(o.reference) === norm
         && ['pending', 'paid'].includes(o.status));
     if (clash) throw conflict('This payment reference is already attached to another order');
     order.reference = ref;
@@ -463,11 +527,25 @@ export class BillingService {
     if (order.method === 'manual' && !order.reference) {
       throw badRequest('Manual order has no payment reference yet; ask the client to submit the UPI/bank reference first');
     }
+    // Defence in depth for legacy duplicate rows: never approve a second
+    // order carrying a reference another paid order already consumed.
+    if (order.reference && order.status === 'pending') {
+      const norm = normalizePaymentReference(order.reference);
+      const consumed = [...this.store.billingOrders.values()].find(
+        (o) => o.id !== order.id && o.reference
+          && normalizePaymentReference(o.reference) === norm && o.status === 'paid');
+      if (consumed) {
+        throw conflict('This payment reference was already consumed by another paid order');
+      }
+    }
     this.applyPaid(order, actor);
     return this.orderView(order);
   }
 
   rejectOrder(orderId: string, actor: string, reason?: string) {
+    if (reason !== undefined && reason !== null && typeof reason !== 'string') {
+      throw badRequest('reason must be a string');
+    }
     this.requirePlatformAdmin(actor);
     const order = this.store.billingOrders.get(orderId);
     if (!order) throw notFound('Billing order not found');

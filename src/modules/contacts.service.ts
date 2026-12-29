@@ -43,7 +43,7 @@ export class ContactsService {
   }
 
   createContact(tenantId: string, input: { projectId: string; waId: string; name?: string; tags?: string[]; optInSource?: string },
-    opts: { skipQuota?: boolean } = {}): Contact {
+    opts: { skipQuota?: boolean; optedIn?: boolean } = {}): Contact {
     const project = this.getProject(tenantId, input.projectId);
     const waId = this.normalizeWaId(input.waId);
     const existing = [...this.store.contacts.values()]
@@ -54,6 +54,10 @@ export class ContactsService {
     if (input.tags !== undefined
       && (!Array.isArray(input.tags) || input.tags.some((t) => typeof t !== 'string'))) {
       throw badRequest('tags must be an array of strings');
+    }
+    if (input.optInSource !== undefined && input.optInSource !== null
+      && typeof input.optInSource !== 'string') {
+      throw badRequest('optInSource must be a string');
     }
     if (existing) return existing;
     // Inbound webhook creation passes skipQuota: a customer who messages
@@ -67,7 +71,15 @@ export class ContactsService {
       // (CSV import and webhook creation share this path).
       name: input.name?.trim().slice(0, 200) || null,
       tags: [...new Set((input.tags || []).map((t) => t.trim().slice(0, 50)).filter(Boolean))].slice(0, 50),
-      attributes: {}, optedIn: true, optedOutAt: null, lastInboundAt: null, optInSource: input.optInSource || null,
+      attributes: {},
+      // Default opted-in (owner/admin assertion, CSV import, inbound
+      // webhook). Agent-created contacts pass optedIn:false from the API
+      // layer: an agent cannot assert consent on a customer's behalf.
+      optedIn: opts.optedIn !== false,
+      // optedOutAt stays null: never-opted-in is not an opt-out event
+      // (reports count optOutsInRange from this field).
+      optedOutAt: null,
+      lastInboundAt: null, optInSource: input.optInSource || null,
       flowState: { step: 'idle', data: {} }, createdAt: this.store.now(),
     };
     this.store.contacts.set(contact.id, contact);
@@ -93,8 +105,11 @@ export class ContactsService {
       (!opts.tag || c.tags.includes(opts.tag)) &&
       (!opts.search || (c.name || '').toLowerCase().includes(opts.search.toLowerCase()) || c.waId.includes(opts.search)));
     if (opts.limit === undefined && opts.offset === undefined) return all;
-    const offset = Math.max(0, Math.floor(opts.offset || 0));
-    const limit = Math.min(500, Math.max(1, Math.floor(opts.limit ?? 100)));
+    // NaN (e.g. ?limit=abc) falls back to the default page, never an
+    // empty list that looks like "all contacts deleted".
+    const offset = Number.isFinite(opts.offset) ? Math.max(0, Math.floor(opts.offset!)) : 0;
+    const limit = Number.isFinite(opts.limit)
+      ? Math.min(500, Math.max(1, Math.floor(opts.limit!))) : 100;
     return all.slice(offset, offset + limit);
   }
 
@@ -260,8 +275,9 @@ export class ContactsService {
         || (r.contactWaId || '').includes(needle));
     }
     if (opts.limit === undefined && opts.offset === undefined) return rows;
-    const offset = Math.max(0, Math.floor(opts.offset || 0));
-    const limit = Math.min(200, Math.max(1, Math.floor(opts.limit ?? 50)));
+    const offset = Number.isFinite(opts.offset) ? Math.max(0, Math.floor(opts.offset!)) : 0;
+    const limit = Number.isFinite(opts.limit)
+      ? Math.min(200, Math.max(1, Math.floor(opts.limit!))) : 50;
     return rows.slice(offset, offset + limit);
   }
 

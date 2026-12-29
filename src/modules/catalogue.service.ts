@@ -33,15 +33,35 @@ export class CatalogueService {
   createProduct(tenantId: string, input: {
     projectId: string; retailerId: string; name: string; description?: string;
     pricePaise?: number; currency?: string; imageUrl?: string;
-    availability?: string;
+    availability?: string; active?: boolean;
   }): Product {
     const project = this.contacts.getProject(tenantId, input.projectId);
-    const retailerId = (input.retailerId || '').trim();
-    if (!retailerId) throw badRequest('retailerId (SKU) is required');
-    if (!input.name?.trim()) throw badRequest('Product name is required');
-    const pricePaise = Number(input.pricePaise ?? 0);
-    if (!Number.isInteger(pricePaise) || pricePaise < 0) throw badRequest('pricePaise must be a non-negative integer');
-    if (input.imageUrl && !/^https:\/\//.test(input.imageUrl)) throw badRequest('imageUrl must be an https URL');
+    if (typeof input.retailerId !== 'string' || !input.retailerId.trim()) {
+      throw badRequest('retailerId (SKU) is required');
+    }
+    const retailerId = input.retailerId.trim();
+    if (typeof input.name !== 'string' || !input.name.trim()) throw badRequest('Product name is required');
+    if (input.description !== undefined && input.description !== null
+      && typeof input.description !== 'string') throw badRequest('description must be a string');
+    const pricePaise = input.pricePaise === undefined ? 0 : input.pricePaise;
+    if (typeof pricePaise !== 'number' || !Number.isInteger(pricePaise) || pricePaise < 0) {
+      throw badRequest('pricePaise must be a non-negative integer');
+    }
+    if (input.currency !== undefined && input.currency !== null
+      && (typeof input.currency !== 'string' || !/^[A-Za-z]{3}$/.test(input.currency.trim()))) {
+      throw badRequest('currency must be a 3-letter code like INR');
+    }
+    if (input.imageUrl !== undefined && input.imageUrl !== null
+      && (typeof input.imageUrl !== 'string' || !/^https:\/\//.test(input.imageUrl))) {
+      throw badRequest('imageUrl must be an https URL');
+    }
+    if (input.availability !== undefined
+      && !['in stock', 'out of stock'].includes(input.availability)) {
+      throw badRequest("availability must be 'in stock' or 'out of stock'");
+    }
+    if (input.active !== undefined && typeof input.active !== 'boolean') {
+      throw badRequest('active must be a boolean');
+    }
     // Soft-deleted rows do not block re-creating the SKU (migration 011
     // partial unique index matches this rule in Postgres).
     const dup = [...this.store.products.values()]
@@ -51,10 +71,10 @@ export class CatalogueService {
     const product: Product = {
       id: this.store.id(), tenantId, projectId: project.id, retailerId,
       name: input.name.trim(), description: (input.description || '').trim(),
-      pricePaise, currency: (input.currency || 'INR').toUpperCase(),
+      pricePaise, currency: (input.currency || 'INR').trim().toUpperCase(),
       imageUrl: input.imageUrl || null,
       availability: input.availability === 'out of stock' ? 'out of stock' : 'in stock',
-      active: true, createdAt: now, updatedAt: now,
+      active: input.active !== false, createdAt: now, updatedAt: now,
     };
     this.store.products.set(product.id, product);
     return product;
@@ -65,22 +85,50 @@ export class CatalogueService {
     availability: string; active: boolean;
   }>): Product {
     const p = this.getProduct(tenantId, productId);
-    if (patch.name !== undefined) {
-      if (!patch.name.trim()) throw badRequest('Product name is required');
-      p.name = patch.name.trim();
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw badRequest('product patch must be an object');
     }
-    if (patch.description !== undefined) p.description = patch.description.trim();
+    // Atomic PATCH + strict types: validate every field into `next`
+    // before touching the stored row ("false"/0/null are not booleans,
+    // any unknown availability string must not silently become
+    // 'in stock', and a half-valid patch saves nothing).
+    const next: Product = { ...p };
+    if (patch.name !== undefined) {
+      if (typeof patch.name !== 'string' || !patch.name.trim()) {
+        throw badRequest('Product name is required');
+      }
+      next.name = patch.name.trim();
+    }
+    if (patch.description !== undefined) {
+      if (typeof patch.description !== 'string') throw badRequest('description must be a string');
+      next.description = patch.description.trim();
+    }
     if (patch.pricePaise !== undefined) {
-      if (!Number.isInteger(patch.pricePaise) || patch.pricePaise < 0) throw badRequest('pricePaise must be a non-negative integer');
-      p.pricePaise = patch.pricePaise;
+      if (typeof patch.pricePaise !== 'number'
+        || !Number.isInteger(patch.pricePaise) || patch.pricePaise < 0) {
+        throw badRequest('pricePaise must be a non-negative integer');
+      }
+      next.pricePaise = patch.pricePaise;
     }
     if (patch.imageUrl !== undefined) {
-      if (patch.imageUrl && !/^https:\/\//.test(patch.imageUrl)) throw badRequest('imageUrl must be an https URL');
-      p.imageUrl = patch.imageUrl;
+      if (patch.imageUrl !== null
+        && (typeof patch.imageUrl !== 'string' || !/^https:\/\//.test(patch.imageUrl))) {
+        throw badRequest('imageUrl must be an https URL or null');
+      }
+      next.imageUrl = patch.imageUrl;
     }
-    if (patch.availability !== undefined) p.availability = patch.availability === 'out of stock' ? 'out of stock' : 'in stock';
-    if (patch.active !== undefined) p.active = Boolean(patch.active);
-    p.updatedAt = this.store.now();
+    if (patch.availability !== undefined) {
+      if (!['in stock', 'out of stock'].includes(patch.availability)) {
+        throw badRequest("availability must be 'in stock' or 'out of stock'");
+      }
+      next.availability = patch.availability as Product['availability'];
+    }
+    if (patch.active !== undefined) {
+      if (typeof patch.active !== 'boolean') throw badRequest('active must be a boolean');
+      next.active = patch.active;
+    }
+    next.updatedAt = this.store.now();
+    Object.assign(p, next);
     return p;
   }
 

@@ -6,6 +6,7 @@ import {
   BusinessSettingsService, checkWithinHours, localParts, planAllowsBooking, planGateError,
 } from './business-settings.service.ts';
 import { reminderSchedule, type JobQueue } from './queue.service.ts';
+import { parseDateTime } from './flow.engine.ts';
 
 /**
  * Slice 2 bookings: list / create / cancel / reschedule with
@@ -82,14 +83,23 @@ export class BookingsService {
     const contact = this.contacts.getContact(tenantId, input.contactId);
     if (contact.projectId !== project.id) throw badRequest('Contact does not belong to this project');
     const settings = this.settings.forProject(project);
-    const serviceName = String(input.serviceName || '').trim();
-    if (!serviceName) throw badRequest('serviceName is required');
+    if (typeof input.serviceName !== 'string' || !input.serviceName.trim()) {
+      throw badRequest('serviceName is required');
+    }
+    if (input.customerName !== undefined && input.customerName !== null
+      && typeof input.customerName !== 'string') {
+      throw badRequest('customerName must be a string');
+    }
+    const serviceName = input.serviceName.trim();
     if (settings.services.length && !settings.services.some((s) => s.name.toLowerCase() === serviceName.toLowerCase())) {
       throw badRequest(`Unknown service "${serviceName}". Configured: ${settings.services.map((s) => s.name).join(', ')}`);
     }
     const service = settings.services.find((s) => s.name.toLowerCase() === serviceName.toLowerCase());
     const duration = service?.durationMinutes || settings.slotDurationMinutes;
-    const start = new Date(input.appointmentAt);
+    // Strict parse: 2027-02-31 must 400, not roll over to 03-03.
+    const start = typeof input.appointmentAt === 'string'
+      ? parseDateTime(input.appointmentAt, settings.timezone) : null;
+    if (!start) throw badRequest('appointmentAt must be a valid date/time');
     this.assertBookable(settings, project.package, start, duration);
     const booking: Booking = {
       id: this.store.id(), tenantId, projectId: project.id, contactId: contact.id,
@@ -144,7 +154,9 @@ export class BookingsService {
     if (booking.status !== 'confirmed') throw badRequest(`Only confirmed bookings can be rescheduled (this one is ${booking.status})`);
     const project = this.contacts.getProject(tenantId, booking.projectId);
     const settings = this.settings.forProject(project);
-    const start = new Date(appointmentAt);
+    const start = typeof appointmentAt === 'string'
+      ? parseDateTime(appointmentAt, settings.timezone) : null;
+    if (!start) throw badRequest('appointmentAt must be a valid date/time');
     const duration = booking.endsAt
       ? Math.max(5, Math.round((new Date(booking.endsAt).getTime() - new Date(booking.appointmentAt).getTime()) / 60_000))
       : settings.slotDurationMinutes;

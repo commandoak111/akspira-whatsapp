@@ -34,6 +34,9 @@ export interface AuthOptions {
   trialDays?: number;
   /** Throws when users + pending invites would exceed the plan quota. */
   assertInviteQuota?: (tenantId: string) => void;
+  /** Throws when accepting an invite would exceed the plan quota
+   *  (users + pending invites INCLUDING the one being accepted > limit). */
+  assertInviteAcceptQuota?: (tenantId: string) => void;
   /**
    * Wave2 (BUG-3): emails that get platform-admin rights. Public
    * registration / invite / direct-create with one of these emails is
@@ -68,6 +71,7 @@ export class AuthService {
   publicBaseUrl: string | null;
   trialDays: number;
   assertInviteQuota?: (tenantId: string) => void;
+  assertInviteAcceptQuota?: (tenantId: string) => void;
   platformAdminEmails: string[];
   platformOwnerClaimCode: string | null;
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>();
@@ -81,6 +85,7 @@ export class AuthService {
     this.publicBaseUrl = opts.publicBaseUrl ?? null;
     this.trialDays = opts.trialDays ?? 14;
     this.assertInviteQuota = opts.assertInviteQuota;
+    this.assertInviteAcceptQuota = opts.assertInviteAcceptQuota;
     this.platformAdminEmails = (opts.platformAdminEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean);
     this.platformOwnerClaimCode = opts.platformOwnerClaimCode?.trim() || null;
   }
@@ -147,17 +152,17 @@ export class AuthService {
     opts: { allowPlatformAdminEmail?: boolean } = {}) {
     if (typeof input?.tenantName !== 'string' || typeof input?.email !== 'string'
       || typeof input?.password !== 'string') {
-      throw badRequest('tenantName, email and password must be strings');
+      throw badRequest('Enter your business name, email and password.');
     }
     const email = input.email.trim().toLowerCase();
-    if (!input.tenantName.trim()) throw badRequest('tenantName is required');
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
+    if (!input.tenantName.trim()) throw badRequest('Enter your business name.');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Enter a valid email address.');
     if (input.password.length < 8) throw badRequest('Password must be at least 8 characters');
     if (input.password.length > PASSWORD_MAX_LENGTH) throw badRequest(`Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
     const rootEmail = this.isPlatformAdminEmail(email);
     const claimOk = rootEmail && this.claimCodeOk(input.claimCode ?? input.ownerClaimCode);
     if (!opts.allowPlatformAdminEmail && rootEmail && !claimOk) this.assertNotPlatformAdminEmail(email);
-    if ([...this.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
+    if ([...this.store.users.values()].some((u) => u.email === email)) throw conflict('This email is already registered. Log in, or use Forgot password.');
     // Slice 3: plan is server-controlled. Registration ALWAYS lands on the
     // Starter trial; a client-supplied plan is ignored (no self-upgrade).
     void input.plan;
@@ -204,7 +209,7 @@ export class AuthService {
       const fail = this.loginFailures.get(b.key);
       if (fail && fail.lockedUntil > now) {
         throw new AppError(429, 'login_rate_limited',
-          `Too many failed logins. Try again after ${new Date(fail.lockedUntil).toISOString()}`);
+          `Too many failed logins. Try again in ${Math.max(1, Math.ceil((fail.lockedUntil - now) / 60000))} minutes.`);
       }
     }
     const user = [...this.store.users.values()].find((u) => u.email === email);
@@ -239,8 +244,15 @@ export class AuthService {
   }
 
   tokenFor(user: User): string {
-    return signJwt({ sub: user.id, tenantId: user.tenantId, role: user.role, email: user.email },
-      this.jwtSecret, ACCESS_TOKEN_TTL_SECONDS);
+    return signJwt({
+      sub: user.id, tenantId: user.tenantId, role: user.role, email: user.email,
+      tv: user.tokenVersion ?? 0,
+    }, this.jwtSecret, ACCESS_TOKEN_TTL_SECONDS);
+  }
+
+  /** Revoke every live access token for a user (reset/logout). */
+  private bumpTokenVersion(user: User): void {
+    user.tokenVersion = (user.tokenVersion ?? 0) + 1;
   }
 
   private issueTokens(user: User, familyId: string = randomUUID()) {
@@ -304,9 +316,25 @@ export class AuthService {
   logout(refreshTokenRaw: string) {
     if (refreshTokenRaw !== undefined && typeof refreshTokenRaw !== 'string') throw badRequest('refreshToken must be a string');
     const record = refreshTokenRaw ? this.store.refreshTokens.get(hashToken(refreshTokenRaw)) : undefined;
-    if (record && !record.revokedAt) record.revokedAt = this.store.now();
+    if (record) {
+      // Global logout for this user: every refresh session dies and the
+      // token-version bump kills access tokens already issued (they were
+      // previously valid for their full 1h TTL after logout). A logout
+      // with no/unknown refresh token identifies nobody, so it stays a
+      // no-op ok (never an oracle for token validity).
+      for (const r of this.store.refreshTokens.values()) {
+        if (r.userId === record.userId && !r.revokedAt) r.revokedAt = this.store.now();
+      }
+      const user = this.store.users.get(record.userId);
+      if (user) {
+        this.bumpTokenVersion(user);
+        this.store.auditLog(record.tenantId, user.email, 'auth.logout', '');
+      }
+    }
     return { ok: true };
   }
+
+  get emailConfigured(): boolean { return Boolean(this.emailProvider) && !['console', 'none'].includes(this.emailProvider!.name); }
 
   /** Always returns ok (no account enumeration). Token only exposed in devMode. */
   requestPasswordReset(emailRaw: string, ip = 'unknown') {
@@ -321,10 +349,10 @@ export class AuthService {
     this.resetRequests.set(key, recent);
     this.pruneMap(this.resetRequests);
     if (recent.length > RESET_MAX_REQUESTS_PER_HOUR) {
-      return { ok: true, ...(this.devMode ? { resetToken: null } : {}) };
+      return { ok: true, emailConfigured: this.emailConfigured, ...(this.devMode ? { resetToken: null } : {}) };
     }
     const user = [...this.store.users.values()].find((u) => u.email === email);
-    if (!user) return { ok: true, ...(this.devMode ? { resetToken: null } : {}) };
+    if (!user) return { ok: true, emailConfigured: this.emailConfigured, ...(this.devMode ? { resetToken: null } : {}) };
     // Wave2: a new reset request invalidates every earlier live token, so
     // only the latest emailed link can ever be used.
     for (const r of this.store.passwordResets.values()) {
@@ -342,12 +370,12 @@ export class AuthService {
     // real sender is approved). Fire-and-forget: response stays enumeration-safe.
     if (this.emailProvider) {
       const base = (this.publicBaseUrl || 'http://localhost:4174').replace(/\/$/, '');
-      const resetUrl = `${base}/reset-password?token=${encodeURIComponent(token)}`;
+      const resetUrl = `${base}/#/reset?token=${encodeURIComponent(token)}`;
       void this.emailProvider.send(passwordResetEmail(email, resetUrl)).catch(() => {
         this.store.auditLog(user.tenantId, 'system', 'auth.password_reset_email_failed', email);
       });
     }
-    return { ok: true, ...(this.devMode ? { resetToken: token } : {}) };
+    return { ok: true, emailConfigured: this.emailConfigured, ...(this.devMode ? { resetToken: token } : {}) };
   }
 
   resetPassword(tokenRaw: string, newPassword: string) {
@@ -365,6 +393,9 @@ export class AuthService {
       if (r.userId === user.id && !r.usedAt) r.usedAt = this.store.now();
     }
     user.passwordHash = hashPassword(newPassword);
+    // Revoke access tokens already issued, not just refresh sessions:
+    // a stolen access token must die with the password it was minted under.
+    this.bumpTokenVersion(user);
     // Revoke all refresh sessions after password change.
     for (const r of this.store.refreshTokens.values()) {
       if (r.userId === user.id && !r.revokedAt) r.revokedAt = this.store.now();
@@ -380,16 +411,23 @@ export class AuthService {
   // Plaintext token is returned ONCE to the authenticated admin who created
   // the invite (copy-link flow, works before an email provider is approved)
   // and emailed when a provider is configured; never stored/logged.
-  createInvite(tenantId: string, input: { email?: string; role?: string }, actor: string) {
+  createInvite(tenantId: string, input: { email?: string; role?: string }, actor: string,
+    actorRole?: Role) {
     if (!input || typeof input.email !== 'string' || (input.role !== undefined && typeof input.role !== 'string')) {
       throw badRequest('email and role must be strings');
     }
     const email = input.email.trim().toLowerCase();
     this.assertNotPlatformAdminEmail(email);
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Enter a valid email address.');
     if (!['admin', 'agent'].includes(input.role || '')) throw badRequest('role must be admin or agent');
+    // Only the owner can mint another admin; an admin inviting an admin
+    // would let a compromised admin account entrench itself. Admins may
+    // still invite agents. (actorRole omitted = internal/test caller.)
+    if (input.role === 'admin' && actorRole !== undefined && actorRole !== 'owner') {
+      throw forbidden('Only the owner can invite an admin. Admins can invite agents.');
+    }
     if ([...this.store.users.values()].some((u) => u.email === email)) {
-      throw conflict('Email already registered');
+      throw conflict('This email is already registered. Log in, or use Forgot password.');
     }
     const pending = [...this.store.userInvites.values()]
       .find((i) => i.tenantId === tenantId && i.email === email && i.status === 'pending'
@@ -397,7 +435,7 @@ export class AuthService {
     if (pending) throw conflict('A pending invite already exists for this email; revoke it first to re-invite');
     this.assertInviteQuota?.(tenantId);
     const tenant = this.store.tenants.get(tenantId);
-    if (!tenant) throw badRequest('Tenant not found');
+    if (!tenant) throw badRequest('Business not found. Please log in again.');
     const token = opaqueToken();
     const invite: UserInvite = {
       id: this.store.id(), tenantId, email, role: input.role as 'admin' | 'agent',
@@ -418,7 +456,8 @@ export class AuthService {
     return {
       invite: publicInvite(invite, this.nowFn()),
       inviteToken: token,
-      note: 'Share this invite token/link with the teammate securely (shown once, expires in 7 days). Email is also sent when a provider is configured.',
+      note: this.emailConfigured ? 'Invite email sent. You can also copy the invite link below (shown once, expires in 7 days).' : 'Email is not switched on, so share the invite link below securely (shown once, expires in 7 days).',
+      emailConfigured: this.emailConfigured,
     };
   }
 
@@ -451,15 +490,19 @@ export class AuthService {
     if (!invite || invite.status !== 'pending') throw unauthorized('Invalid, revoked or already-used invite token');
     if (new Date(invite.expiresAt).getTime() <= this.nowFn()) {
       invite.status = 'expired'; invite.updatedAt = this.store.now();
-      throw unauthorized('Invite expired; ask the workspace owner to re-invite');
+      throw unauthorized('This invite has expired. Ask your owner/admin to send a new invite.');
     }
     if (input.email && input.email.trim().toLowerCase() !== invite.email) {
       throw badRequest('Email does not match the invited email');
     }
     this.assertNotPlatformAdminEmail(invite.email);
     if ([...this.store.users.values()].some((u) => u.email === invite.email)) {
-      throw conflict('Email already registered');
+      throw conflict('This email is already registered. Log in, or use Forgot password.');
     }
+    // Quota rechecked at accept time: direct user creation or a plan
+    // downgrade since the invite was sent must not let the team grow
+    // past the plan limit through a stale invite.
+    this.assertInviteAcceptQuota?.(invite.tenantId);
     const user: User = {
       id: this.store.id(), tenantId: invite.tenantId, email: invite.email,
       passwordHash: hashPassword(input.password), role: invite.role, createdAt: this.store.now(),
@@ -473,7 +516,7 @@ export class AuthService {
   }
 
   requireRole(auth: JwtPayload, roles: Role[]): void {
-    if (!roles.includes(auth.role)) throw forbidden(`Requires role: ${roles.join(' or ')}`);
+    if (!roles.includes(auth.role)) throw forbidden(`Only ${roles.join(' or ')} can do this.`);
   }
 }
 

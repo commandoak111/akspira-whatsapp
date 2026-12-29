@@ -34,7 +34,7 @@ import { hashPassword } from './core/password.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { BusinessSettingsService } from './modules/business-settings.service.ts';
 import { BookingsService } from './modules/bookings.service.ts';
-import { TemplatePackService, bookingTemplateParams } from './modules/template-pack.service.ts';
+import { TemplatePackService, bookingTemplateParams, TEMPLATE_PACK } from './modules/template-pack.service.ts';
 import type { Project } from './store/types.ts';
 import { assertMetaIdsAvailable, validateMetaId } from './modules/meta-ids.ts';
 import { seedDemoProject } from './modules/demo-seed.service.ts';
@@ -135,20 +135,20 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
       smtpStartTls: config.smtpStartTls, smtpTimeoutMs: config.smtpTimeoutMs,
       smtpAllowInsecureAuth: config.smtpAllowInsecureAuth,
     }),
-    publicBaseUrl: config.publicBaseUrl, trialDays: config.trialDays,
+    publicBaseUrl: config.appBaseUrl || config.publicBaseUrl, trialDays: config.trialDays,
     platformAdminEmails: config.platformAdminEmails,
     platformOwnerClaimCode: config.platformOwnerClaimCode,
-    // Invite quota: current users + pending invites must fit the plan.
-    assertInviteQuota: (tenantId: string) => {
+    // Invite quota: current users + pending invites must fit the plan
+    // (billing.assertQuota('users') counts pending invites).
+    assertInviteQuota: (tenantId: string) => billing.assertQuota(tenantId, 'users'),
+    // Accept-time quota: users + pending (incl. this invite) must fit.
+    assertInviteAcceptQuota: (tenantId: string) => {
       const tenant = billing.tenant(tenantId);
       const limit = billing.quotasFor(tenant).users;
       if (limit === null) return;
-      const pending = [...store.userInvites.values()]
-        .filter((i) => i.tenantId === tenantId && i.status === 'pending'
-          && new Date(i.expiresAt).getTime() > Date.now()).length;
-      if (billing.usage(tenantId).users + pending + 1 > limit) {
+      if (billing.usage(tenantId).users + billing.pendingInviteCount(tenantId) > limit) {
         throw new AppError(402, 'plan_quota_exceeded',
-          `users quota reached for the ${tenant.plan} plan (${limit}, including pending invites). Upgrade the plan to invite more teammates.`);
+          `users quota reached for the ${tenant.plan} plan (${limit}, including pending invites). Upgrade the plan to add more teammates.`);
       }
     },
   });
@@ -163,7 +163,9 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
   });
   const settings = new BusinessSettingsService(store, contacts);
   const bookings = new BookingsService(store, contacts, settings, queue);
-  const templatePack = new TemplatePackService(store);
+  const templatePack = new TemplatePackService(store, {
+    assertTemplateQuota: (tenantId, adding) => billing.assertQuota(tenantId, 'templates', adding),
+  });
   const flow = new FlowEngine(store, contacts, sender, queue, settings, bookings, templatePack);
   const webhook = new WebhookService(store, contacts, flow, config.webhookVerifyToken, config.metaAppSecret,
     { maxEventAgeSeconds: config.webhookMaxEventAgeSeconds });
@@ -595,6 +597,11 @@ export function createHandler(ctx: AppContext) {
       if (!currentUser || currentUser.tenantId !== claims.tenantId) {
         throw unauthorized('User no longer exists; please log in again');
       }
+      // Access-token revocation: password reset / logout bump the user's
+      // tokenVersion, so tokens minted before that die immediately.
+      if ((claims.tv ?? 0) !== (currentUser.tokenVersion ?? 0)) {
+        throw unauthorized('Session revoked; please log in again');
+      }
       const currentTenant = ctx.store.tenants.get(claims.tenantId);
       if (!currentTenant) throw unauthorized('Workspace no longer exists; please log in again');
       const auth: JwtPayload = { ...claims, role: currentUser.role, email: currentUser.email };
@@ -754,6 +761,10 @@ export function createHandler(ctx: AppContext) {
       if (path === '/projects' && method === 'GET') return json(200, ctx.contacts.listProjects(tenantId).map(publicProject));
       if (path === '/projects' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
+        // Pack provisioning below creates TEMPLATE_PACK.length templates;
+        // check that quota BEFORE creating the project (no half-created
+        // project when the template quota is full).
+        ctx.billing.assertQuota(tenantId, 'templates', TEMPLATE_PACK.length);
         const project = ctx.contacts.createProject(tenantId, body);
         // Slice 2: generic business settings + pending template pack from day one.
         ctx.settings.ensure(project);
@@ -771,7 +782,8 @@ export function createHandler(ctx: AppContext) {
       if (seg[0] === 'projects' && seg[2] === 'template-pack' && seg[3] === 'provision' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         const project = ctx.contacts.getProject(tenantId, seg[1]);
-        const r = ctx.templatePack.provision(project, body.language || 'en');
+        const r = ctx.templatePack.provision(project,
+          body.language === undefined ? 'en' : body.language);
         return json(200, {
           created: r.created.map((t) => t.name),
           existing: r.existing.map((t) => ({ name: t.name, status: t.status })),
@@ -853,7 +865,15 @@ export function createHandler(ctx: AppContext) {
           ...(offset !== null ? { offset: Number(offset) } : {}),
         }));
       }
-      if (path === '/contacts' && method === 'POST') return json(201, ctx.contacts.createContact(tenantId, body));
+      if (path === '/contacts' && method === 'POST') {
+        // Agents may record a contact but cannot assert opt-in consent:
+        // agent-created contacts start opted OUT until the customer
+        // messages in / replies START, or owner/admin records opt-in
+        // (same rule as the opt-in endpoint). Owner/admin creation is
+        // the consent assertion, as before.
+        return json(201, ctx.contacts.createContact(tenantId, body,
+          auth.role === 'agent' ? { optedIn: false } : {}));
+      }
       if (seg[0] === 'contacts' && seg[1] && method === 'GET') return json(200, ctx.contacts.getContact(tenantId, seg[1]));
       if (seg[0] === 'contacts' && seg[1] && method === 'PATCH') return json(200, ctx.contacts.updateContact(tenantId, seg[1], body));
       if (seg[0] === 'contacts' && seg[2] === 'opt-out' && method === 'POST') return json(200, ctx.contacts.setOptIn(tenantId, seg[1], false));
@@ -873,7 +893,12 @@ export function createHandler(ctx: AppContext) {
         ctx.auth.assertNotPlatformAdminEmail(email);
         if (body.password.length < 8 || body.password.length > 256) throw badRequest('Password must be 8-256 characters');
         if (!['admin', 'agent'].includes(body.role)) throw badRequest('role must be admin or agent');
+        // Only the owner can mint another admin (admins may add agents).
+        if (body.role === 'admin' && auth.role !== 'owner') {
+          throw new AppError(403, 'forbidden', 'Only the owner can create an admin. Admins can create agents.');
+        }
         if ([...ctx.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
+        // Counts pending invites too (see BillingService.assertQuota).
         ctx.billing.assertQuota(tenantId, 'users');
         const user = {
           id: ctx.store.id(), tenantId, email,
@@ -891,7 +916,7 @@ export function createHandler(ctx: AppContext) {
       }
       if (path === '/users/invites' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
-        return json(201, ctx.auth.createInvite(tenantId, body, auth.email));
+        return json(201, ctx.auth.createInvite(tenantId, body, auth.email, auth.role));
       }
       if (path === '/users/invites' && method === 'GET') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
@@ -961,6 +986,9 @@ export function createHandler(ctx: AppContext) {
       if (seg[0] === 'conversations' && seg[2] === 'template' && method === 'POST') {
         // Template send from inbox: the outside-24h path. Approved template
         // only, opt-in + wallet + billing gates inside sender.sendTemplate.
+        // Owner/admin only: templates debit the wallet and can be
+        // marketing — agents reply free-form inside the 24h window.
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
         return await idempotent(`conversations.template:${seg[1]}`, 201, async () => {
           const conv = ctx.contacts.getConversation(tenantId, seg[1]);
           const contact = ctx.contacts.getContact(tenantId, conv.contactId);
@@ -981,6 +1009,11 @@ export function createHandler(ctx: AppContext) {
         }));
       }
       if (seg[0] === 'messages' && seg[2] === 'retry' && method === 'POST') {
+        // Retrying a failed TEMPLATE is a template send: owner/admin only.
+        const original = ctx.store.messages.get(seg[1]);
+        if (original && original.tenantId === tenantId && original.type === 'template') {
+          ctx.auth.requireRole(auth, ['owner', 'admin']);
+        }
         return await idempotent(`messages.retry:${seg[1]}`, 201,
           () => ctx.sender.retryFailed(tenantId, seg[1], auth.email));
       }
@@ -992,6 +1025,7 @@ export function createHandler(ctx: AppContext) {
         });
       }
       if (path === '/messages/template' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']); // wallet-debiting send
         return await idempotent('messages.template', 201, async () => {
           const contact = ctx.contacts.getContact(tenantId, body.contactId);
           const template = ctx.campaigns.getTemplate(tenantId, body.templateId);

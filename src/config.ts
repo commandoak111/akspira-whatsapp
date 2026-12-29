@@ -56,6 +56,7 @@ export interface AppConfig {
   metaEmbeddedSignupConfigId: string | null;
   /** Public base URL of this API, used to build the webhook callback URL shown in onboarding. */
   publicBaseUrl: string | null;
+  appBaseUrl: string | null;
   /** Stage 4 hardening: CORS allowlist (comma-separated origins). Empty = allow any (dev only). */
   corsOrigins: string[];
   /** Max JSON request body bytes (413 beyond this). */
@@ -232,6 +233,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     metaAppId: env.META_APP_ID || null,
     metaEmbeddedSignupConfigId: env.META_EMBEDDED_SIGNUP_CONFIG_ID || null,
     publicBaseUrl: env.PUBLIC_BASE_URL || null,
+    // UI origin for reset/invite links; defaults to first CORS origin (Pages).
+    appBaseUrl: env.APP_BASE_URL || (env.CORS_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean)[0] || null,
     corsOrigins: (env.CORS_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean),
     maxBodyBytes: intEnv(env.MAX_BODY_BYTES, 1_000_000, 1024, 16 * 1024 * 1024),
     webhookMaxEventAgeSeconds: Math.max(0, Number(env.WEBHOOK_MAX_EVENT_AGE_SECONDS ?? 7 * 24 * 3600)),
@@ -313,7 +316,7 @@ export function productionConfigProblems(env: NodeJS.ProcessEnv = process.env): 
   if (env.RATE_LIMIT_PER_MINUTE !== undefined && intEnv(env.RATE_LIMIT_PER_MINUTE, 3000, 0, 1_000_000) === 0) problems.push('RATE_LIMIT_PER_MINUTE must not be 0 (disabled) in production');
   if (env.AUTH_RATE_LIMIT_PER_MINUTE !== undefined && intEnv(env.AUTH_RATE_LIMIT_PER_MINUTE, 120, 0, 100_000) === 0) problems.push('AUTH_RATE_LIMIT_PER_MINUTE must not be 0 (disabled) in production');
   if (env.TRUST_PROXY !== undefined && env.TRUST_PROXY.trim() !== '' && parseTrustProxyHops(env.TRUST_PROXY) === 0
-    && !['false', '0'].includes(env.TRUST_PROXY.trim().toLowerCase())) problems.push('TRUST_PROXY must be true, false, or a positive hop count (1 = Render only, 2 = Cloudflare + Render)');
+    && !['false', '0'].includes(env.TRUST_PROXY.trim().toLowerCase())) problems.push('TRUST_PROXY must be true, false, or a positive hop count (1 = Caddy only, 2 = Cloudflare + Caddy)');
   if (env.META_ACCESS_TOKEN && !env.META_PLATFORM_PHONE_NUMBER_ID) problems.push('META_ACCESS_TOKEN is set without META_PLATFORM_PHONE_NUMBER_ID: the env token must be bound to the platform-owned number, never usable for tenant-typed phoneNumberIds');
   if (env.EMAIL_PROVIDER && !['console','none','http','resend','ses','smtp'].includes(env.EMAIL_PROVIDER.toLowerCase())) problems.push('EMAIL_PROVIDER must be console|none|http|resend|ses|smtp');
   const emailKind = (env.EMAIL_PROVIDER || 'console').toLowerCase();

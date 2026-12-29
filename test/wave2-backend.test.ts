@@ -243,10 +243,11 @@ test('wave2 BUG-15/16: reports CSV formula neutralised; webhook verify timing-sa
   const app = await startTestApp();
   try {
     const a = await app.login();
+    // Invalid timezone is rejected (400) before any CSV is built, so a
+    // formula-shaped timezone can never land in a spreadsheet cell.
     const csv = await app.call('GET',
       `/reports/export.csv?timezone=${encodeURIComponent('=2+5+cmd')}`, undefined, a);
-    assert.equal(csv.status, 200);
-    assert.ok(csv.text.includes("'=2+5+cmd"), csv.text.slice(0, 200));
+    assert.equal(csv.status, 400);
     assert.ok(!/(^|,)=2\+5/m.test(csv.text), 'no live formula cell');
 
     const good = await fetch(`${app.base}/webhook?hub.mode=subscribe&hub.verify_token=test-verify&hub.challenge=abc123`);

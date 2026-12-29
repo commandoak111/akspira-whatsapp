@@ -37,7 +37,7 @@ async function makeBusiness(app: App, opts: {
   // order (demo owner is platform admin in tests), never self-selected.
   if (opts.plan === 'growth') {
     const order = await app.call('POST', '/billing/orders',
-      { kind: 'subscription', plan: 'growth', reference: 'TEST-UPI-REF' }, token);
+      { kind: 'subscription', plan: 'growth', reference: `TEST-UPI-REF-${opts.email}` }, token);
     assert.equal(order.status, 201, JSON.stringify(order.json));
     const admin = await app.login();
     const approved = await app.call('POST', `/billing/orders/${order.json.id}/approve`, {}, admin);
@@ -51,7 +51,7 @@ async function makeBusiness(app: App, opts: {
     assert.equal(patched.status, 200, JSON.stringify(patched.json));
   }
   const topup = await app.call('POST', '/wallet/topup',
-    { projectId, amountPaise: opts.walletPaise ?? 100_000, reference: 'TEST-UPI-TOPUP' }, token);
+    { projectId, amountPaise: opts.walletPaise ?? 100_000, reference: `TEST-UPI-TOPUP-${opts.email}` }, token);
   assert.equal(topup.status, 201, JSON.stringify(topup.json));
   const admin2 = await app.login();
   const credited = await app.call('POST', `/billing/orders/${topup.json.order.id}/approve`, {}, admin2);

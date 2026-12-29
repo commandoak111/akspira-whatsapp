@@ -6,6 +6,8 @@ export interface JwtPayload {
   tenantId: string;
   role: 'owner' | 'admin' | 'agent';
   email: string;
+  /** Token-version epoch at issue time; absent on pre-012 tokens = 0. */
+  tv?: number;
   iat: number;
   exp: number;
 }
@@ -45,6 +47,7 @@ export function verifyJwt(token: string, secret: string): JwtPayload {
     || typeof payload.tenantId !== 'string' || !payload.tenantId
     || typeof payload.email !== 'string'
     || !roles.includes(payload.role)
+    || (payload.tv !== undefined && (!Number.isInteger(payload.tv) || payload.tv < 0))
     || typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)
     || payload.exp < Math.floor(Date.now() / 1000)) {
     throw unauthorized('Token expired or incomplete');

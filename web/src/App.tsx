@@ -243,8 +243,10 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
   );
 }
 
-function FieldError({ id, message }: { id: string; message: string }) {
-  return message ? <p id={id} className="field-error" role="alert">{message}</p> : null;
+function FieldError(_props: { id: string; message: string }) {
+  // Toast-only validation: submit handlers toast the message; field keeps
+  // aria-invalid styling. No inline error text anywhere.
+  return null;
 }
 
 /** Plain-language empty state: what this screen is for + the next step. */
@@ -271,13 +273,8 @@ function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => vo
     toast.error(message, retryRef.current
       ? { action: { label: 'Try again', onClick: () => retryRef.current?.() } } : {});
   }, [message]);
-  if (!message) return null;
-  return (
-    <div className="error error-banner" role="alert">
-      <span>{message}</span>
-      {onRetry && <button type="button" className="ghost mini" onClick={onRetry}>Try again</button>}
-    </div>
-  );
+  // Toast-only (Karuna): no duplicate inline error box. Retry lives in toast.
+  return null;
 }
 
 
@@ -367,6 +364,11 @@ function ToastViewport() {
 /** Drop-in replacement for `useState('')` status messages: every non-empty
  *  message also becomes a toast (kind inferred), state kept for inline
  *  contexts that still need it (e.g. load-error banners). */
+function useErrorToast(): [string, (m: string) => void] {
+  const [err, setErrState] = useState('');
+  const setErr = (m: string) => { setErrState(m); if (m) toast.error(m, { title: 'Please check' }); };
+  return [err, setErr];
+}
 function useMsgToast(): [string, (m: string) => void] {
   const [msg, setMsgState] = useState('');
   const setMsg = (m: string) => { setMsgState(m); if (m) toast.fromMessage(m); };
@@ -391,10 +393,9 @@ function WakingBanner() {
       const wakingNow = (e as CustomEvent<WakingDetail>).detail?.phase === 'waking';
       setWaking(wakingNow);
       if (wakingNow && !wasWaking) {
-        toast.warning('Waking the server… it sleeps when idle, so this can take up to a minute. No need to tap again.',
-          { title: 'Server waking' });
+        toast.warning('Taking longer than usual — please wait, no need to tap again.', { title: 'Please wait' });
       }
-      if (!wakingNow && wasWaking) toast.success('Server is awake — continuing.', { title: 'Connected' });
+      if (!wakingNow && wasWaking) toast.success('Connected — continuing.', { title: 'Connected' });
       wasWaking = wakingNow;
     };
     const onOnline = () => { setOffline(false); toast.success('Back online.', { title: 'Connected' }); };
@@ -411,15 +412,8 @@ function WakingBanner() {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
-  if (!offline && !waking) return null;
-  return (
-    <div className="waking-banner" role="status" aria-live="polite">
-      <span className="waking-spinner" aria-hidden="true" />
-      <span>{offline
-        ? 'You are offline. Reconnect to continue — nothing is being sent right now.'
-        : 'Waking the server… it sleeps when idle, so the first load can take up to a minute. Please wait — no need to tap again.'}</span>
-    </div>
-  );
+  void offline; void waking;
+  return null; // toast-only: slow/offline are toasters, no banner duplicate
 }
 
 function SkeletonCards({ count = 4 }: { count?: number }) {
@@ -552,7 +546,7 @@ export default function App() {
   const [unread, setUnread] = useState(0);
   const [projectModal, setProjectModal] = useState(false);
   const [projectName, setProjectName] = useState('');
-  const [projectError, setProjectError] = useState('');
+  const [projectError, setProjectError] = useErrorToast();
   const [projectBusy, setProjectBusy] = useState(false);
   const [shellLoading, setShellLoading] = useState(true);
   const [shellError, setShellError] = useState('');
@@ -891,14 +885,14 @@ export default function App() {
           </EmptyState>
         )}
         {effectiveRoute === 'dashboard' && <DashboardPage project={project} go={go} isAdmin={isAdmin} isOwner={me?.user.role === 'owner'} onCreateProject={isAdmin ? openCreateProject : undefined} />}
-        {effectiveRoute === 'inbox' && <InboxPage projectId={project?.id || null} projectName={project?.name || null} onUnread={setUnread} meEmail={me?.user.email || ''} isAdmin={isAdmin} />}
-        {effectiveRoute === 'contacts' && <ContactsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'flows' && <FlowsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'bookings' && <BookingsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'templates' && <TemplatesPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'campaigns' && <CampaignsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'products' && <ProductsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'reports' && <ReportsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'inbox' && projects.length > 0 && <InboxPage projectId={project?.id || null} projectName={project?.name || null} onUnread={setUnread} meEmail={me?.user.email || ''} isAdmin={isAdmin} />}
+        {effectiveRoute === 'contacts' && projects.length > 0 && <ContactsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'flows' && projects.length > 0 && <FlowsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'bookings' && projects.length > 0 && <BookingsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'templates' && projects.length > 0 && <TemplatesPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'campaigns' && projects.length > 0 && <CampaignsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'products' && projects.length > 0 && <ProductsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'reports' && projects.length > 0 && <ReportsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
         {effectiveRoute === 'billing' && <BillingPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
         {effectiveRoute === 'audit' && <AuditPage projectName={project?.name || null} />}
         {effectiveRoute === 'settings' && <SettingsPage project={project} isAdmin={isAdmin} go={go} />}
@@ -1009,7 +1003,7 @@ function RootPage() {
       <div className={`panel root-security ${s.claimCodeConfigured ? 'warn' : ''}`}>
         <strong><Icon d={ShieldCheck} size={16} /> Root authentication</strong>
         <p>{s.claimCodeConfigured
-          ? 'Owner claim code is still configured on the server. After the root account exists, remove PLATFORM_OWNER_CLAIM_CODE from Render and redeploy.'
+          ? 'Owner claim code is still configured on the server. After the root account exists, remove PLATFORM_OWNER_CLAIM_CODE from the server .env (Oracle VM: /opt/akspira-whatsapp/.env) and restart the API.'
           : 'Owner claim code is not configured. Root login uses the reserved platform email + password; claim registration stays fail-closed.'}</p>
         <p className="muted">Root access is checked on the server for every platform request. Normal tenant owners and agents cannot open this page or its APIs.</p>
       </div>
@@ -1032,39 +1026,41 @@ function RootPage() {
 }
 
 function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
-  // Start waking a sleeping Render instance while the user types, so
-  // login itself is less likely to eat the full cold start.
   useEffect(() => { wakeServer(); }, []);
+  const hashRoute = window.location.hash.split('?')[0].replace(/^#\/?/, '');
   const inviteTokenFromUrl = new URLSearchParams(
     window.location.hash.split('?')[1] || '').get('token') || '';
   const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset' | 'invite'>(
-    inviteTokenFromUrl ? 'invite' : 'login');
+    inviteTokenFromUrl ? (hashRoute.startsWith('reset') ? 'reset' : 'invite') : 'login');
   const [form, setForm] = useState({ tenantName: '', email: '', password: '', token: inviteTokenFromUrl, newPassword: '', claimCode: '' });
   const [showPw, setShowPw] = useState(false);
   const [showClaim, setShowClaim] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  const set = (k: keyof typeof form) => (e: { target: { value: string } }) =>
+  // Toast-only: every auth error/notice is a toaster, never inline.
+  const setError = (m: string) => { if (m) toast.error(m, { title: 'Please check' }); };
+  const set = (k: keyof typeof form) => (e: { target: { value: string } }) => {
+    if (k === 'email') { setShowClaim(false); setForm((f) => ({ ...f, claimCode: '' })); }
     setForm((f) => ({ ...f, [k]: e.target.value }));
+  };
 
   async function submit() {
     const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim());
     if (mode === 'register' && form.tenantName.trim().length < 2) { setError('Enter your business name.'); return; }
     if (mode !== 'reset' && !emailOk) { setError('Enter a valid email address.'); return; }
-    if ((mode === 'login' || mode === 'register') && form.password.length < 8) {
+    if (mode === 'login' && !form.password) { setError('Enter your password.'); return; }
+    if (mode === 'register' && form.password.length < 8) {
       setError('Password must be at least 8 characters.'); return;
     }
     if ((mode === 'reset' || mode === 'invite') && form.newPassword.length < 8) {
       setError('New password must be at least 8 characters.'); return;
     }
     if ((mode === 'reset' || mode === 'invite') && !form.token.trim()) {
-      setError(mode === 'invite' ? 'Paste the invite token from your workspace owner.' : 'Paste the reset token from your email.'); return;
+      setError(mode === 'invite' ? 'Paste the invite token from your owner/admin.' : 'Open the reset link from your email, or paste the reset token.'); return;
     }
     if (mode === 'register' && showClaim && !form.claimCode.trim()) {
       setError('Enter the owner claim code (the PLATFORM_OWNER_CLAIM_CODE value set in server settings), then tap Create account again.'); return;
     }
-    setBusy(true); setError(''); setNotice('');
+    setBusy(true);
     try {
       if (mode === 'login') {
         saveSession(await api<Session>('/auth/login', { method: 'POST', body: { email: form.email, password: form.password } }));
@@ -1076,23 +1072,27 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
         }));
         onAuthed();
       } else if (mode === 'forgot') {
-        const r = await api<{ message?: string; resetToken?: string }>('/auth/password-reset/request',
+        const r = await api<{ message?: string; resetToken?: string; emailConfigured?: boolean }>('/auth/password-reset/request',
           { method: 'POST', body: { email: form.email } });
         const noticeMsg = r.resetToken
-          ? `Dev mode reset token: ${r.resetToken} — paste it in Reset password.`
-          : 'If that email is registered, a reset link/token has been sent.';
-        setNotice(noticeMsg); toast.info(noticeMsg);
+          ? 'Reset token ready — set your new password below.'
+          : r.emailConfigured === false
+            ? 'Password reset email is not switched on yet. Please contact Akspira support to reset your password.'
+            : 'If that email is registered, a reset link has been sent. It is valid for 1 hour; only the latest link works.';
+        if (r.emailConfigured === false && !r.resetToken) toast.warning(noticeMsg, { title: 'Email not switched on' });
+        else toast.info(noticeMsg);
         if (r.resetToken) { setForm((f) => ({ ...f, token: r.resetToken! })); setMode('reset'); }
       } else if (mode === 'invite') {
         saveSession(await api<Session>('/auth/invites/accept', {
           method: 'POST',
           body: { token: form.token, email: form.email || undefined, password: form.newPassword },
         }));
+        window.history.replaceState(null, '', window.location.pathname);
         onAuthed();
       } else {
         await api('/auth/password-reset/confirm',
           { method: 'POST', body: { token: form.token, newPassword: form.newPassword } });
-        setNotice('Password reset done. Login with the new password.'); toast.success('Password reset done. Login with the new password.');
+        toast.success('Password reset done. Log in with the new password.'); window.history.replaceState(null, '', window.location.pathname);
         setMode('login');
       }
     } catch (e) {
@@ -1100,20 +1100,20 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
       // a proxy/older API that drops the code still shows where to type it.
       if ((e instanceof ApiError && e.code === 'platform_admin_reserved')
         || (e instanceof Error && e.message.includes('reserved for the Akspira platform owner'))) setShowClaim(true);
-      const m = e instanceof Error ? e.message : 'Something failed'; setError(m); toast.error(m, { title: 'Could not continue' });
+      const m = e instanceof Error ? e.message : 'Something failed'; toast.error(m, { title: 'Could not continue' });
     }
     finally { setBusy(false); }
   }
 
   const demo = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-  const go = (m: typeof mode) => { setMode(m); setError(''); setNotice(''); };
+  const go = (m: typeof mode) => { setMode(m); setShowClaim(false); setForm((f) => ({ ...f, claimCode: '' })); };
   const heading = mode === 'login' ? 'Welcome back' : mode === 'register' ? 'Create your account'
     : mode === 'forgot' ? 'Forgot password?' : mode === 'reset' ? 'Reset password' : 'Accept invite';
-  const sub = mode === 'login' ? 'Login to Akspira WhatsApp'
-    : mode === 'register' ? 'Reply, booking, reminder and review system for Chennai local businesses.'
-    : mode === 'forgot' ? 'Enter your email, we will send a reset token.'
-    : mode === 'reset' ? 'Paste the reset token and set a new password.'
-    : 'Set your password to join your workspace.';
+  const sub = mode === 'login' ? 'Log in to Akspira WhatsApp'
+    : mode === 'register' ? '14-day free trial. No card needed.'
+    : mode === 'forgot' ? 'Enter your email, we will send a reset link.'
+    : mode === 'reset' ? 'Set a new password for your account.'
+    : 'Use the exact email this invite was sent to, and set your password.';
   return (
     <div className="auth-wrap">
       <div className="auth-brand" aria-hidden="true">
@@ -1139,14 +1139,14 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
           <input id="auth-email" autoComplete="email" placeholder="you@business.in" type="email" inputMode="email" value={form.email} onChange={set('email')} /></>}
         {(mode === 'login' || mode === 'register') && <><label htmlFor="auth-password">Password</label>
           <span className="pw-wrap">
-            <input id="auth-password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder="Minimum 8 characters" type={showPw ? 'text' : 'password'} value={form.password}
+            <input id="auth-password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder={mode === 'register' ? 'Minimum 8 characters' : 'Your password'} type={showPw ? 'text' : 'password'} value={form.password}
               onChange={set('password')} />
             <button type="button" className="pw-toggle" aria-pressed={showPw}
               onClick={() => setShowPw((v) => !v)}>{showPw ? 'Hide' : 'Show'}</button>
           </span></>}
         {mode === 'register' && showClaim && <><label htmlFor="auth-claim">Owner claim code</label>
-          <input id="auth-claim" autoComplete="one-time-code" autoFocus placeholder="Paste PLATFORM_OWNER_CLAIM_CODE from Render" value={form.claimCode} onChange={set('claimCode')} />
-          <p className="muted">This email is the platform owner email. Paste the claim code you set in Render Environment, then tap Create account again. Your password above stays as typed.</p></>}
+          <input id="auth-claim" autoComplete="off" type="password" autoFocus placeholder="Paste owner claim code" value={form.claimCode} onChange={set('claimCode')} />
+          <p className="muted">This is the reserved platform-owner email. Paste the PLATFORM_OWNER_CLAIM_CODE from the server .env (Oracle VM), then tap Create account again. Your password above stays as typed.</p></>}
         {mode === 'reset' && <>
           <label htmlFor="auth-token">Reset token</label>
           <input id="auth-token" autoComplete="one-time-code" placeholder="Reset token from email" value={form.token} onChange={set('token')} />
@@ -1160,7 +1160,7 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
           <input id="auth-set-password" autoComplete="new-password" placeholder="Minimum 8 characters" type="password" value={form.newPassword} onChange={set('newPassword')} />
         </>}
         <button type="submit" disabled={busy}>
-          {busy ? 'Please wait…' : mode === 'login' ? 'Login' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset token' : mode === 'invite' ? 'Accept invite & login' : 'Reset password'}
+          {busy ? 'Please wait…' : mode === 'login' ? 'Login' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : mode === 'invite' ? 'Accept invite & log in' : 'Reset password'}
         </button>
         {demo && mode === 'login' && (
           <button type="button" className="link" onClick={() => setForm((f) => ({ ...f, email: 'demo@akspira.local', password: 'demo-password' }))}>
@@ -1168,20 +1168,18 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
           </button>
         )}
       </form>
-      {notice && <p className="muted" role="status">{notice}</p>}
-      {error && <p className="error" role="alert">{error}</p>}
       <nav className="auth-links" aria-label="Account help">
         {mode === 'login' && <>
           <button type="button" className="link" onClick={() => go('forgot')}>Forgot password?</button>
           <span>New business? <button type="button" className="link strong" onClick={() => go('register')}>Create account</button></span>
         </>}
-        {mode === 'register' && <span>Already have an account? <button type="button" className="link strong" onClick={() => go('login')}>Login</button></span>}
+        {mode === 'register' && <span>Already have an account? <button type="button" className="link strong" onClick={() => go('login')}>Log in</button></span>}
         {mode === 'forgot' && <>
           <button type="button" className="link" onClick={() => go('reset')}>I already have a reset token</button>
-          <button type="button" className="link strong" onClick={() => go('login')}>Back to login</button>
+          <button type="button" className="link strong" onClick={() => go('login')}>Back to log in</button>
         </>}
         {(mode === 'reset' || mode === 'invite') &&
-          <button type="button" className="link strong" onClick={() => go('login')}>Back to login</button>}
+          <button type="button" className="link strong" onClick={() => go('login')}>Back to log in</button>}
       </nav>
       {mode === 'login' && <p className="auth-invite-hint">Got a teammate invite? <button type="button" className="link" onClick={() => go('invite')}>Accept invite</button></p>}
     </main>
@@ -1240,7 +1238,7 @@ function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () 
   const done = Boolean(msg || err);
   return (
     <div className="panel">
-      <strong>Demo data (mock)</strong>
+      <strong>Demo data</strong>
       <p className="muted">Load sample dental contacts, inbox chats, bookings, products and campaigns
         into “{project.name}” to try every screen. No WhatsApp messages are sent.
         Loading again adds no duplicates.</p>
@@ -1248,8 +1246,6 @@ function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () 
         <button type="button" disabled={busy} onClick={() => open('load')}>Load demo data</button>
         <button type="button" className="ghost" disabled={busy} onClick={() => open('reset')}>Reset demo data</button>
       </div>
-      {!confirming && msg && <p className="muted" role="status">{msg}</p>}
-      {!confirming && <ErrorBanner message={err} />}
       {confirming && (
         <Modal busy={busy} size="sm" onClose={() => setConfirming(null)}
           variant={done ? (err ? 'danger' : 'success') : confirming === 'reset' ? 'warning' : 'default'}
@@ -1403,7 +1399,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
     {isAdmin && (data?.billingAlerts || []).map((a, i) => (
       <div key={i} className={a.severity === 'critical' ? 'error error-banner' : 'panel next-step'} role={a.severity === 'critical' ? 'alert' : undefined}><span>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</span></div>
     ))}
-    {isOwner && project && <details className="panel demo-details"><summary>Demo data (mock)</summary><DemoSeedPanel project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} /></details>}
+    {isOwner && project && <details className="panel demo-details"><summary>Demo data</summary><DemoSeedPanel project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} /></details>}
     {false && isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
   </>);
 }
@@ -2018,14 +2014,14 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
               <Icon d={ACTION_ICONS.template} size={17} /></button>
             <textarea id="inbox-reply" ref={replyRef} rows={1}
               aria-label={`Reply to ${conv.contactName || `+${conv.contactWaId}`}`}
-              placeholder={conv.contactOptedIn ? 'Type a reply…  Enter to send' : 'Contact opted out — replies blocked'}
-              value={reply} disabled={!conv.contactOptedIn || busy}
+              placeholder={!conv.contactOptedIn ? 'Contact opted out — replies blocked' : !conv.windowOpen ? '24-hour window closed — send an approved template below' : 'Type a reply…  Enter to send'}
+              value={reply} disabled={!conv.contactOptedIn || !conv.windowOpen || busy}
               onChange={(e) => { setReply(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`; }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) { e.preventDefault(); sendReply(); }
               }} />
             <button type="button" className="send-btn" aria-label="Send reply" title="Send reply"
-              disabled={!reply.trim() || !conv.contactOptedIn || busy} onClick={sendReply}>
+              disabled={!reply.trim() || !conv.contactOptedIn || !conv.windowOpen || busy} onClick={sendReply}>
               {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS.send} size={16} />}
             </button>
           </div>
@@ -2054,7 +2050,6 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                 </div>
               ))}
               <TemplateBubble body={chosenTpl.body} values={tpl.params} labels={tplLabels} />
-              {!tplParamsOk && tplLabels.length > 0 && <p className="field-error" role="alert">Fill every value above before sending — empty values reach the customer as blanks.</p>}
             </>}
             <div className="actions">
               <button disabled={!tplParamsOk || !conv.contactOptedIn || busy} onClick={() => act(async () => {
@@ -2080,8 +2075,9 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           <span className="muted">+{conv.contactWaId}</span>
           <span className="customer-actions">
             <button type="button" className="ghost mini" onClick={() => {
-              void navigator.clipboard?.writeText(`+${conv.contactWaId || ''}`).catch(() => {});
-              setMsg('Phone number copied.');
+              void navigator.clipboard?.writeText(`+${conv.contactWaId || ''}`)
+                .then(() => setMsg('Phone number copied.'))
+                .catch(() => setMsg('Could not copy — long-press the number to copy manually.'));
             }}><Icon d={ACTION_ICONS.copy} size={14} /> Copy number</button>
             <a className="ghost mini btn-link" href={`https://wa.me/${conv.contactWaId || ''}`}
               target="_blank" rel="noreferrer">Open in WhatsApp</a>
@@ -2124,7 +2120,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
 
 function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
-  const [csv, setCsv] = useState('name,phone,tags\nPriya,9876543211,vip');
+  const [csv, setCsv] = useState('name,phone,tags\n');
   const [msg, setMsg] = useMsgToast();
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState('');
@@ -2698,7 +2694,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
           setMsg(r.created.length ? `Pack created pending: ${r.created.join(', ')}.` : `Pack already exists. ${r.note}`);
           reload();
         } catch (e) { setMsg(e instanceof Error ? e.message : 'Provision failed'); }
-      }}>Provision default pack</button>}
+      }}>Add ready-made templates</button>}
     </div>
     {loading && !data && <SkeletonRows />}
     <div role="list" aria-label="Templates">
@@ -2716,10 +2712,12 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
       </span></div>)}
     </div>
     <Pagination total={visibleAll.length} {...pg} sizes={[5, 10, 20]} label="templates" />
+    {!loading && data && rows.length > 0 && visibleAll.length === 0 && (
+      <EmptyState title="No templates match your search">Clear the search or status filter to see all templates.</EmptyState>)}
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No templates yet for this project">
         {isAdmin
-          ? 'Use “Provision default pack” for ready-made confirmation, reminder, review and offer templates, then submit each to Meta for approval.'
+          ? 'Use “Add ready-made templates” for ready-made confirmation, reminder, review and offer templates, then submit each to Meta for approval.'
           : 'Ask your workspace owner/admin to set up the template pack.'}
       </EmptyState>)}
   </>);
@@ -2736,7 +2734,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
   const projectTemplates = (templates || []).filter((t) => !projectId || t.projectId === projectId);
   const [form, setForm] = useState({ name: '', templateId: '', audienceTag: '' });
   const [params, setParams] = useState<string[]>([]);
-  const [formError, setFormError] = useState('');
+  const [formError, setFormError] = useErrorToast();
   const [preview, setPreview] = useState<CampaignPreview | null>(null);
   const [testWaId, setTestWaId] = useState('');
   const [msg, setMsg] = useMsgToast();
@@ -2774,8 +2772,8 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
       notifyWalletChanged(); setMsg(action === 'send' ? 'Campaign sending — watch the status below.'
         : action === 'cancel' ? 'Campaign cancelled. Messages already sent cannot be recalled.'
         : `${humanStatus(action)} done.`);
-      reload();
-    } catch (e) { setMsg(e instanceof Error ? e.message : `${action} failed`); }
+      reload(); return true;
+    } catch (e) { setMsg(e instanceof Error ? e.message : `${action} failed`); return false; }
     finally { setBusy(''); }
   }
   async function openConfirm(campaign: Campaign, action: 'send' | 'cancel') {
@@ -2799,7 +2797,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
   async function runConfirmed() {
     if (!confirming) return;
     setConfirmBusy(true);
-    try { await act(confirming.campaign.id, confirming.action); setConfirming(null); }
+    try { if (await act(confirming.campaign.id, confirming.action)) setConfirming(null); }
     finally { setConfirmBusy(false); }
   }
   async function create() {
@@ -2987,6 +2985,8 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     })}
     </DataTable>)}
     <Pagination total={visibleCampaigns.length} {...pg} sizes={[5, 10, 20]} label="campaigns" />
+    {!loading && data && rows.length > 0 && visibleCampaigns.length === 0 && (
+      <EmptyState title="No campaigns match your search">Clear the search or status filter to see all campaigns.</EmptyState>)}
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No campaigns yet for this project">
         Campaigns send an approved template to opted-in contacts only, and
@@ -3157,8 +3157,6 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
           disabled={busy || !form.retailerId.trim() || !form.name.trim() || form.price === '' || !(Number(form.price) >= 0) || imageInvalid}>
           {busy ? 'Working…' : 'Add product'}</button>
       </div>
-      {imageInvalid && <p className="field-error" role="alert">Image URL must start with https:// — Meta cannot fetch other links.</p>}
-      {priceInvalid && <p className="field-error" role="alert">Price must be ₹0 or more (₹0 works for a free consultation/item).</p>}
       {report && <p className="muted">Sync: {Object.entries(report.byStatus).map(([k, v]) => `${k}=${v}`).join(' · ')}
         {report.lastSyncedAt ? ` · last ${report.lastSyncedAt}` : ''}</p>}
       </details>
@@ -3200,10 +3198,12 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
     </tr>)}
     </DataTable>)}
     <Pagination total={visibleAll.length} {...pg} sizes={[10, 25, 50]} label="products" />
+    {!loading && data && data.length > 0 && visibleAll.length === 0 && (
+      <EmptyState title="No products match your search">Clear the search to see all products.</EmptyState>)}
     {!loading && data && data.length === 0 && (
       <EmptyState title="No products yet">
         {isAdmin
-          ? 'Add your first product below (SKU, name, price), then "Sync to Meta" so customers can see it in WhatsApp.'
+          ? 'Add your first product above (SKU, name, price), then "Sync to Meta" so customers can see it in WhatsApp.'
           : 'Your owner/admin has not added products yet. Once added and synced, customers can browse them in WhatsApp.'}
       </EmptyState>)}
     {editing && (
@@ -3223,8 +3223,6 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
           <label htmlFor="edit-product-image">Image URL (https://…)</label>
           <input id="edit-product-image" value={editing.imageUrl} aria-invalid={editImageInvalid}
             placeholder="https://…" onChange={(e) => setEditing({ ...editing, imageUrl: e.target.value })} />
-          {editImageInvalid && <p className="field-error" role="alert">Image URL must start with https://.</p>}
-          {editPriceInvalid && <p className="field-error" role="alert">Price must be ₹0 or more.</p>}
           <label>Availability
             <select aria-label="Availability" value={editing.availability}
               onChange={(e) => setEditing({ ...editing, availability: e.target.value })}>
@@ -3417,7 +3415,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
   const [topupRs, setTopupRs] = useState('500');
   const [pendingOrder, setPendingOrder] = useState<{ id: string; invoiceNumber: string; label: string } | null>(null);
   const [reference, setReference] = useState('');
-  const [referenceError, setReferenceError] = useState('');
+  const [referenceError, setReferenceError] = useErrorToast();
   const [referenceBusy, setReferenceBusy] = useState(false);
   const [orderBusy, setOrderBusy] = useState('');
   const [loading, setLoading] = useState(true);
@@ -3564,7 +3562,6 @@ function BillingPage({ projectId, projectName, isAdmin }: {
           {orderBusy === 'topup' ? 'Creating invoice…' : 'Create wallet top-up invoice'}
         </button>
       </div>
-      {!!topupRs && !topupValid && <p className="field-error" role="alert">Enter a top-up amount of at least ₹1.</p>}
     </div>}
     {isAdmin && !projectId && <p className="muted">Wallet top-up needs a selected project — create one from the project switcher.</p>}
     </>}
@@ -3763,7 +3760,6 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
       {hasFilters && <button type="button" className="ghost audit-filter-btn" onClick={clearFilters} disabled={loading}>Clear</button>}
     </form>
     {msg && !loading && <p className="toolbar-count audit-count" role="status">{msg}</p>}
-    {dateInvalid && <p className="field-error" role="alert">“From” date is after “To” date — swap them to see entries.</p>}
     {loading && entries.length === 0 && <SkeletonRows />}
     {entries.length > 0 && (
     <DataTable caption="Audit log" columns={['When', 'Person', 'Action', 'Detail']}>
@@ -3798,13 +3794,13 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const [wallet, setWallet] = useState<WalletView | null>(null);
   const [rescheduling, setRescheduling] = useState<Booking | null>(null);
   const [newWhen, setNewWhen] = useState('');
-  const [rescheduleError, setRescheduleError] = useState('');
+  const [rescheduleError, setRescheduleError] = useErrorToast();
   const [rescheduleBusy, setRescheduleBusy] = useState(false);
   const [cancelling, setCancelling] = useState<Booking | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createBusy, setCreateBusy] = useState(false);
-  const [createError, setCreateError] = useState('');
+  const [createError, setCreateError] = useErrorToast();
   const [form, setForm] = useState({ contactId: '', name: '', phone: '', consent: false, service: '', when: '' });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -3831,8 +3827,8 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
       setMsg(action === 'cancel'
         ? 'Booking cancelled. The customer is NOT notified automatically — message them from Inbox if needed.'
         : 'Marked complete.');
-      await load();
-    } catch (e) { setMsg(e instanceof Error ? e.message : `${action} failed`); }
+      await load(); return true;
+    } catch (e) { setMsg(e instanceof Error ? e.message : `${action} failed`); return false; }
   }
   function openReschedule(b: Booking) {
     setRescheduling(b); setRescheduleError('');
@@ -4030,7 +4026,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
             onClick={() => setCancelling(null)}>Keep booking</button>
           <button type="button" disabled={cancelBusy} onClick={async () => {
             setCancelBusy(true);
-            try { await act(cancelling.id, 'cancel'); setCancelling(null); }
+            try { if (await act(cancelling.id, 'cancel')) setCancelling(null); }
             finally { setCancelBusy(false); }
           }}>{cancelBusy ? 'Cancelling…' : 'Yes, cancel booking'}</button>
         </div>
@@ -4168,8 +4164,6 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
         </div>
       ))}
     </div>
-    {servicesError && <p className="field-error" role="alert">{servicesError}</p>}
-    {reviewLinkInvalid && <p className="field-error" role="alert">Google review link must start with https:// — customers tap it from WhatsApp.</p>}
     {form.bookingNeedsEnable && !form.bookingEnabled && (
       <p className="error" role="alert">Your {form.package} package includes booking, reminders and reviews,
         but Booking is currently OFF — tick Booking below and Save so customers can book.</p>)}
@@ -4190,7 +4184,7 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
     </div>
     {isAdmin && <div className="actions">
       <button onClick={save} disabled={saving || !!servicesError || reviewLinkInvalid}>{saving ? 'Saving…' : 'Save business settings'}</button>
-      <button className="ghost" onClick={provisionPack}>Provision template pack</button>
+      <button className="ghost" onClick={provisionPack}>Add ready-made templates</button>
     </div>}
     {!isAdmin && <p className="muted">Only the workspace owner/admin can change these settings.</p>}
   </div>);
@@ -4216,7 +4210,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
       const r = await api<{ invite: UserInvite; inviteToken: string; note: string }>(
         '/users/invites', { method: 'POST', body: { email, role } });
       setLastToken(r.inviteToken);
-      setMsg(`Invite created for ${r.invite.email} (${r.invite.role}). Share the token below securely — shown once, expires in 7 days.`);
+      setMsg(r.note || `Invite created for ${r.invite.email}. Copy the invite link below — shown once, expires in 7 days.`);
       setEmail('');
       await load();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Invite failed'); }
@@ -4232,7 +4226,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
     <strong>Team</strong>
     <span className="muted"> Invite staff as admin or agent. Agents work inbox/bookings; campaigns, exports and billing stay owner/admin.</span>
     {users.map((u) => (
-      <div className="row" key={u.id}><span>{u.email}</span><span>{u.role}</span></div>
+      <div className="row" key={u.id}><span>{u.email}</span><span>{humanStatus(u.role)}</span></div>
     ))}
     {isAdmin && <div className="form-grid team-invite">
       <div className="field field-4"><label htmlFor="team-email">Teammate email</label>
@@ -4246,11 +4240,16 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
       </select></div>
       <button disabled={!email.includes('@')} onClick={invite}>Invite teammate</button>
     </div>}
-    {lastToken && <p className="muted">Invite token (copy now): <code>{lastToken}</code><br />
-      Teammate opens invite link (or login screen → Accept invite) → paste token + set password.</p>}
+    {lastToken && <div className="muted"><p>Invite link (copy now, shown once):</p>
+      <code>{`${window.location.origin}/#invite?token=${lastToken}`}</code>
+      <div className="chip-row"><button type="button" className="ghost" onClick={() => {
+        void navigator.clipboard?.writeText(`${window.location.origin}/#invite?token=${lastToken}`)
+          .then(() => toast.success('Invite link copied.')).catch(() => toast.error('Could not copy — select the link and copy manually.'));
+      }}>Copy invite link</button></div>
+      <p>Teammate opens the link, uses the invited email, and sets a password.</p></div>}
     {invites.map((i) => (
       <div className="row" key={i.id}>
-        <span>{i.email}</span><span>{i.role}</span><span>{i.status}</span>
+        <span>{i.email}</span><span>{humanStatus(i.role)}</span><span>{humanStatus(i.status)}</span>
         <span className="muted">expires {i.expiresAt.slice(0, 10)}</span>
         {isAdmin && i.status === 'pending' && (
           <span className="actions"><IconBtn icon="ban" tone="danger" label={`Revoke invite for ${i.email}`} onClick={() => revoke(i.id)} /></span>
@@ -4339,7 +4338,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         <button key={v} type="button" role="tab" aria-selected={settingsTab === v}
           className={settingsTab === v ? 'active' : ''} onClick={() => setSettingsTab(v)}>{label}</button>))}
     </div>
-    {settingsTab === 'business' && <section id="settings-business" aria-label="Business">
+    {settingsTab === 'business' && <section id="settings-business-section" aria-label="Business">
     <div className="facts-grid">
       <div className="fact"><span>Business</span><strong>{data?.tenant.name || '…'}</strong></div>
       <div className="fact"><span>Package</span><strong>{data ? humanStatus(data.tenant.plan) : '…'}</strong></div>
@@ -4348,25 +4347,26 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
     {isAdmin && project && !project.metaConnected && (
       <div className="panel next-step">
         <strong>Next step: connect your WhatsApp number</strong>
-        <p className="muted">{onboarding?.nextStep || 'Use “Connect WhatsApp” below to link your business number through Meta. Until then the app is in mock mode and no real customer messages go out.'}</p>
+        <p className="muted">{onboarding?.nextStep || 'Link your business number through Meta. Until then the app is in demo mode and no real customer messages go out.'}</p>
+        <button type="button" onClick={() => setSettingsTab('connection')}>Connect WhatsApp</button>
       </div>
     )}
-    {data?.user.role === 'owner' && project && <details className="panel demo-details"><summary>Demo data (mock)</summary><DemoSeedPanel project={project} /></details>}
+    {data?.user.role === 'owner' && project && <details className="panel demo-details"><summary>Demo data</summary><DemoSeedPanel project={project} /></details>}
     {project && <BusinessSettingsForm projectId={project.id} isAdmin={isAdmin} />}
     </section>}
     {settingsTab === 'connection' && <section id="settings-connection" aria-label="WhatsApp connection">
-    {isAdmin && <h3>WhatsApp connection — {project?.name || 'no project selected'} (embedded signup)</h3>}
+    {isAdmin && <h3>WhatsApp connection — {project?.name || 'no project selected'}</h3>}
     {!isAdmin && <p className="muted">WhatsApp connection, team invites and billing are managed by your workspace owner/admin.</p>}
     {isAdmin && <div className="facts-grid">
       <div className="fact"><span>Connection status</span><strong>{humanStatus(state.phase === 'complete' ? 'complete' : onboarding?.onboardingStatus || project?.onboardingStatus || 'not_started')}</strong></div>
       <div className="fact"><span>Number</span><strong>{onboarding?.displayPhone || project?.displayPhone || '—'}</strong></div>
       <div className="fact"><span>Quality / limit</span><strong>{onboarding?.quality || project?.quality} / {onboarding?.messagingLimit ?? project?.messagingLimit} per day</strong></div>
-      <div className="fact"><span>Meta connected</span><strong>{(onboarding?.metaConnected ?? project?.metaConnected) ? 'Yes' : 'No (mock mode)'}</strong></div>
+      <div className="fact"><span>Meta connected</span><strong>{(onboarding?.metaConnected ?? project?.metaConnected) ? 'Yes' : 'No (demo mode)'}</strong></div>
       <div className="fact"><span>Catalogue ID</span><strong>{project?.catalogId || '—'}</strong></div>
     </div>}
     {isAdmin && <div className="panel">
       <strong>Connect WhatsApp</strong>
-      <p className="muted">Opens Meta embedded signup. You keep ownership of your number and data.
+      <p className="muted">Opens Meta's secure connect window. You keep ownership of your number and data.
         Set a 6-digit PIN for number registration (never stored by Akspira).</p>
       <div className="composer pin-row">
         <div className="field"><label htmlFor="connect-pin">6-digit PIN for number registration</label>
@@ -4379,13 +4379,11 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         {(state.phase === 'error' || state.phase === 'cancelled') &&
           <button onClick={() => dispatch({ type: 'reset' })}>Reset</button>}
       </div>
-      {pinInvalid && <p className="field-error" role="alert">PIN must be exactly 6 digits (or leave it blank if Meta does not ask).</p>}
-      {signup && !signup.configured && <p className="muted">Embedded signup is not switched on yet on the server — ask Akspira to enable it before connecting a live number.</p>}
-      {state.error && <p className="error" role="alert">{state.error}</p>}
+      {signup && !signup.configured && <p className="muted">WhatsApp connection is not switched on yet — ask Akspira to enable it before connecting a live number.</p>}
       {state.phase === 'complete' && <p className="muted">Connected. Send a test template message.</p>}
     </div>}
-    {isAdmin && <p className="muted">{onboarding?.nextStep || 'Launch embedded signup to connect your WhatsApp number.'}
-      {signup && !signup.configured ? ' Embedded signup is not configured yet (META_APP_ID / config id env).' : ''}
+    {isAdmin && <p className="muted">{onboarding?.nextStep || 'Connect your WhatsApp number to start sending.'}
+      {signup && !signup.configured ? ' WhatsApp connection is not switched on yet.' : ''}
       {signup?.webhookUrl ? ` Webhook: ${signup.webhookUrl}` : ''}</p>}
     {isAdmin && onboarding?.completeness && (
       <div className="panel checklist">

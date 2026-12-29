@@ -152,7 +152,7 @@ export class FlowEngine {
     const lower = text.toLowerCase();
     const { settings, canBook, t } = this.context(contact);
 
-    if (lower === 'stop' || lower === 'unsubscribe') {
+    if (isOptOutText(lower)) {
       this.contacts.setOptIn(contact.tenantId, contact.id, false);
       contact.optedIn = true;
       try { await this.sender.sendText(contact, 'You are unsubscribed. Reply START to opt in again.'); }
@@ -160,7 +160,7 @@ export class FlowEngine {
       return { replies: [{ body: 'You are unsubscribed. Reply START to opt in again.' }], optedOut: true };
     }
     if (!contact.optedIn) {
-      if (lower === 'start') {
+      if (isOptInText(lower)) {
         this.contacts.setOptIn(contact.tenantId, contact.id, true);
         return this.reply(contact, [this.menu(settings, canBook)]);
       }
@@ -280,6 +280,18 @@ export class FlowEngine {
   }
 }
 
+/**
+ * Opt-out intent as customers actually type it: "STOP", "STOP.", "stop
+ * please", "please stop", "unsubscribe!" — bounded to the keyword plus
+ * politeness/punctuation so ordinary sentences never opt anyone out.
+ */
+export function isOptOutText(lower: string): boolean {
+  return /^(please\s+)?(stop|unsubscribe)(\s+please)?[.!]*$/.test(lower.trim());
+}
+export function isOptInText(lower: string): boolean {
+  return /^(please\s+)?start(\s+please)?[.!]*$/.test(lower.trim());
+}
+
 /** UTC offset (ms) of an IANA timezone at an instant, via Intl. */
 function tzOffsetMs(date: Date, timeZone: string): number {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
@@ -305,9 +317,21 @@ export function zonedTimeToUtc(
 /**
  * Accepts ISO (with offset/Z), "2026-12-28 10:30", "28/12/2026 10:30 AM".
  * Naive values are read in the project timezone (default Asia/Kolkata).
+ * Components are validated strictly: 31/02, month 13, hour 25, minute 60
+ * return null instead of silently rolling over to a different day/time
+ * (a customer typing 31/02 must be re-asked, not booked on 03/03).
  */
 export function parseDateTime(text: string, timeZone = 'Asia/Kolkata'): Date | null {
   const t = text.trim();
+  const daysInMonth = (y: number, mo: number) =>
+    [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28,
+      31, 30, 31, 30, 31, 31, 30, 31, 30, 31][mo - 1];
+  const validDate = (y: number, mo: number, d: number) =>
+    Number.isInteger(y) && mo >= 1 && mo <= 12 && d >= 1 && d <= daysInMonth(y, mo);
+  const validTime = (h: number, mi: number, ampm?: string) => {
+    if (!Number.isInteger(h) || !Number.isInteger(mi) || mi < 0 || mi > 59) return false;
+    return ampm ? (h >= 1 && h <= 12) : (h >= 0 && h <= 23);
+  };
   const applyAmPm = (hour: number, ampm?: string) => {
     const a = (ampm || '').toLowerCase();
     if (a === 'pm' && hour < 12) return hour + 12;
@@ -316,13 +340,29 @@ export function parseDateTime(text: string, timeZone = 'Asia/Kolkata'): Date | n
   };
   const dmy = t.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?$/i);
   if (dmy) {
-    const hour = applyAmPm(Number(dmy[4] || 10), dmy[6]);
-    return zonedTimeToUtc(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]), hour, Number(dmy[5] || 0), timeZone);
+    const [d, mo, y] = [Number(dmy[1]), Number(dmy[2]), Number(dmy[3])];
+    const rawHour = Number(dmy[4] || 10);
+    const minute = Number(dmy[5] || 0);
+    if (!validDate(y, mo, d) || !validTime(rawHour, minute, dmy[6])) return null;
+    return zonedTimeToUtc(y, mo, d, applyAmPm(rawHour, dmy[6]), minute, timeZone);
   }
-  const naive = t.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})\s*(am|pm)?$/i);
+  const naive = t.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$/i);
   if (naive) {
-    const hour = applyAmPm(Number(naive[4]), naive[6]);
-    return zonedTimeToUtc(Number(naive[1]), Number(naive[2]), Number(naive[3]), hour, Number(naive[5]), timeZone);
+    const [y, mo, d] = [Number(naive[1]), Number(naive[2]), Number(naive[3])];
+    const rawHour = Number(naive[4]);
+    const minute = Number(naive[5]);
+    const second = Number(naive[6] || 0);
+    if (!validDate(y, mo, d) || !validTime(rawHour, minute, naive[7]) || second > 59) return null;
+    return zonedTimeToUtc(y, mo, d, applyAmPm(rawHour, naive[7]), minute, timeZone);
+  }
+  // ISO with offset/Z (or date-only): JS Date rolls 2026-02-31 over to
+  // March, so validate the date/time components before trusting it.
+  const iso = t.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+  if (iso) {
+    const [y, mo, d] = [Number(iso[1]), Number(iso[2]), Number(iso[3])];
+    if (!validDate(y, mo, d)) return null;
+    if (iso[4] !== undefined
+      && (!validTime(Number(iso[4]), Number(iso[5])) || Number(iso[6] || 0) > 59)) return null;
   }
   const d = new Date(t);
   return Number.isNaN(d.getTime()) ? null : d;

@@ -18,7 +18,7 @@ Legend: **Req-prod** = production boot guard refuses to start without it
 | `DEV_MODE` | Req-prod ≠ `true` | no | `false` | Guard refuses; dev mode leaks password-reset tokens |
 | `ALLOW_FLOW_SIMULATE` | optional | no | `false` | Ignored in production (endpoint 404s); dev-only simulator |
 | `LOG_LEVEL` | optional | no | `info` (`debug\|info\|warn\|error`) | Defaults `info` |
-| `PUBLIC_BASE_URL` | Req-prod, `https://` | public | `https://<svc>.onrender.com` | Guard refuses; webhook/onboarding URLs wrong |
+| `PUBLIC_BASE_URL` | Req-prod, `https://` | public | `https://129.203.25.100.sslip.io` (Oracle API) | Guard refuses; webhook/onboarding URLs wrong |
 | `CORS_ORIGINS` | Req-prod | public | `https://<proj>.pages.dev` (comma list) | Guard refuses; empty = allow-any (dev only); wrong origin = browser blocks UI calls |
 | `MAX_BODY_BYTES` | optional | no | `1000000` | Default 1 MB JSON cap (clamped ≤16 MB); larger bodies → 413 |
 | `MEDIA_MAX_BODY_BYTES` | optional | no | `25165824` (24 MiB) | Route-specific cap for media upload routes only (base64 JSON, ~18 MB decoded); WhatsApp per-kind limits still apply |
@@ -63,6 +63,8 @@ Legend: **Req-prod** = production boot guard refuses to start without it
 
 | Var | Req? | Example | If missing/wrong |
 |---|---|---|---|
+| `PLATFORM_OWNER_CLAIM_CODE` | One-time | long random secret in server `.env` | Set before first owner registration, remove + restart after root exists; unset = owner email cannot register (fail-closed) |
+| `APP_BASE_URL` | Optional | `https://akspira-whatsapp.pages.dev` | UI origin for reset/invite links; defaults to first `CORS_ORIGINS` |
 | `PLATFORM_ADMIN_EMAILS` | Req-prod | `owner@example.in` (comma list) | Guard refuses; nobody can approve payments/assign plans/suspend |
 | `TRIAL_DAYS` | optional | `14` | Default 14 |
 | `LOW_BALANCE_THRESHOLD_PAISE` | optional | `20000` (=₹200) | Default ₹200 low-balance alert |
@@ -112,7 +114,7 @@ Legend: **Req-prod** = production boot guard refuses to start without it
 
 | Var | Req? | Secret? | Example | If missing/wrong |
 |---|---|---|---|---|
-| `VITE_API_BASE` | Req for Pages | **public** (visible in bundle — never put a secret here) | `https://<svc>.onrender.com` | UI calls localhost/wrong API; changing it needs a Pages rebuild |
+| `VITE_API_BASE` | Req for Pages | **public** (visible in bundle — never put a secret here) | `https://129.203.25.100.sslip.io` (Oracle API) | UI calls localhost/wrong API; changing it needs a Pages rebuild |
 | `NODE_VERSION` | Pages build setting | no | `22` | Build may use older Node and fail |
 
 ## Compose/VPS path only (do NOT set on Render/Pages)

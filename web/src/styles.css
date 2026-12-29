@@ -2852,3 +2852,8 @@ aside nav button{height:32px;min-height:32px}
 .side-foot-actions{margin-top:6px}
 .side-foot-btn{min-height:30px;height:30px}
 .side-version{margin-top:6px}
+
+/* QA 2026-12-29: danger primary, modal form single column, iOS no-zoom */
+.modal-variant-danger .modal-actions button:not(.ghost){background:#dc2626!important;border-color:#dc2626!important;color:#fff!important}
+.modal-lg .modal-form{display:flex;flex-direction:column;gap:8px}
+@media (max-width:640px){input,select,textarea{font-size:16px!important}}

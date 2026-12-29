@@ -6,7 +6,11 @@ import type { MetaSendService } from './meta-send.service.ts';
 import type { WalletService } from './wallet.service.ts';
 import { TokenBucket, type JobQueue } from './queue.service.ts';
 import type { BusinessSettingsService } from './business-settings.service.ts';
-import { renderWithParams, resolveCampaignParams } from './template-pack.service.ts';
+import {
+  renderWithParams, resolveCampaignParams, TEMPLATE_PACK, TEMPLATE_LANGUAGE_RE,
+} from './template-pack.service.ts';
+
+const RESERVED_TEMPLATE_NAMES = TEMPLATE_PACK.map((d) => d.name);
 
 export interface CampaignsOptions {
   /** Broadcast pacing per tenant. Default 60/min with burst = rate. */
@@ -77,15 +81,52 @@ export class CampaignsService {
     // API-created templates always start 'pending' (Meta approval via
     // submit/sync moves them); only internal seed code may pass initialStatus.
     const project = this.contacts.getProject(tenantId, input.projectId);
-    if (!input.name?.trim() || !input.body?.trim()) throw badRequest('Template name and body are required');
+    if (typeof input.name !== 'string' || !input.name.trim()
+      || typeof input.body !== 'string' || !input.body.trim()) {
+      throw badRequest('Template name and body are required');
+    }
     if (!['utility', 'marketing', 'authentication'].includes(input.category)) throw badRequest('Template category must be utility, marketing or authentication');
+    // Purpose is server-controlled: confirmation/reminder/review/offer are
+    // reserved for the provisioned pack (booking flow auto-sends them), so
+    // a client template can never hijack a booking slot. Same for the
+    // pack template names (provision would backfill purpose onto them).
+    if (input.purpose !== undefined && input.purpose !== 'custom') {
+      throw badRequest('purpose is set by Akspira for pack templates; custom templates cannot claim a reserved purpose');
+    }
+    if (RESERVED_TEMPLATE_NAMES.includes(input.name.trim())) {
+      throw badRequest(`Template name "${input.name.trim()}" is reserved for the Akspira template pack`);
+    }
+    const language = input.language === undefined ? 'en' : input.language;
+    if (typeof language !== 'string' || !TEMPLATE_LANGUAGE_RE.test(language)) {
+      throw badRequest('language must be a Meta language code like en, ta or en_US');
+    }
+    // Placeholders must be {{1}}..{{n}} with no gaps, and paramLabels (when
+    // given) must line up 1:1 — a mismatch previously rendered raw {{n}}
+    // placeholders to customers.
+    const placeholders = [...input.body.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));
+    const paramCount = placeholders.length ? Math.max(...placeholders) : 0;
+    if (placeholders.some((n) => n < 1)
+      || new Set(placeholders).size !== paramCount) {
+      throw badRequest('Template variables must be {{1}}, {{2}}, ... with no gaps');
+    }
+    let paramLabels: string[] = [];
+    if (input.paramLabels !== undefined) {
+      if (!Array.isArray(input.paramLabels)
+        || input.paramLabels.some((l) => typeof l !== 'string' || !l.trim())) {
+        throw badRequest('paramLabels must be an array of non-empty strings');
+      }
+      if (input.paramLabels.length !== paramCount) {
+        throw badRequest(`paramLabels has ${input.paramLabels.length} label(s) but the body uses ${paramCount} variable(s)`);
+      }
+      paramLabels = input.paramLabels.map((l) => l.trim().slice(0, 60));
+    }
     this.billing?.assertQuota(tenantId, 'templates');
     const template: Template = {
       id: this.store.id(), tenantId, projectId: project.id, name: input.name.trim(),
-      category: input.category as Template['category'], language: input.language || 'en',
+      category: input.category as Template['category'], language,
       body: input.body, status: opts.initialStatus ?? 'pending',
-      purpose: input.purpose || 'custom',
-      paramLabels: input.paramLabels || [],
+      purpose: 'custom',
+      paramLabels,
       metaTemplateId: null, rejectionReason: null,
       createdAt: this.store.now(), updatedAt: this.store.now(),
     };
@@ -138,7 +179,16 @@ export class CampaignsService {
    */
   listCampaigns(tenantId: string, opts: { includeCost?: boolean } = {}) {
     const rows = [...this.store.campaigns.values()].filter((c) => c.tenantId === tenantId);
-    if (!opts.includeCost) return rows;
+    if (!opts.includeCost) {
+      // Agents: audience size + cost are owner/admin data (same rule as
+      // preview/recipients) — strip the stored fields too, not just the
+      // live preview* fields.
+      return rows.map((c) => {
+        const { recipientCount, costPaise, ...rest } = c;
+        void recipientCount; void costPaise;
+        return rest;
+      });
+    }
     return rows.map((c) => {
       if (!['draft', 'scheduled', 'paused'].includes(c.status)) {
         return {
@@ -249,7 +299,9 @@ export class CampaignsService {
       shortfallPaise: Math.max(0, totalCostPaise - walletBalancePaise),
       templateApproved: template.status === 'approved',
       canSend: template.status === 'approved' && walletBalancePaise >= totalCostPaise && optedIn.length > 0,
-      sample: optedIn.slice(0, Math.max(0, sampleLimit)).map((contact) => {
+      sample: optedIn.slice(0,
+        Number.isFinite(sampleLimit) ? Math.min(50, Math.max(0, Math.floor(sampleLimit))) : 5)
+        .map((contact) => {
         const params = resolveCampaignParams(template, campaign.params, contact, settings);
         return {
           contactId: contact.id, name: contact.name, waId: contact.waId,
@@ -312,11 +364,19 @@ export class CampaignsService {
     if (template.status !== 'approved') {
       throw new AppError(422, 'template_not_approved', `Template ${template.name} is ${template.status}, not approved`);
     }
-    const alreadyQueued = new Set(this.recipients(tenantId, campaignId)
+    const existingRecipients = this.recipients(tenantId, campaignId);
+    const alreadyQueued = new Set(existingRecipients
       .filter((r) => ['queued', 'sending', 'sent', 'delivered', 'read'].includes(r.status))
       .map((r) => r.contactId));
+    const queuedRecipients = existingRecipients.filter((r) => r.status === 'queued');
     const audience = this.contacts.listContacts(tenantId, { projectId: campaign.projectId, tag: campaign.audienceTag || undefined })
       .filter((c) => c.optedIn && !alreadyQueued.has(c.id));
+    // Empty audience is a layman trap (campaign silently "sent" to nobody):
+    // block it. A paused campaign with queued recipients is NOT empty —
+    // send-from-paused re-queues them below.
+    if (audience.length === 0 && queuedRecipients.length === 0) {
+      throw badRequest('Campaign audience is empty: no opted-in contacts match. Add contacts or change the audience tag before sending.');
+    }
     const unitCost = this.rates[template.category] ?? 0;
     const totalCost = audience.length * unitCost;
     // Slice 3: suspended/unpaid cannot campaign; plan quotas checked pre-queue.
@@ -347,13 +407,27 @@ export class CampaignsService {
         { tenantId, campaignId, recipientId: recipient.id, contactId: contact.id, templateId: template.id },
         { delayMs: scheduleDelay + pacingDelay, attempts: 3, backoffBaseMs: 1000 });
     }
-    if (audience.length === 0 && scheduleDelay === 0) campaign.status = 'sent';
+    // Send-from-paused: queued recipients' original jobs may already have
+    // fired (and no-opped) while paused, so re-queue them explicitly.
+    // Duplicate delivery is idempotent via the recipient status guard.
+    for (const recipient of queuedRecipients) {
+      await this.queue.add('campaign.send',
+        { tenantId, campaignId, recipientId: recipient.id, contactId: recipient.contactId, templateId: template.id },
+        { delayMs: scheduleDelay + this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000 });
+    }
     this.store.auditLog(tenantId, 'system', 'campaign.queued',
-      `${campaign.name}: ${audience.length} recipients, ${totalCost} paise, scheduleDelay ${scheduleDelay}ms`);
+      `${campaign.name}: ${audience.length} new + ${queuedRecipients.length} re-queued recipients, ${totalCost} paise, scheduleDelay ${scheduleDelay}ms`);
     // In-memory immediate jobs run async; give them a tick so callers/tests
     // observing right after send see final state for small audiences.
     if (scheduleDelay === 0) await this.drainInline(campaignId);
     return campaign;
+  }
+
+  /** Ms until the campaign's scheduled time (0 when due/unscheduled). */
+  private scheduleDelayMs(campaign: Campaign): number {
+    if (!campaign.scheduledAt) return 0;
+    const at = new Date(campaign.scheduledAt).getTime();
+    return Number.isFinite(at) ? Math.max(0, at - this.nowFn()) : 0;
   }
 
   /** Wait briefly for inline (in-memory) recipient jobs to settle. No-op for delayed/BullMQ. */
@@ -396,6 +470,18 @@ export class CampaignsService {
     }
     if (campaign.status === 'paused') return; // stays queued; resume re-queues
     if (recipient.status !== 'queued') return; // idempotent: duplicate job delivery
+    if (campaign.status === 'scheduled') {
+      const delay = this.scheduleDelayMs(campaign);
+      if (delay > 0) {
+        // Early/duplicate job: never send before the scheduled time.
+        // Re-queue for the remaining delay so the recipient is not lost.
+        await this.queue.add('campaign.send',
+          { tenantId: recipient.tenantId, campaignId: campaign.id, recipientId: recipient.id, contactId: recipient.contactId, templateId: campaign.templateId },
+          { delayMs: delay, attempts: 3, backoffBaseMs: 1000 });
+        return;
+      }
+      campaign.status = 'sending'; // scheduled time arrived
+    }
     const contact = this.store.contacts.get(recipient.contactId);
     const template = this.store.templates.get(campaign.templateId);
     if (!contact || !template
@@ -441,6 +527,9 @@ export class CampaignsService {
     if (!recipient || recipient.tenantId !== tenantId || recipient.campaignId !== campaignId) {
       throw notFound('Campaign recipient not found');
     }
+    if (campaign.status === 'cancelled' || recipient.status === 'cancelled') {
+      throw badRequest('Campaign is cancelled; its recipients cannot be retried. Create a new campaign instead.');
+    }
     // A recipient stuck in 'sending' (worker crashed mid-send; duplicate
     // job delivery then no-ops on the status guard) is recoverable by an
     // admin retry once it is clearly stale. Fresh 'sending' is in flight.
@@ -455,10 +544,12 @@ export class CampaignsService {
     recipient.costPaise = 0; recipient.updatedAt = this.store.now();
     if (['sent', 'failed', 'draft'].includes(campaign.status)) campaign.status = 'sending';
     this.store.auditLog(tenantId, actor, 'campaign.recipient_retried', `${campaign.name} -> ${contact.waId}`);
+    if (campaign.status === 'paused') return recipient; // resume re-queues it
+    const scheduleDelay = this.scheduleDelayMs(campaign);
     await this.queue.add('campaign.send',
       { tenantId, campaignId, recipientId: recipient.id, contactId: contact.id, templateId: campaign.templateId },
-      { delayMs: this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000 });
-    await this.drainInline(campaignId);
+      { delayMs: scheduleDelay + this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000 });
+    if (scheduleDelay === 0) await this.drainInline(campaignId);
     return recipient;
   }
 
@@ -476,13 +567,17 @@ export class CampaignsService {
     this.billing?.assertCanSend(tenantId);
     const campaign = this.getCampaign(tenantId, campaignId);
     if (campaign.status !== 'paused') throw badRequest(`Campaign is ${campaign.status}; only paused can resume`);
-    campaign.status = 'sending';
+    // A scheduled campaign paused before its time resumes AS scheduled:
+    // recipients re-queue with the remaining schedule delay, never
+    // immediately (previously resume sent a future campaign at once).
+    const scheduleDelay = this.scheduleDelayMs(campaign);
+    campaign.status = scheduleDelay > 0 ? 'scheduled' : 'sending';
     for (const recipient of this.recipients(tenantId, campaignId).filter((r) => r.status === 'queued')) {
       await this.queue.add('campaign.send',
         { tenantId, campaignId, recipientId: recipient.id, contactId: recipient.contactId, templateId: campaign.templateId },
-        { delayMs: this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000 });
+        { delayMs: scheduleDelay + this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000 });
     }
-    await this.drainInline(campaignId);
+    if (scheduleDelay === 0) await this.drainInline(campaignId);
     return campaign;
   }
 

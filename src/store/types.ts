@@ -13,7 +13,13 @@ export interface Tenant {
   planAssignedAt?: string | null;
   suspendedReason?: string | null;
 }
-export interface User { id: string; tenantId: string; email: string; passwordHash: string; role: Role; createdAt: string }
+export interface User {
+  id: string; tenantId: string; email: string; passwordHash: string; role: Role; createdAt: string;
+  /** Access-token revocation epoch (migration 012). JWT `tv` must match;
+   *  bumped on password reset + logout so old access tokens die at once.
+   *  Undefined on pre-012 rows = 0. */
+  tokenVersion?: number;
+}
 /** Pilot hardening: teammate invite. Only the token hash is stored. */
 export interface UserInvite {
   id: string; tenantId: string; email: string; role: Exclude<Role, 'owner'>;

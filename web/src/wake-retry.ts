@@ -81,11 +81,11 @@ export function friendlyNetworkMessage(
   }
   if (isIdempotentMethod(method)) {
     return opts.timedOut
-      ? 'The server is taking too long to wake up. Wait a few seconds and try again.'
-      : 'Could not reach the server. It may still be waking up — wait a few seconds and try again.';
+      ? 'The server is taking too long. Wait a few seconds and try again.'
+      : 'Could not reach the server. Check your connection and try again.';
   }
   return opts.timedOut
-    ? 'Request timed out — the server may still be waking up. Nothing was confirmed; check the result before trying again.'
+    ? 'Request timed out. Nothing was confirmed; check the result before trying again.'
     : 'Could not reach the server — nothing was confirmed. Check your connection and the result before trying again.';
 }
 
