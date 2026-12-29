@@ -1,6 +1,86 @@
+# Akspira WhatsApp — single-host compose (Oracle VM / local prod profile).
+# UI is served separately (Cloudflare Pages); Oracle runs API+worker+DB+Redis.
+# Secrets/config come from the host-only .env next to this file. The shared
+# x-app-env anchor passes EVERY variable src/config.ts reads to BOTH api and
+# worker (both run the production boot guard) — keep it that way; a var set
+# in .env but missing here never reaches the container and the guard refuses
+# to boot (CORS_ORIGINS / SEED_DEMO / PLATFORM_ADMIN_EMAILS, 2026-12-29).
+# Usage: docker compose --profile prod up -d --build
+x-app-env: &app-env
+  NODE_ENV: ${NODE_ENV:-production}
+  PORT: ${PORT:-4174}
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  SEED_DEMO: ${SEED_DEMO:-false}
+  DEV_MODE: ${DEV_MODE:-false}
+  ALLOW_FLOW_SIMULATE: ${ALLOW_FLOW_SIMULATE:-false}
+  JWT_SECRET: ${JWT_SECRET:-CHANGE_ME}
+  WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:-CHANGE_ME}
+  META_APP_SECRET: ${META_APP_SECRET:-CHANGE_ME}
+  TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+  PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-}
+  PLATFORM_OWNER_CLAIM_CODE: ${PLATFORM_OWNER_CLAIM_CODE:-}
+  PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-}
+  META_APP_ID: ${META_APP_ID:-}
+  META_EMBEDDED_SIGNUP_CONFIG_ID: ${META_EMBEDDED_SIGNUP_CONFIG_ID:-}
+  META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
+  META_PLATFORM_PHONE_NUMBER_ID: ${META_PLATFORM_PHONE_NUMBER_ID:-}
+  META_PLATFORM_WABA_ID: ${META_PLATFORM_WABA_ID:-}
+  META_GRAPH_VERSION: ${META_GRAPH_VERSION:-v21.0}
+  META_API_BASE_URL: ${META_API_BASE_URL:-https://graph.facebook.com}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:4174}
+  CORS_ORIGINS: ${CORS_ORIGINS:-}
+  TRUST_PROXY: ${TRUST_PROXY:-1}
+  RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-3000}
+  AUTH_RATE_LIMIT_PER_MINUTE: ${AUTH_RATE_LIMIT_PER_MINUTE:-120}
+  MAX_BODY_BYTES: ${MAX_BODY_BYTES:-1000000}
+  MEDIA_MAX_BODY_BYTES: ${MEDIA_MAX_BODY_BYTES:-25165824}
+  WEBHOOK_MAX_EVENT_AGE_SECONDS: ${WEBHOOK_MAX_EVENT_AGE_SECONDS:-604800}
+  BROADCAST_RATE_PER_MINUTE: ${BROADCAST_RATE_PER_MINUTE:-60}
+  IDEMPOTENCY_TTL_HOURS: ${IDEMPOTENCY_TTL_HOURS:-24}
+  IDEMPOTENCY_MAX_RECORDS: ${IDEMPOTENCY_MAX_RECORDS:-10000}
+  TRIAL_DAYS: ${TRIAL_DAYS:-14}
+  LOW_BALANCE_THRESHOLD_PAISE: ${LOW_BALANCE_THRESHOLD_PAISE:-20000}
+  META_RATE_MARKETING_MILLI_PAISE: ${META_RATE_MARKETING_MILLI_PAISE:-86310}
+  META_RATE_UTILITY_MILLI_PAISE: ${META_RATE_UTILITY_MILLI_PAISE:-11500}
+  META_RATE_AUTHENTICATION_MILLI_PAISE: ${META_RATE_AUTHENTICATION_MILLI_PAISE:-11500}
+  META_RATE_SERVICE_MILLI_PAISE: ${META_RATE_SERVICE_MILLI_PAISE:-11500}
+  META_RATES_VERIFIED: ${META_RATES_VERIFIED:-false}
+  META_GST_RATE_PERCENT: ${META_GST_RATE_PERCENT:-18}
+  META_FREE_SERVICE_PER_MONTH: ${META_FREE_SERVICE_PER_MONTH:-1000}
+  BILLING_GST_MODE: ${BILLING_GST_MODE:-invoice_only}
+  INVOICE_SELLER_NAME: ${INVOICE_SELLER_NAME:-Akspira}
+  INVOICE_SELLER_GSTIN: ${INVOICE_SELLER_GSTIN:-}
+  INVOICE_SELLER_STATE_CODE: ${INVOICE_SELLER_STATE_CODE:-}
+  INVOICE_GST_SPLIT: ${INVOICE_GST_SPLIT:-undetermined}
+  STORAGE_PROVIDER: ${STORAGE_PROVIDER:-memory}
+  S3_BUCKET: ${S3_BUCKET:-}
+  S3_REGION: ${S3_REGION:-}
+  S3_ENDPOINT: ${S3_ENDPOINT:-}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+  S3_SESSION_TOKEN: ${S3_SESSION_TOKEN:-}
+  EMAIL_PROVIDER: ${EMAIL_PROVIDER:-console}
+  EMAIL_FROM: ${EMAIL_FROM:-}
+  EMAIL_API_KEY: ${EMAIL_API_KEY:-}
+  EMAIL_API_BASE_URL: ${EMAIL_API_BASE_URL:-}
+  SES_REGION: ${SES_REGION:-}
+  SES_ACCESS_KEY_ID: ${SES_ACCESS_KEY_ID:-}
+  SES_SECRET_ACCESS_KEY: ${SES_SECRET_ACCESS_KEY:-}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_SECURE: ${SMTP_SECURE:-false}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASS: ${SMTP_PASS:-}
+  SMTP_STARTTLS: ${SMTP_STARTTLS:-required}
+  SMTP_ALLOW_INSECURE_AUTH: ${SMTP_ALLOW_INSECURE_AUTH:-false}
+  SMTP_TIMEOUT_MS: ${SMTP_TIMEOUT_MS:-15000}
+  DATABASE_URL: postgres://akspira:${POSTGRES_PASSWORD:-CHANGE_ME}@postgres:5432/akspira_whatsapp
+  REDIS_URL: redis://redis:6379
+
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: akspira_whatsapp
       POSTGRES_USER: akspira
@@ -11,23 +91,14 @@ services:
     ports: ["5432:5432"]
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports: ["6379:6379"]
   api:
     build:
       context: .
       dockerfile: Dockerfile.api
-    environment:
-      PORT: 4174
-      JWT_SECRET: ${JWT_SECRET:-CHANGE_ME}
-      WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:-CHANGE_ME}
-      META_APP_SECRET: ${META_APP_SECRET:-CHANGE_ME}
-      DATABASE_URL: postgres://akspira:${POSTGRES_PASSWORD:-CHANGE_ME}@postgres:5432/akspira_whatsapp
-      REDIS_URL: redis://redis:6379
-      META_APP_ID: ${META_APP_ID:-}
-      META_EMBEDDED_SIGNUP_CONFIG_ID: ${META_EMBEDDED_SIGNUP_CONFIG_ID:-}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:4174}
-      META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
-      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+    restart: unless-stopped
+    environment: *app-env
     ports: ["4174:4174"]
     depends_on: [postgres, redis]
     profiles: ["prod", "dev"]
@@ -35,21 +106,16 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
+    restart: unless-stopped
     command: ["node", "src/worker.ts"]
-    environment:
-      JWT_SECRET: ${JWT_SECRET:-CHANGE_ME}
-      WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:-CHANGE_ME}
-      META_APP_SECRET: ${META_APP_SECRET:-CHANGE_ME}
-      DATABASE_URL: postgres://akspira:${POSTGRES_PASSWORD:-CHANGE_ME}@postgres:5432/akspira_whatsapp
-      REDIS_URL: redis://redis:6379
-      META_ACCESS_TOKEN: ${META_ACCESS_TOKEN:-}
-      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:-}
+    environment: *app-env
     depends_on: [postgres, redis]
     profiles: ["worker", "prod"]  # docker compose --profile prod up (API+worker share Postgres)
   web:
     build:
       context: ./web
       dockerfile: Dockerfile
+    restart: unless-stopped
     ports: ["5173:80"]
     depends_on: [api]
     profiles: ["prod", "dev"]
