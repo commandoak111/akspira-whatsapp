@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { api, ApiError, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type PlatformStatus, type PlatformTenant, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT, SESSION_CHANGED_EVENT, SESSION_EXPIRED_EVENT, type SessionChangedDetail } from './api';
+import { api, ApiError, clearSession, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, getStoredSessionState, logout, refreshStoredSession, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type PlatformStatus, type PlatformTenant, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT, SESSION_CHANGED_EVENT, SESSION_EXPIRED_EVENT, type SessionChangedDetail } from './api';
 import { classifyToast, pushToast, toastDurationMs, TOAST_TITLES, type ToastInput, type ToastKind } from './toast';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
@@ -538,6 +538,13 @@ const tagCounts = (contacts: Contact[]): Array<[string, number]> => {
 export default function App() {
   const [route, go] = useHashRoute();
   const [token, setToken] = useState(getAccessToken());
+  // Stale stored session (expired or incomplete access token): gate the
+  // shell on one bootstrap refresh-or-clear instead of rendering the
+  // dashboard skeletons and toasting "Token expired or incomplete".
+  const [bootstrapping, setBootstrapping] = useState(() => {
+    const state = getStoredSessionState();
+    return state === 'expired' || state === 'incomplete';
+  });
   const [me, setMe] = useState<{ user: User; tenant: TenantInfo } | null>(null);
   const [suspendedMsg, setSuspendedMsg] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
@@ -581,18 +588,23 @@ export default function App() {
         setWalletPaise(dash?.walletBalancePaise ?? null);
       }
     } catch (e) {
-      // Only an auth failure should log the user out; a network/server
-      // blip gets a retry instead of silently dropping the session.
-      const message = e instanceof Error ? e.message : '';
-      // A 401 whose refresh failed transiently (5xx/network) keeps the
-      // stored session for a later retry — only drop to the login
-      // screen when the session is really gone (refresh rejected
-      // 401/403 clears it and fires SESSION_EXPIRED_EVENT).
-      if (e instanceof ApiError && e.status === 401 && !getAccessToken()) setToken(null);
-      else { const m = message || 'Could not load your workspace. Check your connection and try again.'; setShellError(m); toast.error(m, { action: { label: 'Try again', onClick: () => void loadShell() } }); }
+      // A 401 here means the access token was rejected and refresh
+      // could not restore the session (api.ts wake-retries first, then
+      // clears + fires SESSION_EXPIRED_EVENT). Never strand the user
+      // on the dashboard: drop to login, with the session-expired
+      // toast as the only explanation — no generic error toast/banner.
+      if (e instanceof ApiError && e.status === 401) {
+        if (getAccessToken()) clearSession({ expired: true });
+        setToken(null); setMe(null); setShellError('');
+      } else {
+        // Network/server blip: keep the session, offer a retry.
+        const message = e instanceof Error ? e.message : '';
+        const m = message || 'Could not load your workspace. Check your connection and try again.';
+        setShellError(m); toast.error(m, { action: { label: 'Try again', onClick: () => void loadShell() } });
+      }
     } finally { setShellLoading(false); }
   }
-  useEffect(() => { if (token) void loadShell(); }, [token]); // eslint-disable-line
+  useEffect(() => { if (token && !bootstrapping) void loadShell(); }, [token, bootstrapping]); // eslint-disable-line
   // Header wallet must never go stale: refresh on project change and
   // whenever demo-seed / billing / campaigns change the balance.
   async function refreshWallet(pid?: string | null) {
@@ -650,16 +662,18 @@ export default function App() {
   }, []);
   // Keep token state in sync with the stored session: proactive/cross-tab
   // rotation adopts the new token, logout in another tab drops this tab
-  // to the login screen, and a rejected refresh (401/403 only — never a
-  // transient failure) ends the session with an explanation.
+  // to the login screen, and an unrestorable session (rejected/missing
+  // refresh, or expired token + refresh failure after wake retries)
+  // ends with an explanation.
   useEffect(() => {
     const onChanged = (e: Event) => {
       const next = (e as CustomEvent<SessionChangedDetail>).detail?.token ?? null;
       setToken(next);
-      if (!next) setMe(null);
+      if (!next) { setMe(null); setBootstrapping(false); }
     };
     const onExpired = () => {
-      setToken(null); setMe(null);
+      setToken(null); setMe(null); setProjects([]); setShellError('');
+      setBootstrapping(false);
       toast.error('Session expired. Please sign in again.');
     };
     window.addEventListener(SESSION_CHANGED_EVENT, onChanged);
@@ -669,8 +683,26 @@ export default function App() {
       window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
     };
   }, []);
+  // Bootstrap gate: an expired/incomplete stored session gets ONE
+  // refresh attempt (wake retries + waking banner inside api.ts)
+  // before the shell renders. Success adopts the rotated token and
+  // loadShell runs; failure has already cleared the session and
+  // fired SESSION_EXPIRED_EVENT, so this lands on login.
+  const bootstrapStartedRef = useRef(false);
+  useEffect(() => {
+    if (!bootstrapping || bootstrapStartedRef.current) return;
+    bootstrapStartedRef.current = true;
+    void refreshStoredSession().finally(() => {
+      setToken(getAccessToken());
+      setBootstrapping(false);
+    });
+  }, [bootstrapping]);
 
   if (!token) return (<><WakingBanner /><ToastViewport /><AuthScreen onAuthed={() => setToken(getAccessToken())} /></>);
+  if (bootstrapping) return (<><WakingBanner /><ToastViewport />
+    <main className="login"><h1>Akspira WhatsApp</h1>
+      <p role="status" aria-live="polite">Checking your session…</p>
+    </main></>);
 
   const project = projects.find((x) => x.id === projectId) || projects[0] || null;
   const isAdmin = me?.user.role === 'owner' || me?.user.role === 'admin';

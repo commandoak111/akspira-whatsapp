@@ -20,10 +20,12 @@ import {
   shouldWakeRetry, wakeBackoffMs,
 } from './wake-retry';
 import {
-  REFRESH_TIMEOUT_MS, TRANSIENT_REFRESH_RETRY_MS, accessExpiryMs, classifyRefreshStatus,
-  createSharedRefresh, isNearExpiry, msUntilProactiveRefresh,
-  refreshTokenRotatedElsewhere, storageSyncAction, withCrossTabLock,
-  type LockManagerLike,
+  REFRESH_TIMEOUT_MS, REFRESH_WAKE_MAX_ATTEMPTS, TRANSIENT_REFRESH_RETRY_MS,
+  accessExpiryMs, classifyRefreshStatus, createSharedRefresh, isNearExpiry,
+  msUntilProactiveRefresh, refreshTokenRotatedElsewhere,
+  shouldClearAfterTransientRefreshFailure, shouldWakeRetryRefresh,
+  storageSyncAction, storedSessionState, withCrossTabLock,
+  type LockManagerLike, type StoredSessionState,
 } from './token-refresh';
 
 const API_BASE = (import.meta.env.VITE_API_BASE as string)
@@ -112,9 +114,12 @@ export const SUSPENDED_EVENT = 'akspira:subscription-suspended';
 export const SESSION_CHANGED_EVENT = 'akspira:session-changed';
 export interface SessionChangedDetail { token: string | null }
 /**
- * Fired ONLY when the server rejects the refresh token itself
- * (401/403): the session is over and the shell must return to login.
- * Transient refresh failures (5xx/network) never fire this.
+ * Fired when the session is over and the shell must return to login:
+ * the server rejected the refresh token (401/403), the stored session
+ * was incomplete (access token without a refresh token), or the
+ * access token was expired/invalid and refresh could not restore it
+ * after bounded wake retries. A transient refresh failure while the
+ * access token is still valid never fires this.
  */
 export const SESSION_EXPIRED_EVENT = 'akspira:session-expired';
 
@@ -140,6 +145,16 @@ function storedExpiryMs(): number | null {
 /** Best-known expiry of the stored access token (JWT exp, else stored). */
 function currentExpiryMs(): number | null {
   return storedExpiryMs() ?? accessExpiryMs(getAccessToken()); // receipt+expiresIn primary (skew-proof)
+}
+
+/**
+ * Bootstrap classification of the stored session (see token-refresh.ts).
+ * The shell gates on this: 'expired'/'incomplete' must refresh-or-clear
+ * BEFORE rendering the dashboard, never skeleton-then-toast.
+ */
+export function getStoredSessionState(): StoredSessionState {
+  return storedSessionState(
+    getAccessToken(), localStorage.getItem(REFRESH_KEY), currentExpiryMs());
 }
 
 function cancelProactiveRefresh() {
@@ -202,85 +217,133 @@ export function clearSession(opts: { expired?: boolean } = {}) {
 }
 
 /**
- * One refresh attempt. Runs under the cross-tab lock (when available)
- * and re-reads the stored refresh token inside it: if another tab
- * rotated while we waited, adopt that rotation instead of presenting
- * the revoked token. Only a 401/403 clears the session; 5xx/429/
- * network/timeout keep the tokens and schedule a later retry.
+ * One refresh (with bounded wake retries). Runs under the cross-tab
+ * lock (when available) and re-reads the stored refresh token inside
+ * it: if another tab rotated while we waited, adopt that rotation
+ * instead of presenting the revoked token.
+ *
+ * Session-ending outcomes (clear + SESSION_EXPIRED_EVENT + login):
+ *  - incomplete stored session (access token, no refresh token)
+ *  - refresh rejected 401/403 (refresh token dead)
+ *  - transient failure after wake retries while the access token is
+ *    already expired/incomplete — it cannot load anything, so keeping
+ *    it only strands the user on a skeleton dashboard.
+ * A transient failure while the access token is still valid (the
+ * proactive path fires 5 min early) keeps the tokens and retries.
  */
 async function refreshOnce(): Promise<boolean> {
   const generationAtStart = sessionGeneration;
   const tokenAtStart = localStorage.getItem(REFRESH_KEY);
-  if (!tokenAtStart) return false;
+  if (!tokenAtStart) {
+    // Incomplete session: an access token that can never be refreshed.
+    if (getAccessToken()) clearSession({ expired: true });
+    return false;
+  }
   const locks = (navigator as Navigator & { locks?: LockManagerLike }).locks;
   return withCrossTabLock(locks, REFRESH_LOCK_NAME, async () => {
     const refreshToken = localStorage.getItem(REFRESH_KEY);
-    if (!refreshToken) return false; // logged out (here or another tab) while waiting
+    if (!refreshToken) {
+      // Refresh token vanished while waiting: incomplete unless the
+      // access token went too (plain logout in another tab).
+      if (getAccessToken() && generationAtStart === sessionGeneration) clearSession({ expired: true });
+      return false;
+    }
     if (refreshTokenRotatedElsewhere(tokenAtStart, refreshToken)) {
       // Another tab already refreshed: adopt its rotated session.
       scheduleProactiveRefresh();
       emitSessionChanged();
       return true;
     }
-    // Bounded wait (a sleeping Render instance must not hang the shell
-    // forever) but NEVER auto-retry the same presentation: refresh
-    // tokens rotate, and replaying one is treated as reuse/theft.
-    // A later scheduled retry re-reads storage, so it presents the
-    // current token, and only if this attempt never rotated it.
     const finishWatch = watchSlow();
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), REFRESH_TIMEOUT_MS);
-    try {
-      const res = await fetch(`${API_BASE}/auth/refresh`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ refreshToken }), signal: ctrl.signal,
-      });
-      const outcome = classifyRefreshStatus(res.status);
-      if (outcome === 'auth-rejected') {
-        // The refresh token itself is dead: session over, back to login.
-        await res.text().catch(() => undefined);
-        finishWatch(false);
-        if (generationAtStart === sessionGeneration && localStorage.getItem(REFRESH_KEY) === refreshToken) clearSession({ expired: true });
-        return false;
-      }
-      if (outcome === 'transient') {
-        await res.text().catch(() => undefined);
-        finishWatch(false);
-        if (generationAtStart === sessionGeneration) scheduleTransientRetry();
-        return false;
-      }
-      const session = await res.json().catch(() => null) as Session | null;
-      if (!session || typeof session.token !== 'string' || !session.token
-        || typeof session.refreshToken !== 'string' || !session.refreshToken) {
-        // Malformed 200: do not clobber a working session with it.
-        finishWatch(false);
-        if (generationAtStart === sessionGeneration) scheduleTransientRetry();
-        return false;
-      }
-      finishWatch(true);
-      if (generationAtStart !== sessionGeneration) {
-        // Logged out while refreshing: never resurrect the session,
-        // and revoke the just-rotated token best-effort.
-        void fetch(`${API_BASE}/auth/logout`, {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ refreshToken: session.refreshToken }),
-        }).catch(() => undefined);
-        return false;
-      }
-      if (localStorage.getItem(REFRESH_KEY) !== refreshToken) { scheduleProactiveRefresh(); emitSessionChanged(); return true; } // newer login elsewhere wins
-      saveSession(session);
-      return true;
-    } catch {
-      // Network error / timeout / offline: transient, keep the session.
+    // Transient failure, wake retries exhausted: end the session only
+    // when the access token can no longer load anything.
+    const transientFailure = (): false => {
       finishWatch(false);
-      if (generationAtStart === sessionGeneration) scheduleTransientRetry();
+      if (generationAtStart === sessionGeneration) {
+        if (shouldClearAfterTransientRefreshFailure(currentExpiryMs())) clearSession({ expired: true });
+        else scheduleTransientRetry();
+      }
       return false;
-    } finally { clearTimeout(timer); }
+    };
+    for (let attempt = 1; attempt <= REFRESH_WAKE_MAX_ATTEMPTS; attempt += 1) {
+      if (attempt > 1) {
+        // Another tab may have rotated/logged out during our backoff.
+        const stored = localStorage.getItem(REFRESH_KEY);
+        if (!stored) return false;
+        if (stored !== refreshToken) { scheduleProactiveRefresh(); emitSessionChanged(); return true; }
+        if (generationAtStart !== sessionGeneration) return false;
+      }
+      // Bounded wait per attempt (a sleeping Render instance must not
+      // hang the shell forever). Wake retries re-present the refresh
+      // token; the server grace window reissues if a rotation
+      // response was lost, so this is not reuse/theft.
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), REFRESH_TIMEOUT_MS);
+      try {
+        const res = await fetch(`${API_BASE}/auth/refresh`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ refreshToken }), signal: ctrl.signal,
+        });
+        const outcome = classifyRefreshStatus(res.status);
+        if (outcome === 'auth-rejected') {
+          // The refresh token itself is dead: session over, back to login.
+          await res.text().catch(() => undefined);
+          finishWatch(false);
+          if (generationAtStart === sessionGeneration && localStorage.getItem(REFRESH_KEY) === refreshToken) clearSession({ expired: true });
+          return false;
+        }
+        if (outcome === 'transient') {
+          await res.text().catch(() => undefined);
+          if (shouldWakeRetryRefresh({ status: res.status, attemptsMade: attempt, offline: !navigator.onLine })) {
+            await sleep(wakeBackoffMs(attempt));
+            continue;
+          }
+          return transientFailure();
+        }
+        const session = await res.json().catch(() => null) as Session | null;
+        if (!session || typeof session.token !== 'string' || !session.token
+          || typeof session.refreshToken !== 'string' || !session.refreshToken) {
+          // Malformed 200: do not clobber a working session with it.
+          return transientFailure();
+        }
+        finishWatch(true);
+        if (generationAtStart !== sessionGeneration) {
+          // Logged out while refreshing: never resurrect the session,
+          // and revoke the just-rotated token best-effort.
+          void fetch(`${API_BASE}/auth/logout`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ refreshToken: session.refreshToken }),
+          }).catch(() => undefined);
+          return false;
+        }
+        if (localStorage.getItem(REFRESH_KEY) !== refreshToken) { scheduleProactiveRefresh(); emitSessionChanged(); return true; } // newer login elsewhere wins
+        saveSession(session);
+        return true;
+      } catch {
+        // Network error / timeout / offline.
+        if (shouldWakeRetryRefresh({ networkError: true, attemptsMade: attempt, offline: !navigator.onLine })) {
+          await sleep(wakeBackoffMs(attempt));
+          continue;
+        }
+        return transientFailure();
+      } finally { clearTimeout(timer); }
+    }
+    return transientFailure();
   });
 }
 
 /** Shared in-flight refresh: timer, focus/online and 401s share one. */
 const refreshSession = createSharedRefresh(refreshOnce);
+
+/**
+ * Bootstrap refresh for an expired/incomplete stored session. Shares
+ * the in-flight refresh with the proactive timer and 401 handling;
+ * resolves false (session already cleared + expired event fired)
+ * when the session cannot be restored.
+ */
+export function refreshStoredSession(): Promise<boolean> {
+  return refreshSession();
+}
 
 /** Refresh now if the access token is inside the lead window. */
 function refreshIfNearExpiry() {
@@ -409,21 +472,35 @@ export async function api<T>(path: string, opts: FetchOpts = {}): Promise<T> {
 }
 
 /**
- * One request with the session safety net: on 401 (expired access
- * token), refresh once — shared with the proactive timer and every
- * other concurrent 401 — then retry the original request exactly
- * once with the rotated token. Auth endpoints never recurse into
- * refresh. If the refresh fails transiently the original 401 is
- * returned and the session is kept for a later retry; if it is
- * rejected (401/403) the session is already cleared and
- * SESSION_EXPIRED_EVENT has fired.
+ * One request with the session safety net: on 401 (expired/invalid
+ * access token), refresh once — shared with the proactive timer and
+ * every other concurrent 401, wake retries included — then retry the
+ * original request exactly once with the rotated token. Auth
+ * endpoints never recurse into refresh.
+ *
+ * The server has already rejected this access token, so if refresh
+ * cannot restore the session (missing/rejected refresh token, or
+ * transient failure after wake retries) the session is cleared and
+ * SESSION_EXPIRED_EVENT fires: the shell returns to login instead of
+ * stranding the user on skeletons with a "Token expired" toast. The
+ * same applies when the retried request still answers 401. An
+ * anonymous 401 (no stored token) never clears/toasts.
  */
 async function fetchWithAuthRetry(path: string, opts: FetchOpts): Promise<Response> {
+  const tokenBefore = getAccessToken();
   const res = await rawFetch(path, opts);
-  if (res.status !== 401 || path.startsWith('/auth/')) return res;
-  if (!(await refreshSession())) return res;
+  if (res.status !== 401 || path.startsWith('/auth/') || !tokenBefore) return res;
+  if (!(await refreshSession())) {
+    // Refresh could not restore a server-rejected session. refreshOnce
+    // may already have cleared it; only clear if the same stale token
+    // is still stored (a newer login elsewhere must not be clobbered).
+    if (getAccessToken() === tokenBefore) clearSession({ expired: true });
+    return res;
+  }
   await res.text().catch(() => undefined); // free the connection
-  return rawFetch(path, opts);
+  const retry = await rawFetch(path, opts);
+  if (retry.status === 401 && getAccessToken()) clearSession({ expired: true });
+  return retry;
 }
 
 async function apiInner<T>(path: string, opts: FetchOpts): Promise<T> {

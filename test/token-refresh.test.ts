@@ -2,10 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  REFRESH_LEAD_MS, TRANSIENT_REFRESH_RETRY_MS, accessExpiryMs,
-  classifyRefreshStatus, createSharedRefresh, decodeJwtExpMs,
-  isNearExpiry, msUntilProactiveRefresh, refreshTokenRotatedElsewhere,
-  shouldClearSessionOnRefreshFailure, storageSyncAction, withCrossTabLock,
+  REFRESH_LEAD_MS, REFRESH_WAKE_MAX_ATTEMPTS, TRANSIENT_REFRESH_RETRY_MS,
+  accessExpiryMs, classifyRefreshStatus, createSharedRefresh, decodeJwtExpMs,
+  isAccessExpired, isNearExpiry, msUntilProactiveRefresh,
+  refreshTokenRotatedElsewhere, shouldClearAfterTransientRefreshFailure,
+  shouldClearSessionOnRefreshFailure, shouldWakeRetryRefresh,
+  storageSyncAction, storedSessionState, withCrossTabLock,
 } from '../web/src/token-refresh.ts';
 import { ACCESS_TOKEN_TTL_SECONDS } from '../src/modules/auth.service.ts';
 import { startTestApp } from './helpers.ts';
@@ -184,6 +186,49 @@ test('server auth responses carry expiresIn and never leak refreshRecordId', asy
   } finally { app.close(); }
 });
 
+test('storedSessionState: stale/incomplete sessions never render the dashboard', () => {
+  const now = 10_000_000;
+  assert.equal(storedSessionState(null, null, null, now), 'none');
+  assert.equal(storedSessionState(null, 'refresh', now + 60_000, now), 'none');
+  // Access token without a refresh token can never be restored.
+  assert.equal(storedSessionState('access', null, now + 60_000, now), 'incomplete');
+  assert.equal(storedSessionState('access', '', now + 60_000, now), 'incomplete');
+  // Undecodable expiry = incomplete token, even with a refresh token.
+  assert.equal(storedSessionState('access', 'refresh', null, now), 'incomplete');
+  assert.equal(storedSessionState('access', 'refresh', now - 1, now), 'expired');
+  assert.equal(storedSessionState('access', 'refresh', now, now), 'expired');
+  assert.equal(storedSessionState('access', 'refresh', now + 1, now), 'valid');
+  assert.equal(isAccessExpired(now - 1, now), true);
+  assert.equal(isAccessExpired(null, now), false);
+});
+
+test('refresh wake retries: gateway/network only, bounded, never 401/429/offline', () => {
+  assert.equal(REFRESH_WAKE_MAX_ATTEMPTS, 3);
+  for (const status of [502, 503, 504]) {
+    assert.equal(shouldWakeRetryRefresh({ status, attemptsMade: 1 }), true, `status ${status}`);
+    assert.equal(shouldWakeRetryRefresh({ status, attemptsMade: 2 }), true, `status ${status}`);
+    assert.equal(shouldWakeRetryRefresh({ status, attemptsMade: 3 }), false, `status ${status} exhausted`);
+  }
+  assert.equal(shouldWakeRetryRefresh({ networkError: true, attemptsMade: 1 }), true);
+  assert.equal(shouldWakeRetryRefresh({ networkError: true, attemptsMade: 3 }), false);
+  for (const status of [400, 401, 403, 404, 408, 429, 500]) {
+    assert.equal(shouldWakeRetryRefresh({ status, attemptsMade: 1 }), false, `status ${status}`);
+  }
+  assert.equal(shouldWakeRetryRefresh({ status: 503, attemptsMade: 1, offline: true }), false);
+  assert.equal(shouldWakeRetryRefresh({ networkError: true, attemptsMade: 1, offline: true }), false);
+});
+
+test('transient refresh failure clears only an expired/incomplete access token', () => {
+  const now = 10_000_000;
+  // Proactive path (access still valid): keep session, retry later.
+  assert.equal(shouldClearAfterTransientRefreshFailure(now + 5 * 60_000, now), false);
+  assert.equal(shouldClearAfterTransientRefreshFailure(now + 1, now), false);
+  // Expired/incomplete: session cannot load anything — end it.
+  assert.equal(shouldClearAfterTransientRefreshFailure(now, now), true);
+  assert.equal(shouldClearAfterTransientRefreshFailure(now - 60_000, now), true);
+  assert.equal(shouldClearAfterTransientRefreshFailure(null, now), true);
+});
+
 test('api.ts wires proactive + cross-tab refresh and clears only on 401/403', () => {
   // Proactive scheduling: saveSession arms, clearSession cancels.
   assert.match(apiSrc, /export function saveSession[\s\S]*?scheduleProactiveRefresh\(\)/);
@@ -198,10 +243,23 @@ test('api.ts wires proactive + cross-tab refresh and clears only on 401/403', ()
   assert.match(apiSrc, /refreshTokenRotatedElsewhere\(tokenAtStart, refreshToken\)/);
   // Shared in-flight refresh.
   assert.match(apiSrc, /createSharedRefresh\(refreshOnce\)/);
-  // Session ends only on auth-rejected refresh; transient keeps tokens + retries.
+  // Session ends on auth-rejected refresh; transient failure keeps
+  // tokens only while the access token is still valid, else clears.
   assert.match(apiSrc, /outcome === 'auth-rejected'[\s\S]*?clearSession\(\{ expired: true \}\)/);
-  assert.match(apiSrc, /outcome === 'transient'[\s\S]*?scheduleTransientRetry\(\)/);
+  assert.match(apiSrc, /shouldClearAfterTransientRefreshFailure\(currentExpiryMs\(\)\)\) clearSession\(\{ expired: true \}\)/);
+  assert.match(apiSrc, /else scheduleTransientRetry\(\)/);
   assert.doesNotMatch(apiSrc, /if \(!res\.ok\) \{ clearSession\(\)/);
+  // Incomplete session (access token, no refresh token) clears to login.
+  assert.match(apiSrc, /if \(!tokenAtStart\) \{[\s\S]*?if \(getAccessToken\(\)\) clearSession\(\{ expired: true \}\)/);
+  // Wake retries inside refresh (Render cold start), bounded policy.
+  assert.match(apiSrc, /shouldWakeRetryRefresh\(\{ status: res\.status/);
+  assert.match(apiSrc, /shouldWakeRetryRefresh\(\{ networkError: true/);
+  assert.match(apiSrc, /attempt <= REFRESH_WAKE_MAX_ATTEMPTS/);
+  // 401 + refresh failure clears the same stale token; retry-401 clears too.
+  assert.match(apiSrc, /if \(getAccessToken\(\) === tokenBefore\) clearSession\(\{ expired: true \}\)/);
+  assert.match(apiSrc, /if \(retry\.status === 401 && getAccessToken\(\)\) clearSession\(\{ expired: true \}\)/);
+  // Anonymous 401 never clears/toasts.
+  assert.match(apiSrc, /res\.status !== 401 \|\| path\.startsWith\('\/auth\/'\) \|\| !tokenBefore/);
   // Refresh token is written before the access token (cross-tab ordering).
   const save = apiSrc.slice(apiSrc.indexOf('export function saveSession'));
   assert.ok(save.indexOf('localStorage.setItem(REFRESH_KEY') <
@@ -216,8 +274,16 @@ test('App.tsx syncs token state from session events, not stale local state', () 
   assert.match(appSrc, /addEventListener\(SESSION_CHANGED_EVENT, onChanged\)/);
   assert.match(appSrc, /addEventListener\(SESSION_EXPIRED_EVENT, onExpired\)/);
   assert.match(appSrc, /Session expired\. Please sign in again\./);
-  // Transient 401 (session kept) must not dump the user at login.
-  assert.match(appSrc, /e\.status === 401 && !getAccessToken\(\)/);
+  // Shell 401 = unrestorable session: clear + login, no generic toast.
+  assert.match(appSrc, /e instanceof ApiError && e\.status === 401\) \{\s*if \(getAccessToken\(\)\) clearSession\(\{ expired: true \}\);/);
+  assert.doesNotMatch(appSrc, /e\.status === 401 && !getAccessToken\(\)/);
+  // Bootstrap gate: expired/incomplete stored session refreshes-or-clears
+  // before the dashboard (and its skeletons) renders.
+  assert.match(appSrc, /getStoredSessionState\(\)/);
+  assert.match(appSrc, /state === 'expired' \|\| state === 'incomplete'/);
+  assert.match(appSrc, /refreshStoredSession\(\)\.finally/);
+  assert.match(appSrc, /if \(token && !bootstrapping\) void loadShell\(\)/);
+  assert.match(appSrc, /Checking your session/);
 });
 
 test('lost refresh response: replay within grace reissues, successor dead', async () => {

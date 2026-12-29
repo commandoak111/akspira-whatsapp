@@ -16,6 +16,15 @@
  * and logout ONLY when the server actually rejects the refresh token
  * (401/403) — a transient 5xx/network failure keeps the session and
  * retries later instead of dumping the user at the login screen.
+ *
+ * Stale-session rule (2026-12-29): that keep-and-retry policy applies
+ * only while the access token is still usable. If the access token is
+ * already expired/incomplete (or the server just answered 401) and the
+ * refresh cannot restore the session — missing refresh token, rejected
+ * refresh, or transient failure after bounded wake retries — the
+ * session is cleared and the shell returns to login with a
+ * "session expired" toast, instead of stranding the user on a
+ * skeleton dashboard toasting "Token expired or incomplete".
  */
 
 /** Refresh this long before the access token expires. */
@@ -27,6 +36,13 @@ export const TRANSIENT_REFRESH_RETRY_MS = 60 * 1000;
 export const REFRESH_TIMEOUT_MS = 90 * 1000;
 /** setTimeout ceiling (2^31 - 1); longer delays are clamped and re-armed. */
 export const MAX_TIMER_MS = 2_147_483_647;
+/**
+ * Bounded wake retries for one refresh: a sleeping Render instance
+ * answers 502/503/504 (or the fetch times out) while it boots.
+ * Re-presenting the refresh token is safe: the server's grace window
+ * reissues when a rotation response was lost (see auth.service).
+ */
+export const REFRESH_WAKE_MAX_ATTEMPTS = 3;
 
 /**
  * Decode the `exp` claim (ms since epoch) from a JWT without verifying
@@ -111,6 +127,74 @@ export function classifyRefreshStatus(status: number): RefreshOutcome {
 
 export function shouldClearSessionOnRefreshFailure(status: number | null): boolean {
   return status !== null && classifyRefreshStatus(status) === 'auth-rejected';
+}
+
+/** True when the access token's known expiry has passed. */
+export function isAccessExpired(
+  expiryMs: number | null,
+  nowMs: number = Date.now(),
+): boolean {
+  return expiryMs !== null && expiryMs <= nowMs;
+}
+
+export type StoredSessionState = 'none' | 'valid' | 'expired' | 'incomplete';
+
+/**
+ * Classify the stored session at bootstrap:
+ *  - none:       no access token — show login
+ *  - incomplete: access token without a refresh token, or an access
+ *                token whose expiry cannot be decoded — it can never
+ *                be refreshed/validated, so it must not render the
+ *                dashboard; refresh-or-clear before showing the shell
+ *  - expired:    access token past expiry but refreshable
+ *  - valid:      access token present, refreshable, not yet expired
+ */
+export function storedSessionState(
+  accessToken: string | null | undefined,
+  refreshToken: string | null | undefined,
+  expiryMs: number | null,
+  nowMs: number = Date.now(),
+): StoredSessionState {
+  if (!accessToken) return 'none';
+  if (!refreshToken) return 'incomplete';
+  if (expiryMs === null) return 'incomplete';
+  return isAccessExpired(expiryMs, nowMs) ? 'expired' : 'valid';
+}
+
+export interface RefreshWakeRetryInput {
+  /** HTTP status when the server answered; undefined on network failure. */
+  status?: number;
+  networkError?: boolean;
+  /** Attempts already made (>= 1 when deciding whether to retry). */
+  attemptsMade: number;
+  offline?: boolean;
+}
+
+/**
+ * Wake-retry one refresh attempt: only gateway statuses from a waking
+ * proxy (502/503/504) and network/timeout failures, bounded. Never
+ * 401/403 (refresh token dead), 429 (rate limited) or other 4xx/5xx —
+ * replaying those cannot succeed and delays the login redirect.
+ */
+export function shouldWakeRetryRefresh(input: RefreshWakeRetryInput): boolean {
+  if (input.offline) return false;
+  if (input.attemptsMade >= REFRESH_WAKE_MAX_ATTEMPTS) return false;
+  if (input.networkError) return true;
+  return input.status === 502 || input.status === 503 || input.status === 504;
+}
+
+/**
+ * After transient refresh failure (wake retries exhausted): keep the
+ * session only while the access token is still usable — the proactive
+ * path fires 5 min early, so a server blip must not log the user out.
+ * An expired or undecodable (incomplete) access token cannot load
+ * anything, so the session ends and the shell returns to login.
+ */
+export function shouldClearAfterTransientRefreshFailure(
+  expiryMs: number | null,
+  nowMs: number = Date.now(),
+): boolean {
+  return expiryMs === null || isAccessExpired(expiryMs, nowMs);
 }
 
 /**
