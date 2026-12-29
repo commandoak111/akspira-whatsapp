@@ -1,0 +1,98 @@
+name: AKSPIRA WHATSAPP CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  backend:
+    name: API Typecheck & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install Dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      # Tests are mock/in-memory (no live Postgres/Redis needed).
+      - name: Run Tests
+        run: npm test
+
+  frontend:
+    name: Web Production Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install Dependencies
+        run: npm ci
+      - name: Production Build
+        run: npm run build
+
+  # Frontend (Cloudflare Pages) auto-deploys from this same push via its Git
+  # integration — it does not wait for CI, same as Akspira Venue.
+  deploy-backend:
+    name: Deploy API to OCI Ubuntu
+    needs: [backend, frontend]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: whatsapp-prod-backend-deploy
+      cancel-in-progress: false
+    steps:
+      - name: Deploy API via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.OCI_HOST }}
+          username: ${{ secrets.OCI_USER }}
+          key: ${{ secrets.OCI_SSH_KEY }}
+          script_stop: true
+          script: |
+            cd ${{ secrets.OCI_APP_DIR }}
+            mkdir -p backups
+            # Pre-deploy PostgreSQL backup, keep last 7.
+            if docker compose --profile prod ps --status running --services | grep -qx 'postgres'; then
+              echo "Creating pre-deploy PostgreSQL backup..."
+              docker compose --profile prod exec -T postgres pg_dump -U akspira -d akspira_whatsapp | gzip > "backups/pre-deploy-$(date -u +%Y%m%d-%H%M%S).sql.gz"
+              ls -1t backups/pre-deploy-*.sql.gz | tail -n +8 | xargs -r rm -f
+            fi
+            # Preserve current API image for instant rollback before building new version.
+            API_CID=$(docker compose --profile prod ps -q api 2>/dev/null || true)
+            if [ -n "$API_CID" ]; then
+              PREV_IMG=$(docker inspect --format='{{.Image}}' "$API_CID" 2>/dev/null || true)
+              if [ -n "$PREV_IMG" ]; then
+                docker tag "$PREV_IMG" akspira-whatsapp-api:rollback
+              fi
+            fi
+            git fetch origin main
+            git reset --hard origin/main
+            # .env and docker-compose.override.yml are untracked on the server and survive the reset.
+            docker compose --profile prod up -d --build postgres redis api worker
+            echo "Waiting for API health on http://127.0.0.1:4174/health ..."
+            for i in $(seq 1 20); do
+              if curl -fsS http://127.0.0.1:4174/health; then
+                echo ""
+                echo "API is healthy!"
+                curl -fsS https://129.203.25.100.sslip.io/health || echo "Public sslip health check failed (localhost OK)."
+                docker image prune -f
+                exit 0
+              fi
+              sleep 3
+            done
+            echo "API failed health check! Previous image (if any) is tagged as akspira-whatsapp-api:rollback."
+            docker compose --profile prod logs --tail 80 api worker
+            exit 1
