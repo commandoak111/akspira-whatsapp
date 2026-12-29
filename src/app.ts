@@ -4,7 +4,7 @@ import { FixedWindowRateLimiter, resolveClientIp } from './core/rate-limit.ts';
 import { Store } from './store/store.ts';
 import { AppError, badRequest, conflict, notFound, unauthorized } from './core/errors.ts';
 import { verifyJwt, type JwtPayload } from './core/jwt.ts';
-import { AuthService, publicUser } from './modules/auth.service.ts';
+import { AuthService } from './modules/auth.service.ts';
 import { ContactsService } from './modules/contacts.service.ts';
 import { WalletService } from './modules/wallet.service.ts';
 import { MetaSendService } from './modules/meta-send.service.ts';
@@ -455,7 +455,11 @@ export function createHandler(ctx: AppContext) {
         if (capturedHead) (origWriteHead as (...a: unknown[]) => unknown)(...capturedHead);
         return (origEnd as (...a: unknown[]) => unknown)(chunk, ...rest);
       };
-      const mutating = (req.method || 'GET') !== 'GET' && (req.method || 'GET') !== 'OPTIONS';
+      const reqPath = (req.url || '/').split('?')[0];
+      const mutating = ((req.method || 'GET') !== 'GET' && (req.method || 'GET') !== 'OPTIONS')
+        // Root-access audit entries are written by GET /platform/*;
+        // persist them before responding so the audit is durable.
+        || ((req.method || 'GET') === 'GET' && reqPath.startsWith('/platform/'));
       if (ctx.persister && mutating) {
         ctx.persister.persist()
           .then(() => {
@@ -602,7 +606,8 @@ export function createHandler(ctx: AppContext) {
       // and pay to reactivate (no lock-out trap).
       if (method !== 'GET' && method !== 'OPTIONS'
         && ctx.billing.effectiveStatus(currentTenant) === 'suspended'
-        && !path.startsWith('/billing/') && path !== '/wallet/topup') {
+        && !path.startsWith('/billing/') && !path.startsWith('/platform/')
+        && path !== '/wallet/topup') {
         throw new AppError(402, 'subscription_suspended',
           `Account is suspended (${currentTenant.suspendedReason || 'unpaid'}). Billing is open to renew; other changes are blocked until reactivation.`);
       }
@@ -670,10 +675,65 @@ export function createHandler(ctx: AppContext) {
         }
       };
 
+      // Platform root area. Guard runs before route matching (any
+      // /platform/* path or method: anon already 401 above, non-root
+      // 403 here) and is exempt from tenant suspension above, so a
+      // suspended root workspace can still inspect/operate the
+      // platform. Root identity is rechecked from the store row
+      // (currentUser), never from JWT claims. Summaries are counts /
+      // plan / status only: no tokens, secrets, contacts, messages or
+      // other tenants' user emails ever leave through here.
+      if (seg[0] === 'platform') {
+        try {
+          ctx.auth.requirePlatformRoot(currentUser);
+        } catch (e) {
+          ctx.store.auditLog(tenantId, auth.email, 'platform.root_access_denied', `${method} ${path}`);
+          throw e;
+        }
+        if (method === 'GET' && path === '/platform/status') {
+          ctx.store.auditLog(tenantId, auth.email, 'platform.root_access', 'GET /platform/status');
+          return json(200, {
+            rootEmail: currentUser.email,
+            version: APP_VERSION,
+            tenants: ctx.store.tenants.size,
+            users: ctx.store.users.size,
+            projects: ctx.store.projects.size,
+            connectedProjects: [...ctx.store.projects.values()]
+              .filter((pr) => Boolean(pr.metaTokenEncrypted)).length,
+            suspendedTenants: [...ctx.store.tenants.values()]
+              .filter((t) => ctx.billing.effectiveStatus(t) === 'suspended').length,
+            claimCodeConfigured: ctx.auth.claimCodeConfigured,
+          });
+        }
+        if (method === 'GET' && path === '/platform/tenants') {
+          ctx.store.auditLog(tenantId, auth.email, 'platform.root_access', 'GET /platform/tenants');
+          const countByTenant = (rows: Iterable<{ tenantId: string }>) => {
+            const counts = new Map<string, number>();
+            for (const r of rows) counts.set(r.tenantId, (counts.get(r.tenantId) || 0) + 1);
+            return counts;
+          };
+          const userCounts = countByTenant(ctx.store.users.values());
+          const projectCounts = countByTenant(ctx.store.projects.values());
+          return json(200, [...ctx.store.tenants.values()]
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+            .map((t) => {
+              const subscriptionStatus = ctx.billing.effectiveStatus(t);
+              return {
+                id: t.id, name: t.name, plan: t.plan, subscriptionStatus,
+                suspendedReason: subscriptionStatus === 'suspended'
+                  ? (t.suspendedReason ?? null) : null,
+                users: userCounts.get(t.id) || 0,
+                projects: projectCounts.get(t.id) || 0,
+                createdAt: t.createdAt,
+              };
+            }));
+        }
+        throw notFound(`No route ${method} ${path}`);
+      }
       if (path === '/me' && method === 'GET') {
         const user = ctx.store.users.get(auth.sub);
         if (!user || user.tenantId !== tenantId) throw unauthorized('User not found');
-        return json(200, { user: publicUser(user), tenant: ctx.store.tenants.get(tenantId) });
+        return json(200, { user: ctx.auth.publicUser(user), tenant: ctx.store.tenants.get(tenantId) });
       }
       if (path === '/dashboard' && method === 'GET') {
         const projects = ctx.contacts.listProjects(tenantId);
@@ -822,12 +882,12 @@ export function createHandler(ctx: AppContext) {
         };
         ctx.store.users.set(user.id, user);
         ctx.store.auditLog(tenantId, auth.email, 'user.invited', `${email}/${body.role}`);
-        return json(201, publicUser(user));
+        return json(201, ctx.auth.publicUser(user));
       }
       if (path === '/users' && method === 'GET') {
         ctx.auth.requireRole(auth, ['owner', 'admin']); // team emails/roles: not for agents
         return json(200, [...ctx.store.users.values()]
-          .filter((u) => u.tenantId === tenantId).map((u) => publicUser(u)));
+          .filter((u) => u.tenantId === tenantId).map((u) => ctx.auth.publicUser(u)));
       }
       if (path === '/users/invites' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
@@ -1114,12 +1174,15 @@ export function createHandler(ctx: AppContext) {
         return json(200, ctx.billing.submitReference(tenantId, seg[2], body.reference, auth.email));
       }
       if (seg[0] === 'billing' && seg[1] === 'orders' && seg[3] === 'approve' && method === 'POST') {
-        return json(200, ctx.billing.approveOrder(seg[2], auth.email)); // platform owner only
+        ctx.auth.requirePlatformRoot(currentUser); // platform root only
+        return json(200, ctx.billing.approveOrder(seg[2], auth.email));
       }
       if (seg[0] === 'billing' && seg[1] === 'orders' && seg[3] === 'reject' && method === 'POST') {
+        ctx.auth.requirePlatformRoot(currentUser);
         return json(200, ctx.billing.rejectOrder(seg[2], auth.email, body.reason));
       }
       if (path === '/billing/admin/assign' && method === 'POST') {
+        ctx.auth.requirePlatformRoot(currentUser);
         ctx.billing.requirePlatformAdmin(auth.email);
         if (!body.tenantId) throw badRequest('tenantId is required');
         const t = ctx.billing.assignPlan(body.tenantId, body.plan, auth.email,
@@ -1127,12 +1190,14 @@ export function createHandler(ctx: AppContext) {
         return json(200, { tenantId: t.id, plan: t.plan, subscriptionStatus: t.subscriptionStatus, currentPeriodEndsAt: t.currentPeriodEndsAt });
       }
       if (path === '/billing/admin/suspend' && method === 'POST') {
+        ctx.auth.requirePlatformRoot(currentUser);
         ctx.billing.requirePlatformAdmin(auth.email);
         if (!body.tenantId) throw badRequest('tenantId is required');
         const t = ctx.billing.suspend(body.tenantId, auth.email, body.reason);
         return json(200, { tenantId: t.id, subscriptionStatus: t.subscriptionStatus, suspendedReason: t.suspendedReason });
       }
       if (path === '/billing/admin/reactivate' && method === 'POST') {
+        ctx.auth.requirePlatformRoot(currentUser);
         ctx.billing.requirePlatformAdmin(auth.email);
         if (!body.tenantId) throw badRequest('tenantId is required');
         const t = ctx.billing.reactivate(body.tenantId, auth.email, body.periodDays);

@@ -2770,3 +2770,85 @@ aside nav button .icon{width:16px;height:16px}
 :root{--sidebar-width:224px;--header-height:58px}
 aside nav button{height:34px;min-height:34px}
 @media (max-width:1024px){aside{width:196px;flex-basis:196px}}
+
+/* ==== Sidebar shell polish + root account (2026-12-29) ====
+   One final layer: brand spacing, thin hover scrollbar, tidy
+   bottom account block. Sidebar is a fixed column: brand top,
+   nav scrolls, account foot pinned bottom. */
+aside{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;
+  padding:0;gap:0;background:#0F172A}
+.brand{flex:none;display:flex;align-items:center;gap:10px;min-height:58px;
+  padding:10px 14px;margin:0;position:static;background:#0F172A;
+  border-bottom:1px solid rgba(255,255,255,.08)}
+.brand-mark{flex:none;width:34px;height:34px;display:grid;place-items:center;
+  border-radius:9px;background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.09)}
+.brand-mark img{width:30px;height:30px;border-radius:7px;display:block}
+.brand-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;line-height:1.1}
+.brand-text strong{color:#fff;font-size:15px;font-weight:750;letter-spacing:.01em}
+.brand-text span{color:#94A3B8;font-size:9.5px;font-weight:750;
+  letter-spacing:.22em;text-transform:uppercase}
+.root-badge{flex:none;padding:3px 7px;border-radius:999px;font-size:10px;
+  font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#FDE68A;
+  background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.35)}
+aside nav{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;
+  padding:10px 10px 12px;gap:16px;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:transparent transparent}
+aside:hover nav,aside nav:focus-within{scrollbar-color:rgba(148,163,184,.45) transparent}
+aside nav::-webkit-scrollbar{width:5px}
+aside nav::-webkit-scrollbar-track{background:transparent}
+aside nav::-webkit-scrollbar-thumb{background:transparent;border-radius:999px}
+aside:hover nav::-webkit-scrollbar-thumb{background:rgba(148,163,184,.45)}
+aside nav::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.75)}
+.nav-group{gap:2px}
+.nav-group-label{margin:0 8px 6px;color:#7C8DA6;font-size:10px;letter-spacing:.14em}
+aside nav button{min-height:34px;height:34px;padding:6px 9px;gap:9px;border-radius:8px}
+aside nav button .icon{width:16px;height:16px;flex:none;opacity:.92}
+.nav-label{line-height:1.2}
+.nav-badge{margin-left:auto;min-width:19px;height:19px;padding:0 5px;font-size:10.5px}
+.side-foot{flex:none;padding:10px;border-top:1px solid rgba(255,255,255,.08);
+  background:rgba(255,255,255,.025)}
+.side-user{width:100%;display:flex;align-items:center;gap:9px;padding:8px;
+  margin:0;border:1px solid transparent;border-radius:10px;background:transparent;
+  color:#E2E8F0;text-align:left;filter:none;box-shadow:none}
+.side-user:hover{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.08);filter:none}
+.side-user .avatar{width:32px;height:32px;font-size:11.5px}
+.side-user-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:0;line-height:1.25}
+.side-user-text strong{color:#fff;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-user-text small{color:#94A3B8;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-user-text .side-role{color:#C4B5FD;font-size:10.5px;font-weight:650;text-transform:capitalize}
+.side-foot-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px}
+.side-foot-btn{display:flex;align-items:center;justify-content:center;gap:6px;
+  min-height:32px;height:32px;padding:5px 8px;border-radius:8px;
+  background:transparent;color:#CBD5E1;border:1px solid rgba(255,255,255,.1);
+  font-size:12px;font-weight:650;filter:none;box-shadow:none}
+.side-foot-btn:hover{background:rgba(255,255,255,.08);color:#fff;filter:none}
+.side-foot-btn.danger:hover{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.35);color:#FCA5A5}
+.side-version{margin:8px 2px 0;color:#64748B;font-size:10.5px;line-height:1.3;text-align:center}
+.root-security p{margin:6px 0 0;line-height:1.5}
+.root-security.warn{border-color:#FDE68A;background:#FFFBEB}
+.root-cards .card strong{font-size:20px}
+.cell-sub{display:block;color:var(--muted);font-size:11.5px;margin-top:2px}
+@media (max-width:1024px){aside{width:200px;flex-basis:200px}}
+@media (max-width:720px){
+  aside{display:none}
+  .side-foot{display:none}
+}
+aside nav{margin-right:-10px;padding-right:4px;scrollbar-gutter:stable}
+aside nav button:focus-visible{outline:2px solid #A5B4FC;outline-offset:-2px}
+@media (max-height:700px) and (min-width:721px){
+  aside nav{gap:10px}.brand{min-height:50px;padding-top:7px;padding-bottom:7px}
+  aside nav button{height:32px;min-height:32px}
+}
+@media (max-width:720px){
+  .mobile-bottom{background:rgba(255,255,255,.94);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+  .mobile-tab-icon .nav-badge{border:2px solid #fff}
+}
+aside nav{gap:11px;padding-top:8px}
+.nav-group-label{margin-bottom:4px}
+aside nav button{height:32px;min-height:32px}
+.side-foot{padding:8px 10px}
+.side-user{padding:6px 8px}
+.side-foot-actions{margin-top:6px}
+.side-foot-btn{min-height:30px;height:30px}
+.side-version{margin-top:6px}

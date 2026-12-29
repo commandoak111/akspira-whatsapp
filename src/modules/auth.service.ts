@@ -89,6 +89,37 @@ export class AuthService {
     return this.platformAdminEmails.includes((email || '').trim().toLowerCase());
   }
 
+  /**
+   * Platform root identity: a PLATFORM_ADMIN_EMAILS email AND the owner
+   * role of its own workspace. Email alone is not enough — a listed
+   * email that somehow exists as an admin/agent teammate (legacy row,
+   * direct DB edit) must never gain platform powers, and the flag is
+   * recomputed from the store row on every request (never baked into
+   * the JWT), so removing the email from PLATFORM_ADMIN_EMAILS or
+   * demoting the role revokes root access immediately.
+   */
+  isPlatformRoot(user: Pick<User, 'email' | 'role'> | null | undefined): boolean {
+    return Boolean(user) && user!.role === 'owner' && this.isPlatformAdminEmail(user!.email);
+  }
+
+  /** Root-only guard for /platform/* (and platform billing actions). */
+  requirePlatformRoot(user: Pick<User, 'email' | 'role'> | null | undefined): void {
+    if (!this.isPlatformRoot(user)) {
+      throw new AppError(403, 'platform_root_required',
+        'Only the Akspira platform root account can access this');
+    }
+  }
+
+  /** True while PLATFORM_OWNER_CLAIM_CODE is still set (value never exposed). */
+  get claimCodeConfigured(): boolean {
+    return Boolean(this.platformOwnerClaimCode);
+  }
+
+  /** Client-facing user shape with the server-computed root flag. */
+  publicUser(u: User) {
+    return publicUser(u, this.isPlatformRoot(u));
+  }
+
   /** Block creating an account for a platform-admin email via any API path. */
   assertNotPlatformAdminEmail(email: string): void {
     if (this.isPlatformAdminEmail(email)) {
@@ -123,8 +154,9 @@ export class AuthService {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw badRequest('Valid email is required');
     if (input.password.length < 8) throw badRequest('Password must be at least 8 characters');
     if (input.password.length > PASSWORD_MAX_LENGTH) throw badRequest(`Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
-    if (!opts.allowPlatformAdminEmail && this.isPlatformAdminEmail(email)
-      && !this.claimCodeOk(input.claimCode ?? input.ownerClaimCode)) this.assertNotPlatformAdminEmail(email);
+    const rootEmail = this.isPlatformAdminEmail(email);
+    const claimOk = rootEmail && this.claimCodeOk(input.claimCode ?? input.ownerClaimCode);
+    if (!opts.allowPlatformAdminEmail && rootEmail && !claimOk) this.assertNotPlatformAdminEmail(email);
     if ([...this.store.users.values()].some((u) => u.email === email)) throw conflict('Email already registered');
     // Slice 3: plan is server-controlled. Registration ALWAYS lands on the
     // Starter trial; a client-supplied plan is ignored (no self-upgrade).
@@ -143,7 +175,13 @@ export class AuthService {
     this.store.tenants.set(tenant.id, tenant);
     this.store.users.set(user.id, user);
     this.store.auditLog(tenant.id, email, 'tenant.registered', tenant.name);
-    return { tenant, user: publicUser(user), ...this.publicSession(this.issueTokens(user)) };
+    if (this.isPlatformRoot(user)) {
+      // Audit the root claim/creation; the claim code itself is never logged.
+      this.store.auditLog(tenant.id, email,
+        claimOk && !opts.allowPlatformAdminEmail ? 'platform.root_claimed' : 'platform.root_registered',
+        claimOk ? 'claim_code' : 'internal');
+    }
+    return { tenant, user: this.publicUser(user), ...this.publicSession(this.issueTokens(user)) };
   }
 
   login(emailRaw: string, password: string, ip = 'unknown') {
@@ -186,10 +224,18 @@ export class AuthService {
         this.loginFailures.set(b.key, rec);
       }
       this.pruneMap(this.loginFailures);
+      // Bounded by the login lockout above (max failures per window),
+      // so a credential-stuffing run cannot flood the audit log.
+      if (user && this.isPlatformRoot(user)) {
+        this.store.auditLog(user.tenantId, email, 'platform.root_login_failed', `ip:${ip}`);
+      }
       throw unauthorized('Invalid email or password');
     }
     for (const b of buckets) this.loginFailures.delete(b.key);
-    return { user: publicUser(user), ...this.publicSession(this.issueTokens(user)) };
+    if (this.isPlatformRoot(user)) {
+      this.store.auditLog(user.tenantId, email, 'platform.root_login', `ip:${ip}`);
+    }
+    return { user: this.publicUser(user), ...this.publicSession(this.issueTokens(user)) };
   }
 
   tokenFor(user: User): string {
@@ -237,7 +283,7 @@ export class AuthService {
         const issued = this.issueTokens(user, record.familyId);
         record.replacedById = issued.refreshRecordId;
         this.store.auditLog(record.tenantId, 'system', 'auth.refresh_grace_reissue', record.userId);
-        return { user: publicUser(user), ...this.publicSession(issued) };
+        return { user: this.publicUser(user), ...this.publicSession(issued) };
       }
       // Reuse of a rotated/revoked token: possible theft — kill the family.
       for (const r of this.store.refreshTokens.values()) {
@@ -252,7 +298,7 @@ export class AuthService {
     record.revokedAt = this.store.now();
     const issued = this.issueTokens(user, record.familyId);
     record.replacedById = issued.refreshRecordId;
-    return { user: publicUser(user), ...this.publicSession(issued) };
+    return { user: this.publicUser(user), ...this.publicSession(issued) };
   }
 
   logout(refreshTokenRaw: string) {
@@ -423,7 +469,7 @@ export class AuthService {
     invite.acceptedUserId = user.id; invite.updatedAt = this.store.now();
     this.store.auditLog(invite.tenantId, invite.email, 'user.invite_accepted', invite.role);
     const tenant = this.store.tenants.get(invite.tenantId);
-    return { tenant, user: publicUser(user), ...this.publicSession(this.issueTokens(user)) };
+    return { tenant, user: this.publicUser(user), ...this.publicSession(this.issueTokens(user)) };
   }
 
   requireRole(auth: JwtPayload, roles: Role[]): void {
@@ -431,8 +477,11 @@ export class AuthService {
   }
 }
 
-export function publicUser(u: User) {
-  return { id: u.id, tenantId: u.tenantId, email: u.email, role: u.role, createdAt: u.createdAt };
+export function publicUser(u: User, platformRoot = false) {
+  return {
+    id: u.id, tenantId: u.tenantId, email: u.email, role: u.role,
+    createdAt: u.createdAt, platformRoot: Boolean(platformRoot),
+  };
 }
 
 export function publicInvite(i: UserInvite, now = Date.now()) {

@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { api, ApiError, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT, SESSION_CHANGED_EVENT, SESSION_EXPIRED_EVENT, type SessionChangedDetail } from './api';
+import { api, ApiError, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, logout, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type PlatformStatus, type PlatformTenant, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT, SESSION_CHANGED_EVENT, SESSION_EXPIRED_EVENT, type SessionChangedDetail } from './api';
 import { classifyToast, pushToast, toastDurationMs, TOAST_TITLES, type ToastInput, type ToastKind } from './toast';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
@@ -10,11 +10,11 @@ import {
   Ban, BarChart3, Bell, Calendar, CalendarPlus, Check, ChevronLeft, CircleCheck, CircleHelp,
   CircleX, Clock, Copy, CreditCard, Download, Ellipsis, Eye, FileText, Info, LayoutDashboard,
   Megaphone, MessageSquare, Package, PanelRight, Pause, Pencil, Phone, Play, Plus, Receipt,
-  RefreshCw, ScrollText, Search, Send, Settings, Smile, Trash2, TriangleAlert, UserCheck,
+  LogOut, RefreshCw, ScrollText, Search, Send, Settings, ShieldCheck, Smile, Trash2, TriangleAlert, UserCheck,
   Users, Workflow, X, Zap, type LucideIcon,
 } from 'lucide-react';
 
-const ROUTES = ['dashboard', 'inbox', 'contacts', 'flows', 'bookings', 'templates', 'campaigns', 'products', 'reports', 'billing', 'audit', 'settings'] as const;
+const ROUTES = ['dashboard', 'inbox', 'contacts', 'flows', 'bookings', 'campaigns', 'templates', 'products', 'reports', 'billing', 'audit', 'settings', 'root'] as const;
 type Route = (typeof ROUTES)[number];
 
 /* Professional shell metadata: grouped nav, icons, page titles. */
@@ -31,8 +31,9 @@ const NAV_META: Record<Route, { label: string; group: string; icon: LucideIcon; 
   billing: { label: 'Billing', group: 'Account', icon: CreditCard, title: 'Billing', desc: 'Akspira package plus Meta wallet at actuals, no markup.' },
   audit: { label: 'Audit log', group: 'Account', icon: ScrollText, title: 'Audit log', desc: 'Who did what, and when.' },
   settings: { label: 'Settings', group: 'Account', icon: Settings, title: 'Settings', desc: 'Business profile, WhatsApp connection and team.' },
+  root: { label: 'Root', group: 'Platform', icon: ShieldCheck, title: 'Root account', desc: 'Platform owner only — tenants, status and claim security.' },
 };
-const NAV_GROUPS = ['Overview', 'Customers', 'Automate', 'Account'] as const;
+const NAV_GROUPS = ['Overview', 'Customers', 'Automate', 'Account', 'Platform'] as const;
 
 function Icon({ d: Glyph, size = 16 }: { d: LucideIcon; size?: number }) {
   return <Glyph className="icon" size={size} strokeWidth={2} aria-hidden="true" />;
@@ -676,8 +677,9 @@ export default function App() {
   const isAgent = me?.user.role === 'agent';
   // Wave2 BUG-13: billing/wallet/users/reports/jobs/connect are 403 for
   // agents — hide those surfaces instead of showing broken screens.
+  const isRoot = me?.user.platformRoot === true;
   const visibleRoutes = ROUTES.filter((r) =>
-    isAdmin || !['reports', 'billing', 'audit'].includes(r));
+    (r !== 'root' || isRoot) && (isAdmin || !['reports', 'billing', 'audit'].includes(r)));
 
   function openCreateProject() {
     setProjectName(''); setProjectError(''); setProjectModal(true);
@@ -706,7 +708,7 @@ export default function App() {
   const moreActive = moreRoutes.includes(effectiveRoute);
   const cmdMatches = visibleRoutes.filter((r) =>
     NAV_META[r].label.toLowerCase().includes(cmd.trim().toLowerCase()));
-  const initials = (me?.user.email || 'A').slice(0, 2).toUpperCase();
+  const initials = initialsOf(me?.tenant?.name || me?.user.email || 'A');
   return (<>
     <WakingBanner />
     <ToastViewport />
@@ -714,8 +716,9 @@ export default function App() {
       <a className="skip-link" href="#main-content">Skip to content</a>
       <aside>
         <div className="brand">
-          <img src="/favicon.svg" alt="" width="34" height="34" />
+          <span className="brand-mark"><img src="/favicon.svg" alt="" width="30" height="30" /></span>
           <h1 className="brand-text"><strong>Akspira</strong><span>WhatsApp</span></h1>
+          {isRoot && <span className="root-badge" title="Platform root account">Root</span>}
         </div>
         <nav aria-label="Main">
         {NAV_GROUPS.map((group) => {
@@ -734,12 +737,24 @@ export default function App() {
           </div>);
         })}
         </nav>
-        <div className="side-user">
-          <span className="avatar" aria-hidden="true">{initials}</span>
-          <span className="side-user-text">
-            <strong>{me?.tenant?.name || 'Workspace'}</strong>
-            <small>{me?.user.email} · {me?.user.role}</small>
-          </span>
+        <div className="side-foot">
+          <button type="button" className="side-user" onClick={() => go('settings')}
+            title="Workspace settings" aria-label="Open workspace settings">
+            <span className="avatar" aria-hidden="true">{initials}</span>
+            <span className="side-user-text">
+              <strong>{me?.tenant?.name || 'Workspace'}</strong>
+              <small title={me?.user.email}>{me?.user.email}</small>
+              <small className="side-role">{isRoot ? 'Platform root' : me?.user.role} · {me?.tenant?.plan || 'starter'}</small>
+            </span>
+          </button>
+          <div className="side-foot-actions">
+            <button type="button" className="side-foot-btn" title="Help" aria-label="Help"
+              onClick={() => setHelpOpen(true)}><Icon d={CircleHelp} size={16} /><span>Help</span></button>
+            <button type="button" className="side-foot-btn danger" title="Logout" aria-label="Logout"
+              onClick={async () => { await logout(); setToken(null); setMe(null); }}>
+              <Icon d={LogOut} size={16} /><span>Logout</span></button>
+          </div>
+          <p className="side-version">Akspira WhatsApp · v0.6.0</p>
         </div>
       </aside>
       <div className="main-wrap" id="main-wrap">
@@ -812,7 +827,8 @@ export default function App() {
             {userMenu && (
               <div className="user-menu" role="menu">
                 <p className="user-menu-head"><strong>{me?.tenant?.name || 'Workspace'}</strong>
-                  <small>{me?.user.email} · {me?.user.role}</small></p>
+                  <small>{me?.user.email} · {isRoot ? 'platform root' : me?.user.role}</small></p>
+                {isRoot && <button type="button" role="menuitem" onClick={() => { setUserMenu(false); go('root'); }}>Root account</button>}
                 <button type="button" role="menuitem" onClick={() => { setUserMenu(false); go('settings'); }}>Settings</button>
                 {isAdmin && <button type="button" role="menuitem" onClick={() => { setUserMenu(false); go('billing'); }}>Billing & wallet</button>}
                 <hr />
@@ -833,7 +849,7 @@ export default function App() {
           </div>
         )}
         {shellLoading && !me && <SkeletonCards count={4} />}
-        {!shellLoading && projects.length === 0 && effectiveRoute !== 'dashboard' && (
+        {!shellLoading && projects.length === 0 && effectiveRoute !== 'dashboard' && effectiveRoute !== 'root' && (
           <EmptyState title="Create your first project to get started"
             action={isAdmin
               ? <button onClick={openCreateProject}>+ New project</button>
@@ -854,6 +870,7 @@ export default function App() {
         {effectiveRoute === 'billing' && <BillingPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
         {effectiveRoute === 'audit' && <AuditPage projectName={project?.name || null} />}
         {effectiveRoute === 'settings' && <SettingsPage project={project} isAdmin={isAdmin} go={go} />}
+        {effectiveRoute === 'root' && isRoot && <RootPage />}
       </main>
       </div>
       <nav className="mobile-bottom" aria-label="Primary">
@@ -939,6 +956,47 @@ export default function App() {
       )}
     </div>
   </>);
+}
+
+function RootPage() {
+  const status = useData<PlatformStatus>('/platform/status');
+  const tenants = useData<PlatformTenant[]>('/platform/tenants');
+  const s = status.data;
+  return (<section className="root-page">
+    <PageHead route="root" actions={<button type="button" className="ghost" onClick={() => { status.reload(); tenants.reload(); }}>
+      <Icon d={RefreshCw} size={15} /> Refresh</button>} />
+    <ErrorBanner message={status.error || tenants.error} onRetry={() => { status.reload(); tenants.reload(); }} />
+    {(status.loading || tenants.loading) && !s && <SkeletonCards count={4} />}
+    {s && <>
+      <div className="cards root-cards">
+        <div className="card"><span>Tenants</span><strong>{s.tenants}</strong><small className="card-hint">{s.suspendedTenants} suspended</small></div>
+        <div className="card"><span>Users</span><strong>{s.users}</strong><small className="card-hint">All workspaces</small></div>
+        <div className="card"><span>Projects</span><strong>{s.projects}</strong><small className="card-hint">{s.connectedProjects} WhatsApp connected</small></div>
+        <div className="card"><span>Version</span><strong>{s.version}</strong><small className="card-hint">Root: {s.rootEmail}</small></div>
+      </div>
+      <div className={`panel root-security ${s.claimCodeConfigured ? 'warn' : ''}`}>
+        <strong><Icon d={ShieldCheck} size={16} /> Root authentication</strong>
+        <p>{s.claimCodeConfigured
+          ? 'Owner claim code is still configured on the server. After the root account exists, remove PLATFORM_OWNER_CLAIM_CODE from Render and redeploy.'
+          : 'Owner claim code is not configured. Root login uses the reserved platform email + password; claim registration stays fail-closed.'}</p>
+        <p className="muted">Root access is checked on the server for every platform request. Normal tenant owners and agents cannot open this page or its APIs.</p>
+      </div>
+    </>}
+    <div className="panel">
+      <strong>Tenants</strong>
+      {!tenants.loading && (tenants.data?.length || 0) === 0
+        ? <p className="muted">No tenants yet.</p>
+        : <DataTable caption="Platform tenants" columns={['Business', 'Plan', 'Status', 'Users', 'Projects', 'Created']}>
+            {(tenants.data || []).map((t) => (<tr key={t.id}>
+              <td data-label="Business"><strong>{t.name}</strong>{t.suspendedReason && <small className="cell-sub">{t.suspendedReason}</small>}</td>
+              <td data-label="Plan">{t.plan}</td>
+              <td data-label="Status"><Pill tone={statusTone(t.subscriptionStatus)}>{t.subscriptionStatus}</Pill></td>
+              <td data-label="Users">{t.users}</td><td data-label="Projects">{t.projects}</td>
+              <td data-label="Created">{new Date(t.createdAt).toLocaleDateString('en-IN')}</td>
+            </tr>))}
+          </DataTable>}
+    </div>
+  </section>);
 }
 
 function AuthScreen({ onAuthed }: { onAuthed: () => void }) {

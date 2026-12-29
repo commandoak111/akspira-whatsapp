@@ -501,7 +501,9 @@ export async function downloadContactsCsv(projectId?: string | null) {
   URL.revokeObjectURL(url);
 }
 
-export interface User { id: string; tenantId: string; email: string; role: 'owner' | 'admin' | 'agent' }
+export interface User { id: string; tenantId: string; email: string; role: 'owner' | 'admin' | 'agent'; platformRoot?: boolean }
+export interface PlatformStatus { rootEmail: string; version: string; tenants: number; users: number; projects: number; connectedProjects: number; suspendedTenants: number; claimCodeConfigured: boolean }
+export interface PlatformTenant { id: string; name: string; plan: string; subscriptionStatus: string; suspendedReason: string | null; users: number; projects: number; createdAt: string }
 export interface UserInvite {
   id: string; email: string; role: 'admin' | 'agent';
   status: 'pending' | 'accepted' | 'revoked' | 'expired';
