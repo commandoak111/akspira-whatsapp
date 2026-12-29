@@ -233,10 +233,12 @@ test('team-c refresh tokens: rotation works, reuse revokes the whole family', as
     const rotated = await app.call('POST', '/auth/refresh', { refreshToken: first });
     assert.equal(rotated.status, 200);
     assert.notEqual(rotated.json.refreshToken, first);
+    const rotated2 = await app.call('POST', '/auth/refresh', { refreshToken: rotated.json.refreshToken });
+    assert.equal(rotated2.status, 200);
     assert.equal((await app.call('POST', '/auth/refresh', { refreshToken: first })).status, 401,
       'reused (rotated) refresh token accepted');
     assert.equal((await app.call('POST', '/auth/refresh',
-      { refreshToken: rotated.json.refreshToken })).status, 401,
+      { refreshToken: rotated2.json.refreshToken })).status, 401,
       'family not revoked after reuse detection');
     assert.equal((await app.call('POST', '/auth/refresh',
       { refreshToken: 'garbage-token' })).status, 401);

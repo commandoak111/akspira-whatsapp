@@ -12,7 +12,7 @@ test('compact scale: base 13, controls 36 desktop / 40 mobile, shell smaller', (
   assert.match(layer, /@media \(max-width:720px\)\{\s+:root\{--control-h:40px/);
   assert.match(layer, /\.card strong\{font-size:19px/);
   assert.match(layer, /aside nav button\{height:32px/);
-  assert.match(app, /function Icon\(\{ d, size = 15 \}/);
+  assert.match(app, /function Icon\(\{ d: Glyph, size = 16 \}/);
 });
 
 test('border collisions: one owner border, dividers inside', () => {

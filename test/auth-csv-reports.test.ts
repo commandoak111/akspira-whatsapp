@@ -12,11 +12,13 @@ test('refresh rotation + reuse detection revokes family', async () => {
     assert.equal(rotated.status, 200);
     assert.notEqual(rotated.json.refreshToken, login.json.refreshToken);
     assert.equal((await app.call('GET', '/me', undefined, rotated.json.token)).status, 200);
-    // Reuse the OLD token -> reuse detected, family revoked, new token also dead
+    // Successor used normally, then OLD token replay = theft, family revoked
+    const rotated2 = await app.call('POST', '/auth/refresh', { refreshToken: rotated.json.refreshToken });
+    assert.equal(rotated2.status, 200);
     const reuse = await app.call('POST', '/auth/refresh', { refreshToken: login.json.refreshToken });
     assert.equal(reuse.status, 401);
     assert.match(reuse.json.message, /reuse/);
-    assert.equal((await app.call('POST', '/auth/refresh', { refreshToken: rotated.json.refreshToken })).status, 401);
+    assert.equal((await app.call('POST', '/auth/refresh', { refreshToken: rotated2.json.refreshToken })).status, 401);
     // Logout revokes
     const login2 = await app.call('POST', '/auth/login', { email: 'demo@akspira.local', password: 'demo-password' });
     await app.call('POST', '/auth/logout', { refreshToken: login2.json.refreshToken });

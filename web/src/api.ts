@@ -20,7 +20,7 @@ import {
   shouldWakeRetry, wakeBackoffMs,
 } from './wake-retry';
 import {
-  TRANSIENT_REFRESH_RETRY_MS, accessExpiryMs, classifyRefreshStatus,
+  REFRESH_TIMEOUT_MS, TRANSIENT_REFRESH_RETRY_MS, accessExpiryMs, classifyRefreshStatus,
   createSharedRefresh, isNearExpiry, msUntilProactiveRefresh,
   refreshTokenRotatedElsewhere, storageSyncAction, withCrossTabLock,
   type LockManagerLike,
@@ -139,19 +139,19 @@ function storedExpiryMs(): number | null {
 
 /** Best-known expiry of the stored access token (JWT exp, else stored). */
 function currentExpiryMs(): number | null {
-  return accessExpiryMs(getAccessToken()) ?? storedExpiryMs();
+  return storedExpiryMs() ?? accessExpiryMs(getAccessToken()); // receipt+expiresIn primary (skew-proof)
 }
 
 function cancelProactiveRefresh() {
   if (proactiveTimer !== null) { clearTimeout(proactiveTimer); proactiveTimer = null; }
 }
 
-function armProactiveTimer(delayMs: number) {
+function armProactiveTimer(delayMs: number, force = false) {
   cancelProactiveRefresh();
   proactiveTimer = setTimeout(() => {
     proactiveTimer = null;
     // Still far from expiry (clamped long delay): just re-arm.
-    if (!isNearExpiry(currentExpiryMs())) { scheduleProactiveRefresh(); return; }
+    if (!force && !isNearExpiry(currentExpiryMs())) { scheduleProactiveRefresh(); return; }
     void refreshSession();
   }, delayMs);
 }
@@ -172,7 +172,7 @@ export function scheduleProactiveRefresh() {
 /** Transient refresh failure: keep the tokens, try again later. */
 function scheduleTransientRetry() {
   if (!getAccessToken() || !localStorage.getItem(REFRESH_KEY)) return;
-  armProactiveTimer(TRANSIENT_REFRESH_RETRY_MS);
+  armProactiveTimer(TRANSIENT_REFRESH_RETRY_MS, true);
 }
 
 export function saveSession(s: Session) {
@@ -180,7 +180,7 @@ export function saveSession(s: Session) {
   // Refresh token FIRST: another tab reacting to the access-token
   // storage event must already see the rotated refresh token, or it
   // could present the revoked one and trip reuse detection.
-  if (s.refreshToken) localStorage.setItem(REFRESH_KEY, s.refreshToken);
+  if (s.refreshToken) localStorage.setItem(REFRESH_KEY, s.refreshToken); else localStorage.removeItem(REFRESH_KEY);
   localStorage.setItem(ACCESS_KEY, s.token);
   const expiryMs = accessExpiryMs(s.token, s.expiresIn);
   if (expiryMs !== null) localStorage.setItem(EXPIRY_KEY, String(expiryMs));
@@ -229,7 +229,7 @@ async function refreshOnce(): Promise<boolean> {
     // current token, and only if this attempt never rotated it.
     const finishWatch = watchSlow();
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), WAKE_ATTEMPT_TIMEOUT_MS);
+    const timer = setTimeout(() => ctrl.abort(), REFRESH_TIMEOUT_MS);
     try {
       const res = await fetch(`${API_BASE}/auth/refresh`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -240,7 +240,7 @@ async function refreshOnce(): Promise<boolean> {
         // The refresh token itself is dead: session over, back to login.
         await res.text().catch(() => undefined);
         finishWatch(false);
-        if (generationAtStart === sessionGeneration) clearSession({ expired: true });
+        if (generationAtStart === sessionGeneration && localStorage.getItem(REFRESH_KEY) === refreshToken) clearSession({ expired: true });
         return false;
       }
       if (outcome === 'transient') {
@@ -267,6 +267,7 @@ async function refreshOnce(): Promise<boolean> {
         }).catch(() => undefined);
         return false;
       }
+      if (localStorage.getItem(REFRESH_KEY) !== refreshToken) { scheduleProactiveRefresh(); emitSessionChanged(); return true; } // newer login elsewhere wins
       saveSession(session);
       return true;
     } catch {

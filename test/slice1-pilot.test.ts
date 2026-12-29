@@ -177,7 +177,8 @@ test('slice1: refresh rotates tokens; old refresh token reuse is rejected', asyn
     assert.notEqual(refreshed.json.refreshToken, login.json.refreshToken);
     // New access token works.
     assert.equal((await app.call('GET', '/me', undefined, refreshed.json.token)).status, 200);
-    // Reusing the rotated-out refresh token fails.
+    // Successor used, then reusing the rotated-out token fails (theft).
+    assert.equal((await app.call('POST', '/auth/refresh', { refreshToken: refreshed.json.refreshToken })).status, 200);
     const reuse = await app.call('POST', '/auth/refresh', { refreshToken: login.json.refreshToken });
     assert.equal(reuse.status, 401);
     // Logout revokes.

@@ -215,7 +215,7 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
   };
   const ctxRef: { persister: StorePersister | null } = { persister: null };
   const withSync = (fn: (data: Record<string, unknown>) => Promise<unknown>) => async (data: Record<string, unknown>): Promise<void> => {
-    if (ctxRef.persister) await ctxRef.persister.reload(); // worker sees API-written state
+    if (ctxRef.persister) { await ctxRef.persister.persist(); await ctxRef.persister.reload(); } // flush pending, then worker sees API state
     await fn(data);
     if (ctxRef.persister) await ctxRef.persister.persist();
   };

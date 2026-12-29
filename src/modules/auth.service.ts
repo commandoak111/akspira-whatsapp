@@ -8,6 +8,10 @@ import { inviteEmail, passwordResetEmail, type EmailProvider } from './email.ser
 
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60; // 1h; refresh rotates
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Lost-response grace: a rotated token replayed within this window while
+ * its successor was never used (client timed out during Render wake after
+ * the server rotated) gets a fresh pair instead of family revocation. */
+export const REFRESH_REUSE_GRACE_MS = 15 * 60 * 1000;
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const LOGIN_MAX_FAILURES = 5;
@@ -221,6 +225,20 @@ export class AuthService {
     const record = this.store.refreshTokens.get(hashToken(refreshTokenRaw));
     if (!record) throw unauthorized('Invalid refresh token');
     if (record.revokedAt) {
+      const successor = record.replacedById
+        ? [...this.store.refreshTokens.values()].find((r) => r.id === record.replacedById) : undefined;
+      const withinGrace = this.nowFn() - new Date(record.revokedAt).getTime() <= REFRESH_REUSE_GRACE_MS;
+      if (successor && !successor.revokedAt && withinGrace && new Date(record.expiresAt).getTime() > this.nowFn()) {
+        // Lost refresh response (timeout/wake): successor never reached the
+        // client. Revoke it and issue a fresh pair in the same family.
+        const user = this.store.users.get(record.userId);
+        if (!user) throw unauthorized('User not found');
+        successor.revokedAt = this.store.now();
+        const issued = this.issueTokens(user, record.familyId);
+        record.replacedById = issued.refreshRecordId;
+        this.store.auditLog(record.tenantId, 'system', 'auth.refresh_grace_reissue', record.userId);
+        return { user: publicUser(user), ...this.publicSession(issued) };
+      }
       // Reuse of a rotated/revoked token: possible theft — kill the family.
       for (const r of this.store.refreshTokens.values()) {
         if (r.familyId === record.familyId && !r.revokedAt) r.revokedAt = this.store.now();

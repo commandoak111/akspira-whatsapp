@@ -115,6 +115,11 @@ export class DirtyTracker {
   dirtyRows(def: EntityDef, rows: Array<Record<string, unknown>>) {
     return rows.filter((r) => this.hashes.get(`${def.table}|${r.id}`) !== this.hashRow(r));
   }
+  /** Mark ONLY rows actually written, hash captured at batch time. */
+  markWritten(written: Array<{ table: string; id: unknown; hash: string }>): void {
+    for (const w of written) this.hashes.set(`${w.table}|${w.id}`, w.hash);
+  }
+  hashOf(row: Record<string, unknown>): string { return this.hashRow(row); }
   markClean(defs: EntityDef[], store: Store): void {
     for (const def of defs) {
       for (const row of rowsOf(store, def)) {
@@ -136,9 +141,9 @@ export async function persistStoreToPg(
   for (const def of ENTITY_DEFS) {
     const rows = rowsOf(store, def);
     const dirty = tracker ? tracker.dirtyRows(def, rows) : rows;
-    if (dirty.length) { batches.push({ def, rows: dirty }); total += dirty.length; }
+    if (dirty.length) { batches.push({ def, rows: dirty.map((r) => structuredClone(r)) }); total += dirty.length; }
   }
-  if (!total) { tracker?.markClean(ENTITY_DEFS, store); return 0; }
+  if (!total) return 0; // never mark unwritten concurrent rows clean
 
   const runBatch = async (q: PgPoolLike['query']) => {
     for (const { def, rows } of batches) {
@@ -178,7 +183,11 @@ export async function persistStoreToPg(
   } else {
     await runBatch(pool.query.bind(pool));
   }
-  tracker?.markClean(ENTITY_DEFS, store);
+  if (tracker) {
+    const written = batches.flatMap(({ def, rows }) =>
+      rows.map((row) => ({ table: def.table, id: row.id, hash: tracker.hashOf(row) })));
+    tracker.markWritten(written);
+  }
   return total;
 }
 

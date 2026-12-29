@@ -6,59 +6,46 @@ import {
   pollDelayMs, readyToExchange, signupReducer,
 } from './embedded-signup';
 
+import {
+  Ban, BarChart3, Bell, Calendar, CalendarPlus, Check, ChevronLeft, CircleCheck, CircleHelp,
+  CircleX, Clock, Copy, CreditCard, Download, Ellipsis, Eye, FileText, Info, LayoutDashboard,
+  Megaphone, MessageSquare, Package, PanelRight, Pause, Pencil, Phone, Play, Plus, Receipt,
+  RefreshCw, ScrollText, Search, Send, Settings, Smile, Trash2, TriangleAlert, UserCheck,
+  Users, Workflow, X, Zap, type LucideIcon,
+} from 'lucide-react';
+
 const ROUTES = ['dashboard', 'inbox', 'contacts', 'flows', 'bookings', 'templates', 'campaigns', 'products', 'reports', 'billing', 'audit', 'settings'] as const;
 type Route = (typeof ROUTES)[number];
 
 /* Professional shell metadata: grouped nav, icons, page titles. */
-const NAV_META: Record<Route, { label: string; group: string; icon: string; title: string; desc: string }> = {
-  dashboard: { label: 'Dashboard', group: 'Overview', icon: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z', title: 'Dashboard', desc: 'Today at a glance — chats, bookings and wallet.' },
-  inbox: { label: 'Inbox', group: 'Overview', icon: 'M4 5h16v11H8l-4 4z', title: 'Inbox', desc: 'Customer conversations. Reply, pause the bot, or hand off to staff.' },
-  bookings: { label: 'Bookings', group: 'Overview', icon: 'M5 5h14v15H5zM5 10h14M9 3v4M15 3v4', title: 'Bookings', desc: 'WhatsApp, phone and walk-in appointments (IST).' },
-  contacts: { label: 'Contacts', group: 'Customers', icon: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM3 21c0-3 3-5 6-5s6 2 6 5M16 4a4 4 0 0 1 0 7M21 21c0-3-2-4-4-5', title: 'Contacts', desc: 'Opted-in customers, tags and import.' },
-  campaigns: { label: 'Campaigns', group: 'Customers', icon: 'M4 11v3l11 5V6L4 11zM15 9a4 4 0 0 1 0 7M7 14v6h3v-5', title: 'Campaigns', desc: 'Approved-template sends to opted-in customers, cost preview first.' },
-  templates: { label: 'Templates', group: 'Customers', icon: 'M6 3h9l4 4v14H6zM9 12h7M9 16h7M15 3v4h4', title: 'Templates', desc: 'Meta-approved messages for outside the 24-hour window.' },
-  products: { label: 'Products', group: 'Customers', icon: 'M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8', title: 'Products / Catalogue', desc: 'Items customers browse inside WhatsApp.' },
-  flows: { label: 'Flows', group: 'Automate', icon: 'M6 4v6a3 3 0 0 0 3 3h6M18 20v-6a3 3 0 0 0-3-3M6 4a2 2 0 1 0 0 .01M18 20a2 2 0 1 0 0 .01M15 10l3 3-3 3', title: 'Flows', desc: 'Booking simulator and industry presets. Test before going live.' },
-  reports: { label: 'Reports', group: 'Automate', icon: 'M5 20V10M11 20V4M17 20v-8M3 20h18', title: 'Reports', desc: 'Messages, bookings and Meta charges (IST).' },
-  billing: { label: 'Billing', group: 'Account', icon: 'M4 6h16v12H4zM4 10h16M8 15h4', title: 'Billing', desc: 'Akspira package plus Meta wallet at actuals, no markup.' },
-  audit: { label: 'Audit log', group: 'Account', icon: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h4', title: 'Audit log', desc: 'Who did what, and when.' },
-  settings: { label: 'Settings', group: 'Account', icon: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 3v3M12 18v3M3 12h3M18 12h3M6 6l2 2M16 16l2 2M18 6l-2 2M8 16l-2 2', title: 'Settings', desc: 'Business profile, WhatsApp connection and team.' },
+const NAV_META: Record<Route, { label: string; group: string; icon: LucideIcon; title: string; desc: string }> = {
+  dashboard: { label: 'Dashboard', group: 'Overview', icon: LayoutDashboard, title: 'Dashboard', desc: 'Today at a glance — chats, bookings and wallet.' },
+  inbox: { label: 'Inbox', group: 'Overview', icon: MessageSquare, title: 'Inbox', desc: 'Customer conversations. Reply, pause the bot, or hand off to staff.' },
+  bookings: { label: 'Bookings', group: 'Overview', icon: Calendar, title: 'Bookings', desc: 'WhatsApp, phone and walk-in appointments (IST).' },
+  contacts: { label: 'Contacts', group: 'Customers', icon: Users, title: 'Contacts', desc: 'Opted-in customers, tags and import.' },
+  campaigns: { label: 'Campaigns', group: 'Customers', icon: Megaphone, title: 'Campaigns', desc: 'Approved-template sends to opted-in customers, cost preview first.' },
+  templates: { label: 'Templates', group: 'Customers', icon: FileText, title: 'Templates', desc: 'Meta-approved messages for outside the 24-hour window.' },
+  products: { label: 'Products', group: 'Customers', icon: Package, title: 'Products / Catalogue', desc: 'Items customers browse inside WhatsApp.' },
+  flows: { label: 'Flows', group: 'Automate', icon: Workflow, title: 'Flows', desc: 'Booking simulator and industry presets. Test before going live.' },
+  reports: { label: 'Reports', group: 'Automate', icon: BarChart3, title: 'Reports', desc: 'Messages, bookings and Meta charges (IST).' },
+  billing: { label: 'Billing', group: 'Account', icon: CreditCard, title: 'Billing', desc: 'Akspira package plus Meta wallet at actuals, no markup.' },
+  audit: { label: 'Audit log', group: 'Account', icon: ScrollText, title: 'Audit log', desc: 'Who did what, and when.' },
+  settings: { label: 'Settings', group: 'Account', icon: Settings, title: 'Settings', desc: 'Business profile, WhatsApp connection and team.' },
 };
 const NAV_GROUPS = ['Overview', 'Customers', 'Automate', 'Account'] as const;
 
-function Icon({ d, size = 15 }: { d: string; size?: number }) {
-  return (<svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none"
-    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {d.split('M').filter(Boolean).map((seg, i) => <path key={i} d={`M${seg}`} />)}
-  </svg>);
+function Icon({ d: Glyph, size = 16 }: { d: LucideIcon; size?: number }) {
+  return <Glyph className="icon" size={size} strokeWidth={2} aria-hidden="true" />;
 }
 
 /* Meaningful action icons: icon-only buttons, text on hover/focus
    tooltip (data-tooltip) + aria-label for screen readers/touch. */
 const ACTION_ICONS = {
-  edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
-  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
-  pause: 'M9 5v14M15 5v14',
-  play: 'M7 4l13 8-13 8z',
-  send: 'M21 3L10 14M21 3l-7 18-4-7-7-4z',
-  eye: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6zM12 12h.01',
-  phone: 'M5 4h4l2 5-2.5 1.5a12 12 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
-  check: 'M5 13l4 4L19 7',
-  x: 'M6 6l12 12M18 6L6 18',
-  calendar: 'M5 5h14v15H5zM5 10h14M9 3v4M15 3v4M12 13v4M10 15h4',
-  refresh: 'M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5',
-  ban: 'M5 5a10 10 0 1 0 14 14A10 10 0 0 0 5 5zM5.5 5.5l13 13',
-  userCheck: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM3 21c0-3 3-5 6-5 1.6 0 3 .6 4 1.5M15 19l2 2 4-4',
-  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
-  download: 'M12 4v11M7 11l5 5 5-5M5 20h14',
-  plus: 'M12 5v14M5 12h14',
-  receipt: 'M6 3h12v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21zM9 8h6M9 12h6',
-  search: 'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15.5 15.5L20 20',
-  smile: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8.5 10h.01M15.5 10h.01M8 14.5c1 1.4 2.4 2 4 2s3-.6 4-2',
-  bolt: 'M13 2L4 14h6l-1 8 9-12h-6z',
-  panel: 'M4 5h16v14H4zM15 5v14',
-  template: 'M6 3h9l4 4v14H6zM9 12h7M9 16h7M15 3v4h4',
-  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
+  edit: Pencil, trash: Trash2, pause: Pause, play: Play, send: Send, eye: Eye,
+  phone: Phone, check: Check, x: X, calendar: CalendarPlus, refresh: RefreshCw,
+  ban: Ban, userCheck: UserCheck, copy: Copy, download: Download, plus: Plus,
+  receipt: Receipt, search: Search, smile: Smile, bolt: Zap, panel: PanelRight,
+  template: FileText, clock: Clock,
 } as const;
 type ActionIcon = keyof typeof ACTION_ICONS;
 function IconBtn({ icon, label, onClick, disabled, tone, busy }: {
@@ -177,16 +164,13 @@ function useHashRoute(): [Route, (r: Route) => void] {
  *  with swipe-down-to-dismiss. Focus trapped + restored, Escape/backdrop
  *  close (blocked while busy), danger opens focused on the safe action. */
 const MODAL_ICONS = {
-  default: 'M12 11v6M12 7h.01M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z',
-  danger: 'M12 4L2 20h20zM12 10v5M12 18h.01',
-  warning: 'M12 4L2 20h20zM12 10v5M12 18h.01',
-  success: 'M5 13l4 4L19 7',
+  default: Info, danger: TriangleAlert, warning: TriangleAlert, success: CircleCheck,
 } as const;
 function Modal({ title, description, onClose, busy, children, variant = 'default',
   size = 'md', icon }: {
   title: string; description?: string; onClose: () => void; busy?: boolean;
   children: ReactNode; variant?: keyof typeof MODAL_ICONS;
-  size?: 'sm' | 'md' | 'lg'; icon?: string;
+  size?: 'sm' | 'md' | 'lg'; icon?: LucideIcon;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useRef(`modal-title-${Math.random().toString(36).slice(2, 8)}`).current;
@@ -250,7 +234,7 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
           </div>
           <button type="button" className="modal-close" aria-label={`Close ${title}`}
             disabled={busy} onClick={onClose}>
-            <Icon d="M6 6l12 12M18 6L6 18" size={15} /></button>
+            <Icon d={X} size={15} /></button>
         </div>
         <div className="modal-body">{children}</div>
       </div>
@@ -269,7 +253,7 @@ function EmptyState({ title, children, action }: {
   return (
     <div className="empty-state">
       <span className="empty-icon" aria-hidden="true">
-        <Icon d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8" size={19} /></span>
+        <Icon d={Package} size={19} /></span>
       <strong>{title}</strong>
       {children && <p className="muted">{children}</p>}
       {action}
@@ -319,11 +303,8 @@ const toast = {
   fromMessage: (message: string, opts: Partial<ToastInput> = {}) =>
     emitToast({ kind: classifyToast(message), message, ...opts }),
 };
-const TOAST_ICONS: Record<ToastKind, string> = {
-  success: 'M5 13l4 4L19 7',
-  error: 'M6 6l12 12M18 6L6 18',
-  warning: 'M12 4L2 20h20zM12 10v5M12 18h.01',
-  info: 'M12 11v6M12 7h.01M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z',
+const TOAST_ICONS: Record<ToastKind, LucideIcon> = {
+  success: CircleCheck, error: CircleX, warning: TriangleAlert, info: Info,
 };
 function ToastViewport() {
   const [items, setItems] = useState<ToastItem[]>([]);
@@ -776,7 +757,7 @@ export default function App() {
         </div>
         <div className="topbar-search">
           <label className="topbar-label" htmlFor="cmd-search">Go to</label>
-          <Icon d="M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM16 16l5 5" size={16} />
+          <Icon d={Search} size={16} />
           <input id="cmd-search" type="search" value={cmd} placeholder="Jump to section…"
             aria-label="Jump to a section" role="combobox" aria-expanded={cmdOpen && !!cmd.trim()}
             aria-controls="cmd-menu" aria-activedescendant={cmdMatches[cmdIdx] ? `cmd-${cmdMatches[cmdIdx]}` : undefined}
@@ -816,12 +797,12 @@ export default function App() {
           )}
           <button type="button" className="icon-btn bell" aria-label={unread ? `Inbox, ${unread} unread` : 'Inbox'}
             title="Inbox" onClick={() => go('inbox')}>
-            <Icon d="M6 16v-5a6 6 0 0 1 12 0v5l2 3H4zM10 21a2 2 0 0 0 4 0" size={18} />
+            <Icon d={Bell} size={18} />
             {unread > 0 && <span className="bell-badge">{unread}</span>}
           </button>
           <button type="button" className="icon-btn" aria-label="Help" title="Help"
             onClick={() => setHelpOpen(true)}>
-            <Icon d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 9a2 2 0 1 1 3 1c-.7.3-1 .8-1 2M12 16h.01" size={18} />
+            <Icon d={CircleHelp} size={18} />
           </button>
           <div className="user-menu-wrap">
             <button type="button" className="avatar-btn" aria-haspopup="menu" aria-expanded={userMenu}
@@ -886,7 +867,7 @@ export default function App() {
         ))}
         <button type="button" aria-haspopup="dialog" aria-expanded={moreOpen}
           className={moreActive ? 'active' : ''} onClick={() => setMoreOpen(true)}>
-          <span className="mobile-tab-icon"><Icon d="M5 12h.01M12 12h.01M19 12h.01" size={19} /></span>
+          <span className="mobile-tab-icon"><Icon d={Ellipsis} size={19} /></span>
           <span>More</span>
         </button>
       </nav>
@@ -898,7 +879,7 @@ export default function App() {
               <div><strong>{me?.tenant?.name || 'Workspace'}</strong>
                 <small>{project?.name || 'No project'} · {me?.user.email}</small></div>
               <button type="button" className="modal-close" aria-label="Close more menu"
-                onClick={() => setMoreOpen(false)}><Icon d="M6 6l12 12M18 6L6 18" size={15} /></button>
+                onClick={() => setMoreOpen(false)}><Icon d={X} size={15} /></button>
             </div>
             <div className="more-grid">
               {moreRoutes.map((r) => (
@@ -911,7 +892,7 @@ export default function App() {
                 </button>
               ))}
               <button type="button" onClick={() => { setMoreOpen(false); setHelpOpen(true); }}>
-                <Icon d="M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM10 9a2 2 0 1 1 3 1c-.7.3-1 .8-1 2M12 16h.01" size={18} />
+                <Icon d={CircleHelp} size={18} />
                 <span>Help</span><small>Support</small>
               </button>
             </div>
@@ -922,7 +903,7 @@ export default function App() {
         </div>
       )}
       {helpOpen && (
-        <Modal size="lg" icon="M9 9a3 3 0 1 1 4.6 2.3c-.9.5-1.6 1.2-1.6 2.7M12 18h.01M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z" title="Help — getting around" onClose={() => setHelpOpen(false)}
+        <Modal size="lg" icon={CircleHelp} title="Help — getting around" onClose={() => setHelpOpen(false)}
           description="Akspira WhatsApp replies, bookings, reminders and reviews for your business.">
           <div className="help-body">
             <p><strong>Mock mode</strong> means no real WhatsApp messages go out yet — safe to explore and load demo data.</p>
@@ -936,7 +917,7 @@ export default function App() {
         </Modal>
       )}
       {projectModal && (
-        <Modal icon="M12 5v14M5 12h14" title="New project" busy={projectBusy}
+        <Modal icon={Plus} title="New project" busy={projectBusy}
           description="One project per business / WhatsApp number. You can configure services, prices and timings after creating it."
           onClose={() => setProjectModal(false)}>
           <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void createProject(); }}>
@@ -1790,7 +1771,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
         {conv && <>
           <div className="thread-detail-head">
             <button type="button" className="icon-btn thread-back" aria-label="Back to conversation list"
-              onClick={backToList}><Icon d="M15 5l-7 7 7 7" size={18} /></button>
+              onClick={backToList}><Icon d={ChevronLeft} size={18} /></button>
             <Avatar name={conv.contactName || conv.contactWaId} size="lg" />
             <div className="thread-detail-title">
               <strong>{conv.contactName || `+${conv.contactWaId}`}</strong>
@@ -1892,7 +1873,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
               </div>}
             </details>
             {editingReply && (
-              <Modal icon="M5 5h14v10H9l-4 4z" title={`Edit saved reply — ${editingReply.label}`} busy={replyBusy}
+              <Modal icon={MessageSquare} title={`Edit saved reply — ${editingReply.label}`} busy={replyBusy}
                 description="This changes the reply for your whole team. It is only inserted into drafts — never auto-sent."
                 onClose={() => setEditingReply(null)}>
                 <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEditedReply(); }}>
@@ -2245,7 +2226,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
       <EmptyState title="No contacts match"
         action={<button className="ghost mini" onClick={() => { setSearch(''); setTagFilter(''); }}>Clear search & tag</button>} />)}
     {editing && (
-      <Modal icon="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM3 21c0-3 3-5 6-5s6 2 6 5" title={`Edit ${editing.name || `+${editing.waId}`}`} busy={editBusy}
+      <Modal icon={Users} title={`Edit ${editing.name || `+${editing.waId}`}`} busy={editBusy}
         description="Name and tags only — the WhatsApp number cannot change. Tags decide campaign audiences."
         onClose={() => setEditing(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEdit(); }}>
@@ -3136,7 +3117,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
           : 'Your owner/admin has not added products yet. Once added and synced, customers can browse them in WhatsApp.'}
       </EmptyState>)}
     {editing && (
-      <Modal size="lg" icon="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8" title={`Edit product — ${editing.product.name}`} busy={busy}
+      <Modal size="lg" icon={Package} title={`Edit product — ${editing.product.name}`} busy={busy}
         description={`SKU ${editing.product.retailerId} stays the same (Meta identifies the item by it). Changes publish on the next catalogue sync.`}
         onClose={() => setEditing(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEdit(); }}>
@@ -3600,7 +3581,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       </EmptyState>)}
     </>}
     {pendingOrder && (
-      <Modal icon="M4 6h16v12H4zM4 10h16M8 15h4" title="Submit payment reference" busy={referenceBusy}
+      <Modal icon={CreditCard} title="Submit payment reference" busy={referenceBusy}
         description={`${pendingOrder.label} invoice ${pendingOrder.invoiceNumber}. Pay by UPI/bank, then enter the transaction reference. Activation happens after Akspira verifies receipt. You can also submit later from the invoice list — do not create a duplicate invoice.`}
         onClose={skipReference}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReference(); }}>
@@ -3907,7 +3888,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
           : 'Bookings in this state will appear here.'}
       </EmptyState>)}
     {creating && (
-      <Modal size="lg" icon="M5 5h14v15H5zM5 10h14M9 3v4M15 3v4" title="Add booking (phone / walk-in)" busy={createBusy}
+      <Modal size="lg" icon={Calendar} title="Add booking (phone / walk-in)" busy={createBusy}
         description="For customers who called or walked in. The slot is checked against opening hours and existing bookings."
         onClose={() => setCreating(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitCreate(); }}>
@@ -3966,7 +3947,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
       </Modal>
     )}
     {rescheduling && (
-      <Modal size="sm" icon="M5 5h14v15H5zM5 10h14M9 3v4M15 3v4" title="Reschedule booking" busy={rescheduleBusy}
+      <Modal size="sm" icon={Calendar} title="Reschedule booking" busy={rescheduleBusy}
         description={`${rescheduling.customerName} · ${rescheduling.serviceName || rescheduling.treatment} · currently ${fmtIst(rescheduling.appointmentAt)} IST. Pick a new slot inside opening hours. The customer is NOT notified automatically — message them from Inbox.`}
         onClose={() => setRescheduling(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReschedule(); }}>

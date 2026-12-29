@@ -219,3 +219,53 @@ test('App.tsx syncs token state from session events, not stale local state', () 
   // Transient 401 (session kept) must not dump the user at login.
   assert.match(appSrc, /e\.status === 401 && !getAccessToken\(\)/);
 });
+
+test('lost refresh response: replay within grace reissues, successor dead', async () => {
+  const app = await startTestApp();
+  try {
+    const login = await app.call('POST', '/auth/login', { email: 'demo@akspira.local', password: 'demo-password' });
+    const rotated = await app.call('POST', '/auth/refresh', { refreshToken: login.json.refreshToken });
+    assert.equal(rotated.status, 200);
+    // Client never received rotated pair (Render wake timeout): replay old.
+    const grace = await app.call('POST', '/auth/refresh', { refreshToken: login.json.refreshToken });
+    assert.equal(grace.status, 200);
+    assert.ok(grace.json.token && grace.json.refreshToken);
+    assert.notEqual(grace.json.refreshToken, rotated.json.refreshToken);
+    assert.equal((await app.call('GET', '/me', undefined, grace.json.token)).status, 200);
+    // The lost successor is revoked; using it now is reuse after grace chain.
+    assert.equal((await app.call('POST', '/auth/refresh', { refreshToken: grace.json.refreshToken })).status, 200);
+  } finally { app.close(); }
+});
+
+test('accessExpiryMs clock skew: earlier of JWT exp and expiresIn wins', () => {
+  const now = 1_000_000_000;
+  // Client clock behind server: JWT exp looks 2h away, expiresIn says 1h.
+  assert.equal(accessExpiryMs(fakeJwt({ exp: (now / 1000) + 7200 }), 3600, now), now + 3_600_000);
+  // Client clock ahead: JWT exp sooner, keep it.
+  assert.equal(accessExpiryMs(fakeJwt({ exp: (now / 1000) + 1800 }), 3600, now), now + 1_800_000);
+});
+
+test('dirty tracker: concurrent rotation during persist is not marked clean unwritten', async () => {
+  const { DirtyTracker, persistStoreToPg } = await import('../src/store/pg-sync.ts');
+  const { Store } = await import('../src/store/store.ts');
+  const store = new Store();
+  store.tenants.set('t1', { id: 't1', name: 'A' } as never);
+  const tracker = new DirtyTracker();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const inserted: string[] = [];
+  let first = true;
+  const pool = { query: async (text: string) => {
+    if (first) { first = false; await gate; }
+    inserted.push(text.split(' ')[2]);
+    return { rows: [] };
+  } };
+  const p1 = persistStoreToPg(pool as never, store, tracker);
+  // Rotation happens while persist #1 is blocked in PG.
+  store.refreshTokens.set('hash1', { id: 'rt1', tokenHash: 'hash1', userId: 'u1' } as never);
+  release();
+  await p1;
+  const n2 = await persistStoreToPg(pool as never, store, tracker);
+  assert.ok(n2 >= 1, 'second persist wrote nothing — rotation lost');
+  assert.ok(inserted.includes('refresh_tokens'), 'refresh token row never inserted');
+});

@@ -22,6 +22,9 @@
 export const REFRESH_LEAD_MS = 5 * 60 * 1000;
 /** After a transient refresh failure, retry after this long. */
 export const TRANSIENT_REFRESH_RETRY_MS = 60 * 1000;
+/** Refresh fetch bound: Render wake can exceed the generic 45s attempt
+ * timeout; aborting after the server rotated loses the new token. */
+export const REFRESH_TIMEOUT_MS = 90 * 1000;
 /** setTimeout ceiling (2^31 - 1); longer delays are clamped and re-armed. */
 export const MAX_TIMER_MS = 2_147_483_647;
 
@@ -59,11 +62,12 @@ export function accessExpiryMs(
   nowMs: number = Date.now(),
 ): number | null {
   const fromJwt = decodeJwtExpMs(token);
-  if (fromJwt !== null) return fromJwt;
-  if (typeof expiresInSeconds === 'number' && Number.isFinite(expiresInSeconds) && expiresInSeconds > 0) {
-    return nowMs + expiresInSeconds * 1000;
-  }
-  return null;
+  const fromServer = typeof expiresInSeconds === 'number' && Number.isFinite(expiresInSeconds) && expiresInSeconds > 0
+    ? nowMs + expiresInSeconds * 1000 : null;
+  // Clock skew: JWT exp is server-clock; expiresIn is relative. Taking the
+  // earlier bound refreshes on time even if the client clock runs behind.
+  if (fromJwt !== null && fromServer !== null) return Math.min(fromJwt, fromServer);
+  return fromJwt ?? fromServer;
 }
 
 /**
