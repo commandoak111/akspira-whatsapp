@@ -201,9 +201,9 @@ test('slice2: booking double-booking, outside-hours, capacity, cancel frees slot
 
     // Capacity 2: second overlapping allowed, third rejected.
     await app.call('PATCH', `/projects/${biz.projectId}/settings`, { slotCapacity: 2 }, biz.token);
-    assert.equal((await create(slot(4, 11).iso)).status, 201);
-    assert.equal((await create(slot(4, 11).iso)).status, 201);
-    assert.equal((await create(slot(4, 11).iso)).status, 409);
+    assert.equal((await create(slot(6, 11).iso)).status, 201);
+    assert.equal((await create(slot(6, 11).iso)).status, 201);
+    assert.equal((await create(slot(6, 11).iso)).status, 409);
     await app.call('PATCH', `/projects/${biz.projectId}/settings`, { slotCapacity: 1 }, biz.token);
 
     // Cancel frees the slot; list filters work.

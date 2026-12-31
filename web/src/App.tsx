@@ -885,7 +885,7 @@ export default function App() {
           </EmptyState>
         )}
         {effectiveRoute === 'dashboard' && <DashboardPage project={project} go={go} isAdmin={isAdmin} isOwner={me?.user.role === 'owner'} onCreateProject={isAdmin ? openCreateProject : undefined} />}
-        {effectiveRoute === 'inbox' && projects.length > 0 && <InboxPage projectId={project?.id || null} projectName={project?.name || null} onUnread={setUnread} meEmail={me?.user.email || ''} isAdmin={isAdmin} />}
+        {effectiveRoute === 'inbox' && projects.length > 0 && <InboxPage projectId={project?.id || null} projectName={project?.name || null} onUnread={setUnread} meEmail={me?.user.email || ''} isAdmin={isAdmin} onGoContacts={() => go('contacts')} />}
         {effectiveRoute === 'contacts' && projects.length > 0 && <ContactsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
         {effectiveRoute === 'flows' && projects.length > 0 && <FlowsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
         {effectiveRoute === 'bookings' && projects.length > 0 && <BookingsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
@@ -1412,7 +1412,7 @@ function Card({ label, value, hint, onClick, tone }: { label: string; value?: nu
 }
 
 const SAVED_REPLIES_KEY = 'akspira_saved_replies';
-function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, isAdmin }: { projectId: string | null; projectName?: string | null; onUnread: (n: number) => void; meEmail: string; isAdmin: boolean }) {
+function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, isAdmin, onGoContacts }: { projectId: string | null; projectName?: string | null; onUnread: (n: number) => void; meEmail: string; isAdmin: boolean; onGoContacts: () => void }) {
   const [convs, setConvs] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [thread, setThread] = useState<{ conversation: Conversation; messages: Message[] } | null>(null);
@@ -1463,6 +1463,14 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   const [showEmoji, setShowEmoji] = useState(false);
   const [tplOpen, setTplOpen] = useState<boolean | null>(null);
   const [listLimit, setListLimit] = useState(25);
+  const [newConvOpen, setNewConvOpen] = useState(false);
+  const [ncSearch, setNcSearch] = useState('');
+  const [ncContacts, setNcContacts] = useState<Contact[]>([]);
+  const [ncContactId, setNcContactId] = useState('');
+  const [ncTemplateId, setNcTemplateId] = useState('');
+  const [ncParams, setNcParams] = useState<string[]>([]);
+  const [ncBusy, setNcBusy] = useState(false);
+  const [ncLoading, setNcLoading] = useState(false);
 
   async function loadList() {
     // Wave3: search/filter on the server (search matches name, number, or
@@ -1698,6 +1706,47 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     setDrafts((d) => ({ ...d, [conv.id]: '' }));
   }, 'Reply sent. Bot paused for this thread.');
 
+  const ncTpl = templates.find((t) => t.id === ncTemplateId);
+  const ncLabels = labelsFor(ncTpl);
+  const ncContact = ncContacts.find((c) => c.id === ncContactId);
+  const ncOk = !!ncContact && ncContact.optedIn && !!ncTpl
+    && ncLabels.every((_, i) => (ncParams[i] || '').trim().length > 0);
+  async function openNewConv() {
+    setNewConvOpen(true); setNcSearch(''); setNcContactId(''); setNcTemplateId(''); setNcParams([]);
+    setNcLoading(true);
+    try {
+      const q = new URLSearchParams({ limit: '50' });
+      if (projectId) q.set('projectId', projectId);
+      setNcContacts(await api<Contact[]>(`/contacts?${q.toString()}`));
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not load contacts.'); }
+    finally { setNcLoading(false); }
+  }
+  useEffect(() => {
+    if (!newConvOpen) return;
+    const t = setTimeout(() => {
+      const q = new URLSearchParams({ limit: '50' });
+      if (projectId) q.set('projectId', projectId);
+      if (ncSearch.trim()) q.set('search', ncSearch.trim());
+      api<Contact[]>(`/contacts?${q.toString()}`).then(setNcContacts).catch(() => {});
+    }, 300);
+    return () => clearTimeout(t);
+  }, [ncSearch, newConvOpen, projectId]);
+  async function sendNewConv() {
+    if (!ncOk || ncBusy) return;
+    setNcBusy(true);
+    try {
+      const r = await api<{ message?: { conversationId?: string } }>('/messages/template', {
+        method: 'POST',
+        body: { contactId: ncContactId, templateId: ncTemplateId,
+          params: ncLabels.map((_, i) => (ncParams[i] || '').trim()) },
+      });
+      setNewConvOpen(false);
+      setMsg('Template sent. Conversation opened in Inbox.');
+      await loadList().catch(() => {});
+      if (r.message?.conversationId) await open(r.message.conversationId);
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not send that template.'); }
+    finally { setNcBusy(false); }
+  }
   const backToList = () => { setSelected(null); setThread(null); };
   // Desktop master/detail: open first chat so detail pane is never a
   // wasted empty half. Mobile stays list-first (tap to open, back to list).
@@ -1749,6 +1798,58 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
       if (e.key === 'Escape' && detailsOpen && window.innerWidth <= 1100) setDetailsOpen(false);
     }}>
     <ErrorBanner message={listError} onRetry={() => void loadList().catch(() => {})} />
+    {newConvOpen && (
+      <Modal icon={MessageSquare} title="New conversation" busy={ncBusy}
+        description="First message to a contact must be an approved template. When they reply, the 24-hour window opens for normal chat."
+        onClose={() => setNewConvOpen(false)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void sendNewConv(); }}>
+          <label htmlFor="nc-contact-search">Contact</label>
+          <input id="nc-contact-search" type="search" placeholder="Search name or number…"
+            value={ncSearch} onChange={(e) => setNcSearch(e.target.value)} />
+          {ncLoading ? <p className="muted">Loading contacts…</p>
+            : ncContacts.length === 0 ? (
+              <p className="muted">No contacts found. <button type="button" className="link strong"
+                onClick={() => { setNewConvOpen(false); onGoContacts(); }}>Add contact</button> first, then come back.</p>)
+            : (
+              <div className="nc-contact-list" role="listbox" aria-label="Choose contact">
+                {ncContacts.map((c) => (
+                  <button key={c.id} type="button" role="option" aria-selected={ncContactId === c.id}
+                    className={`nc-contact-row ${ncContactId === c.id ? 'active' : ''}`}
+                    onClick={() => setNcContactId(c.id)}>
+                    <Avatar name={c.name || c.waId} size="sm" />
+                    <span className="nc-contact-main"><strong>{c.name || `+${c.waId}`}</strong>
+                      <small>+{c.waId}{c.optedIn ? '' : ' · opted out (STOP)'}</small></span>
+                    {ncContactId === c.id && <Icon d={Check} size={16} />}
+                  </button>))}
+              </div>)}
+          {ncContact && !ncContact.optedIn && (
+            <p className="muted">This contact opted out — template cannot be sent. Pick another contact.</p>)}
+          <label htmlFor="nc-template">Approved template</label>
+          <select id="nc-template" value={ncTemplateId}
+            onChange={(e) => { setNcTemplateId(e.target.value); setNcParams([]); }}>
+            <option value="">Choose approved template…</option>
+            {templates.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.category})</option>)}
+          </select>
+          {templates.length === 0 && (
+            <p className="muted">No approved templates for this project yet — submit the template pack in Templates and wait for Meta approval.</p>)}
+          {ncTpl && <>
+            {ncLabels.map((label, i) => (
+              <div className="field" key={i}>
+                <label htmlFor={`nc-param-${i}`}>{`{{${i + 1}}}`} {label}</label>
+                <input id={`nc-param-${i}`} value={ncParams[i] || ''} placeholder={label}
+                  aria-invalid={!(ncParams[i] || '').trim()}
+                  onChange={(e) => { const v = [...ncParams]; v[i] = e.target.value; setNcParams(v); }} />
+              </div>))}
+            <TemplateBubble body={ncTpl.body} values={ncParams} labels={ncLabels} />
+          </>}
+          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={ncBusy}
+              onClick={() => setNewConvOpen(false)}>Cancel</button>
+            <button type="submit" disabled={!ncOk || ncBusy}>
+              {ncBusy ? 'Sending…' : 'Send template'}</button>
+          </div>
+        </form>
+      </Modal>)}
     <div className={`inbox-shell ${detailsOpen && conv ? 'details-open' : ''}`}>
     <section className="inbox-master" aria-label="Conversation list">
       <div className="inbox-tools">
@@ -1756,6 +1857,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           <h2>Inbox{unreadTotal > 0 && <span className="badge">{unreadTotal}</span>}</h2>
           <span className="muted inbox-count">{visibleConvs.length} chats</span>
           <span className="inbox-head-actions">
+            <button type="button" className="mini" title="Message a new contact with an approved template"
+              onClick={() => void openNewConv()}><Icon d={Plus} size={14} /> New conversation</button>
             <button type="button" className={`live-dot ${live ? 'on' : ''}`} aria-pressed={live}
               title={live ? 'Live updates on — tap to pause' : 'Live updates off — tap to resume'}
               onClick={() => setLive(!live)}>{live ? 'Live' : 'Paused'}</button>

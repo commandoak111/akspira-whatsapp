@@ -2857,3 +2857,40 @@ aside nav button{height:32px;min-height:32px}
 .modal-variant-danger .modal-actions button:not(.ghost){background:#dc2626!important;border-color:#dc2626!important;color:#fff!important}
 .modal-lg .modal-form{display:flex;flex-direction:column;gap:8px}
 @media (max-width:640px){input,select,textarea{font-size:16px!important}}
+
+/* New conversation modal: compact contact picker */
+.nc-contact-list{display:flex;flex-direction:column;gap:4px;max-height:208px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;padding:4px}
+.nc-contact-row{display:flex;align-items:center;gap:9px;width:100%;text-align:left;background:transparent;border:1px solid transparent;border-radius:8px;padding:6px 8px;min-height:40px;color:var(--ink)}
+.nc-contact-row:hover{background:var(--surface-muted,#f1f5f9)}
+.nc-contact-row.active{border-color:var(--accent,#6d28d9);background:var(--surface-muted,#f5f3ff)}
+.nc-contact-main{display:flex;flex-direction:column;flex:1;min-width:0}
+.nc-contact-main strong{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nc-contact-main small{font-size:12px;color:var(--muted)}
+.inbox-head-actions{display:flex;align-items:center;gap:6px;margin-left:auto}
+
+/* ==== Space fit 2026-12-31 (Karuna screenshot: Campaigns huge
+   empty space, floating pagination, horizontal scrollbar) ====
+   Root cause: author display:grid/flex on children of a CLOSED
+   <details> overrides the UA hide rule, so collapsed create
+   panels kept their full height as blank space. */
+details:not([open])>*:not(summary){display:none!important}
+/* Content fits window: no giant empty cards/panels */
+.page{width:100%;max-width:1240px;margin-inline:auto}
+.panel,.card,.empty-state{min-height:0}
+.empty-state{padding:14px}
+.toolbar{flex-wrap:wrap}
+.toolbar-search{flex:1 1 220px;min-width:0}
+.toolbar-search input{width:100%}
+/* Tables fit: wrap text/actions instead of sideways scroll */
+.table-wrap{overflow-x:hidden}
+.data-table{width:100%;min-width:0;table-layout:auto}
+.data-table td{overflow-wrap:anywhere;vertical-align:middle}
+.data-table td.cell-wrap:last-child{width:auto;min-width:0}
+.data-table .table-actions,.data-table .actions{flex-wrap:wrap;justify-content:flex-start}
+@media (max-width:900px){.table-wrap{overflow-x:auto}}
+/* Pagination attached as table footer, never floating */
+.table-wrap:has(+.pagination){margin-bottom:0;border-bottom:0;
+  border-radius:var(--radius-lg) var(--radius-lg) 0 0}
+.pagination{border:1px solid var(--line);border-top:1px solid var(--line-soft,#e2e8f0);
+  border-radius:0 0 var(--radius-lg) var(--radius-lg);background:var(--surface,#fff);
+  padding:7px 12px;margin:0 0 10px}
