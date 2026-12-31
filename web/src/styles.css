@@ -3104,3 +3104,122 @@ aside nav button.active{background:linear-gradient(90deg,#4F46E5,#7C3AED);color:
   .card,button{transition:none}
   .card:hover,button:hover{transform:none}
 }
+
+/* ==== Settings alignment inch pass 2026-12-31 ====
+   Topbar GO TO label overlapped search icon; settings form rows
+   were uneven (lonely keyword, giant textareas, touching cards). */
+.topbar-search{max-width:320px}
+.topbar-search>.icon{left:12px;top:50%;transform:translateY(-50%)}
+.topbar-search input{padding-left:36px;min-height:40px}
+/* Section rhythm: every card same 16px gap, none touching */
+#settings-business-section,#settings-connection,#settings-team{
+  display:flex;flex-direction:column;gap:16px}
+#settings-business-section>*,#settings-connection>*,#settings-team>*{margin:0}
+#settings-connection>h3{margin:0;font-size:16px}
+#settings-connection>.muted{margin:0;line-height:1.55;overflow-wrap:anywhere}
+.facts-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0}
+#settings-connection .facts-grid{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.fact{padding:13px 15px;border-radius:14px;background:#fff;border:1px solid #E2E8F0;
+  box-shadow:0 1px 2px rgba(15,23,42,.04);min-width:0}
+.fact span{font-size:10.5px;letter-spacing:.09em}
+.fact strong{font-size:13.5px;margin-top:4px;overflow-wrap:anywhere}
+.next-step{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
+.next-step p{margin:0}
+.next-step button{margin-top:4px}
+.demo-details summary{cursor:pointer;font-weight:700;min-height:24px}
+/* Panel head + subheads */
+.settings-head{display:flex;flex-direction:column;gap:3px;margin-bottom:16px}
+.settings-head>strong{font-size:15px}
+.settings-head .muted,.settings-head p.muted{margin:0;font-size:13px;line-height:1.5}
+.settings-subhead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;
+  margin:22px 0 10px;padding-top:18px;border-top:1px solid #E8EDF4}
+.settings-subhead strong{font-size:13.5px}
+.settings-subhead .muted{font-size:12.5px}
+/* Form grid: balanced rows 6+3+3 / 4+8 / 6+6 / 6+6 */
+.settings-form{gap:14px 16px;align-items:start}
+.settings-form .field{gap:6px}
+.settings-form label{font-size:12.5px;font-weight:650;color:var(--ink-2);line-height:1.35}
+.settings-form input,.settings-form select{min-height:42px;height:42px;padding:8px 12px}
+.settings-form textarea{height:92px;min-height:92px;max-height:160px;
+  padding:10px 12px;line-height:1.5;resize:vertical}
+@media (max-width:900px){
+  .settings-form>.field-6,.settings-form>.field-8{grid-column:span 12}
+  .settings-form>.field-3,.settings-form>.field-4{grid-column:span 6}
+  .facts-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #settings-business-section .fact:last-child{grid-column:span 2}
+}
+@media (max-width:640px){
+  .settings-form>.field{grid-column:1/-1}
+  .settings-form textarea{height:84px;min-height:84px}
+}
+/* Opening hours: aligned 2-col grid, inner columns fixed */
+.hours-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0}
+.hours-row{display:grid;grid-template-columns:40px 76px minmax(0,1fr) minmax(0,1fr);
+  align-items:center;gap:10px;margin:0;padding:9px 12px}
+.hours-row>span:first-child{width:auto;font-weight:750}
+.hours-row label{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px}
+.hours-row .time-field{gap:7px;min-width:0}
+.hours-row .time-field span{font-size:11.5px}
+.hours-row input[type="time"]{flex:1;min-width:0;width:auto;min-height:38px;height:38px;padding:6px 8px}
+@media (max-width:1100px){.hours-grid{grid-template-columns:1fr}}
+@media (max-width:480px){
+  .hours-row{grid-template-columns:36px 68px minmax(0,1fr);grid-template-rows:auto auto}
+  .hours-row .time-field:last-child{grid-column:3}
+}
+/* Booking toggles: equal cards + number fields, one row desktop */
+.settings-toggles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0}
+.settings-toggles>label{display:flex;align-items:center;gap:8px;min-height:46px;
+  padding:9px 12px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:12px;
+  font-size:13px;font-weight:650;white-space:nowrap}
+.settings-toggles input[type="number"]{flex:1;min-width:0;width:64px;min-height:34px;height:34px;padding:5px 8px}
+@media (max-width:1100px){.settings-toggles{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:640px){.settings-toggles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* Sticky save bar */
+.settings-savebar{position:sticky;bottom:14px;z-index:6;display:flex;gap:10px;
+  align-items:center;margin:20px 0 0;padding:12px;
+  background:rgba(255,255,255,.92);backdrop-filter:blur(10px);
+  border:1px solid #E2E8F0;border-radius:14px;
+  box-shadow:0 12px 32px -16px rgba(15,23,42,.35)}
+.settings-savebar button{min-height:44px;padding:10px 18px}
+@media (max-width:720px){
+  .settings-savebar{bottom:calc(84px + env(safe-area-inset-bottom));flex-direction:column;align-items:stretch}
+  .settings-savebar button{width:100%}
+}
+/* Connection tab */
+.pin-row{display:grid;grid-template-columns:minmax(220px,320px) auto auto;
+  align-items:end;gap:12px;margin:0}
+.pin-row .field{min-width:0}
+.pin-row input{min-height:42px;height:42px}
+.pin-row button{min-height:42px;padding:9px 16px;white-space:nowrap}
+@media (max-width:640px){.pin-row{grid-template-columns:1fr}.pin-row button{width:100%}}
+.checklist ol{gap:12px}
+.checklist .actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0}
+/* Team tab */
+.team-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
+  gap:6px 14px;margin:0 0 10px;padding:11px 14px}
+.team-row>span:first-child{font-weight:650;overflow-wrap:anywhere;text-transform:none;
+  letter-spacing:0;font-size:13.5px;color:var(--ink)}
+.invite-row{grid-template-columns:minmax(0,1fr) auto auto auto auto}
+.team-invite{align-items:end;gap:14px 16px;margin-top:16px}
+.team-invite>.field-6{grid-column:span 6}
+.team-invite>.field-3{grid-column:span 3}
+.team-invite>button{grid-column:span 3;min-height:42px;height:42px;white-space:nowrap}
+.team-invite input,.team-invite select{min-height:42px;height:42px}
+@media (max-width:900px){
+  .team-invite>.field-6{grid-column:span 12}
+  .team-invite>.field-3,.team-invite>button{grid-column:span 6}
+  .invite-row{grid-template-columns:minmax(0,1fr) auto auto}
+}
+@media (max-width:640px){
+  .team-invite>.field,.team-invite>button{grid-column:1/-1}
+  .invite-row{grid-template-columns:minmax(0,1fr) auto}
+}
+/* Settings pass round 2: sticky bar buttons keep fixed height */
+.settings-savebar button{flex:none;height:44px}
+.pin-row{grid-template-columns:minmax(220px,320px) auto auto;justify-content:start}
+.pin-row button{width:auto;min-width:190px}
+@media (max-width:720px){
+  .settings-savebar{flex-direction:row;align-items:center;padding:10px}
+  .settings-savebar button{flex:1 1 0;width:auto;height:48px;min-height:48px;padding:10px 8px}
+  .pin-row button{width:100%}
+}

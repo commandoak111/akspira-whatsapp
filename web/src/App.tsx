@@ -811,7 +811,6 @@ export default function App() {
             aria-label="New project" onClick={openCreateProject}>+</button>}
         </div>
         <div className="topbar-search">
-          <label className="topbar-label" htmlFor="cmd-search">Go to</label>
           <Icon d={Search} size={16} />
           <input id="cmd-search" type="search" value={cmd} placeholder="Jump to section…"
             aria-label="Jump to a section" role="combobox" aria-expanded={cmdOpen && !!cmd.trim()}
@@ -4315,19 +4314,19 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
         : `Template pack already exists. ${r.note}`);
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Provision failed'); }
   }
-  return (<div className="panel">
-    <strong>Business settings — WhatsApp flow</strong>
-    <span className="muted"> Package: {form.package}
-      {form.planAllowsBooking ? ' (booking/reminders included)' : ' (reply only — booking/reminders need Growth)'}</span>
-    <div className="form-grid">
-      <div className="field field-4"><label htmlFor="settings-business">Business name</label>
+  return (<div className="panel settings-panel">
+    <div className="settings-head"><strong>Business settings — WhatsApp flow</strong>
+    <span className="muted">Package: {form.package}
+      {form.planAllowsBooking ? ' (booking/reminders included)' : ' (reply only — booking/reminders need Growth)'}</span></div>
+    <div className="form-grid settings-form">
+      <div className="field field-6"><label htmlFor="settings-business">Business name</label>
       <input id="settings-business" autoComplete="organization" placeholder="e.g. Sri Dental Care" value={form.businessName} disabled={!isAdmin}
         onChange={(e) => set({ businessName: e.target.value })} /></div>
-      <div className="field field-4"><label htmlFor="settings-language">Chat language</label>
+      <div className="field field-3"><label htmlFor="settings-language">Chat language</label>
       <select id="settings-language" value={form.language} disabled={!isAdmin} onChange={(e) => set({ language: e.target.value as ProjectSettings['language'] })}>
         <option value="tanglish">Tanglish</option><option value="en">English</option><option value="ta">Tamil</option>
       </select></div>
-      <div className="field field-4"><label htmlFor="settings-timezone">Timezone</label>
+      <div className="field field-3"><label htmlFor="settings-timezone">Timezone</label>
       <select id="settings-timezone" value={form.timezone} disabled={!isAdmin}
         onChange={(e) => set({ timezone: e.target.value })}>
         {['Asia/Kolkata','Asia/Colombo','Asia/Dubai','Asia/Singapore','UTC'].map((tz) =>
@@ -4338,23 +4337,24 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
       <div className="field field-4"><label htmlFor="settings-keyword">Human-help keyword</label>
       <input id="settings-keyword" placeholder="e.g. human" value={form.humanHelpKeyword} disabled={!isAdmin}
         onChange={(e) => set({ humanHelpKeyword: e.target.value })} /></div>
-      <div className="field field-wide"><label htmlFor="settings-greeting">Greeting (blank = auto welcome with business name)</label>
-      <textarea id="settings-greeting" placeholder="Vanakkam! Eppadi help pannanum?" rows={2}
-        value={form.greeting} disabled={!isAdmin} onChange={(e) => set({ greeting: e.target.value })} /></div>
-      <div className="field field-wide"><label htmlFor="settings-services">Services &amp; prices (one per line: Name | Price ₹)</label>
-      <textarea id="settings-services" placeholder={'Haircut | 300\nBeard Trim | 150'} rows={5}
-        aria-invalid={!!servicesError}
-        value={servicesText} disabled={!isAdmin} onChange={(e) => setServicesText(e.target.value)} /></div>
       <div className="field field-8"><label htmlFor="settings-location">Location / address</label>
       <input id="settings-location" placeholder="Street, area, city" value={form.location} disabled={!isAdmin}
         onChange={(e) => set({ location: e.target.value })} /></div>
-      <div className="field field-4"><label htmlFor="settings-timings">Timings text (blank = auto from hours)</label>
+      <div className="field field-6"><label htmlFor="settings-greeting">Greeting (blank = auto welcome with business name)</label>
+      <textarea id="settings-greeting" placeholder="Vanakkam! Eppadi help pannanum?" rows={2}
+        value={form.greeting} disabled={!isAdmin} onChange={(e) => set({ greeting: e.target.value })} /></div>
+      <div className="field field-6"><label htmlFor="settings-services">Services &amp; prices (one per line: Name | Price ₹)</label>
+      <textarea id="settings-services" placeholder={'Haircut | 300\nBeard Trim | 150'} rows={5}
+        aria-invalid={!!servicesError}
+        value={servicesText} disabled={!isAdmin} onChange={(e) => setServicesText(e.target.value)} /></div>
+      <div className="field field-6"><label htmlFor="settings-timings">Timings text (blank = auto from hours)</label>
       <input id="settings-timings" placeholder="Open Mon–Sat 10 AM–8 PM" value={form.timingsText} disabled={!isAdmin}
         onChange={(e) => set({ timingsText: e.target.value })} /></div>
-      <div className="field field-8"><label htmlFor="settings-review">Google review link</label>
+      <div className="field field-6"><label htmlFor="settings-review">Google review link</label>
       <input id="settings-review" placeholder="https://…" value={form.reviewLink || ''} disabled={!isAdmin} aria-invalid={reviewLinkInvalid}
         onChange={(e) => set({ reviewLink: e.target.value || null })} /></div>
     </div>
+    <div className="settings-subhead"><strong>Opening hours</strong><span className="muted">Customers see these timings in the WhatsApp flow.</span></div>
     <div className="hours-grid">
       {form.hours.map((h) => (
         <div className="row hours-row" key={h.day}><span>{dayNames[h.day]}</span>
@@ -4372,7 +4372,8 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
     {form.bookingNeedsEnable && !form.bookingEnabled && (
       <p className="error" role="alert">Your {form.package} package includes booking, reminders and reviews,
         but Booking is currently OFF — tick Booking below and Save so customers can book.</p>)}
-    <div className="composer">
+    <div className="settings-subhead"><strong>Booking options</strong></div>
+    <div className="composer settings-toggles">
       <label><input type="checkbox" checked={form.bookingEnabled}
         disabled={!isAdmin || !form.planAllowsBooking}
         onChange={(e) => set({ bookingEnabled: e.target.checked })} /> Booking</label>
@@ -4387,7 +4388,7 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
       <label>Capacity <input id="settings-capacity" type="number" min={1} max={100} value={form.slotCapacity} disabled={!isAdmin}
         onChange={(e) => set({ slotCapacity: Number(e.target.value) })} /></label>
     </div>
-    {isAdmin && <div className="actions">
+    {isAdmin && <div className="actions settings-savebar">
       <button onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save business settings'}</button>
       <button className="ghost" onClick={provisionPack}>Add ready-made templates</button>
     </div>}
@@ -4430,14 +4431,14 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
       await load();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Revoke failed'); }
   }
-  return (<div className="panel">
-    <strong>Team</strong>
-    <span className="muted"> Invite staff as admin or agent. Agents work inbox/bookings; campaigns, exports and billing stay owner/admin.</span>
+  return (<div className="panel settings-panel">
+    <div className="settings-head"><strong>Team</strong>
+    <span className="muted">Invite staff as admin or agent. Agents work inbox/bookings; campaigns, exports and billing stay owner/admin.</span></div>
     {users.map((u) => (
-      <div className="row" key={u.id}><span>{u.email}</span><span>{humanStatus(u.role)}</span></div>
+      <div className="row team-row" key={u.id}><span>{u.email}</span><span>{humanStatus(u.role)}</span></div>
     ))}
     {isAdmin && <div className="form-grid team-invite">
-      <div className="field field-4"><label htmlFor="team-email">Teammate email</label>
+      <div className="field field-6"><label htmlFor="team-email">Teammate email</label>
       <input id="team-email" placeholder="staff@business.in" type="email"
         value={email} onChange={(e) => setEmail(e.target.value)} /></div>
       <div className="field field-3"><label htmlFor="team-role">Teammate role</label>
@@ -4456,7 +4457,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
       }}>Copy invite link</button></div>
       <p>Teammate opens the link, uses the invited email, and sets a password.</p></div>}
     {invites.map((i) => (
-      <div className="row" key={i.id}>
+      <div className="row team-row invite-row" key={i.id}>
         <span>{i.email}</span><span>{humanStatus(i.role)}</span><span>{humanStatus(i.status)}</span>
         <span className="muted">expires {i.expiresAt.slice(0, 10)}</span>
         {isAdmin && i.status === 'pending' && (
@@ -4583,10 +4584,10 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
       <div className="fact"><span>Meta connected</span><strong>{(onboarding?.metaConnected ?? project?.metaConnected) ? 'Yes' : 'No (demo mode)'}</strong></div>
       <div className="fact"><span>Catalogue ID</span><strong>{project?.catalogId || '—'}</strong></div>
     </div>}
-    {isAdmin && <div className="panel">
-      <strong>Connect WhatsApp</strong>
+    {isAdmin && <div className="panel settings-panel">
+      <div className="settings-head"><strong>Connect WhatsApp</strong>
       <p className="muted">Opens Meta's secure connect window. You keep ownership of your number and data.
-        Set a 6-digit PIN for number registration (never stored by Akspira).</p>
+        Set a 6-digit PIN for number registration (never stored by Akspira).</p></div>
       <div className="composer pin-row">
         <div className="field"><label htmlFor="connect-pin">6-digit PIN for number registration</label>
         <input id="connect-pin" type="password" placeholder="6 digits" inputMode="numeric"
