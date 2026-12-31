@@ -3211,3 +3211,8 @@ aside nav button.active{background:linear-gradient(90deg,#4F46E5,#7C3AED);color:
 .saved-reply-manage .row .actions{display:flex;gap:8px;margin-left:auto;flex:none}
 .saved-reply-manage .row .actions .icon-btn{flex:none;width:var(--control-h)}
 .modal-overlay{z-index:120}
+
+/* Settings edit modal: hours rows need full width inside the sheet */
+.modal-sheet .hours-grid{grid-template-columns:1fr}
+.modal-sheet .hours-row{flex-wrap:wrap}
+.customer-assign-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
