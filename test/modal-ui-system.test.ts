@@ -19,7 +19,7 @@ test('modal focus: mount-once effect, danger focuses safe action', () => {
 });
 test('modern primitives: pills, page-head actions, auth split, settings tabs', () => {
   for (const needle of ['function Pill', 'page-head-actions', 'auth-brand', 'settingsTab',
-    'create-panel', 'dashboard-checklist', 'pw-toggle']) assert.ok(app.includes(needle), needle);
+    'discard-confirm', 'dashboard-checklist', 'pw-toggle']) assert.ok(app.includes(needle), needle);
   for (const needle of ['.pill-ok', '.data-table', '.toolbar', '.form-grid', '.thumb'])
     assert.ok(css.includes(needle), needle);
 });

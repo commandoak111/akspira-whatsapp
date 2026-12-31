@@ -92,15 +92,13 @@ test('table actions: winning-specificity horizontal nowrap rule', () => {
   assert.match(tail, /@media \(max-width:760px\)\{[^}]*\.table-actions\{flex-direction:row;flex-wrap:nowrap/);
 });
 
-test('create panels: disclosure chevron; empty states point the right way', () => {
-  assert.match(css, /details\.create-panel>summary::after/);
-  assert.match(css, /details\.create-panel\[open\]>summary::after,details\.panel\[open\]>summary::after\{\s*transform:rotate\(45deg\)\}/);
-  // Create panels render below the list (order:8) — copy must say below.
-  assert.match(css, /\.create-panel\{order:8\}/);
-  assert.match(app, /Open “Add one contact” or “Import contacts \(CSV\)” below/);
-  assert.match(app, /Open “New template” below/);
-  assert.match(app, /Open “New campaign” below/);
-  assert.match(app, /Open “Add product” below/);
+test('no collapsibles: icon opens modal; empty states point to the + icon', () => {
+  assert.doesNotMatch(app, /<details|<summary|create-panel/);
+  assert.doesNotMatch(css, /details\.create-panel|details\.panel>/);
+  assert.match(app, /Tap the \+ icon above to add one contact/);
+  assert.match(app, /Tap the \+ icon above to write one/);
+  assert.match(app, /Tap the \+ icon above to create your first draft/);
+  assert.match(app, /Tap the \+ icon above for your first product/);
   assert.doesNotMatch(app, /Add your first product above/);
   assert.doesNotMatch(app, /Add one above, import your customer list/);
 });

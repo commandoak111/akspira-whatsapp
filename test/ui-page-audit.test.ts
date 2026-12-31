@@ -28,9 +28,10 @@ test('shared pagination on every long list, filters preserved in resetKey', () =
   assert.match(app, /Load more/);
 });
 
-test('long pages shortened: collapsed create panels + settings tabs', () => {
-  assert.match(app, /<details className="panel create-panel" id="add-contact-panel">/);
-  assert.match(app, /<details className="panel create-panel" id="new-template-panel">/);
+test('long pages shortened: icon + modal create (no collapsibles) + settings tabs', () => {
+  assert.doesNotMatch(app, /<details|<summary|create-panel/);
+  assert.match(app, /label="Add contact" onClick=\{\(\) => setAddOpen\(true\)\}/);
+  assert.match(app, /label="New template" onClick=\{\(\) => setCreateOpen\(true\)\}/);
   assert.match(app, /settingsTab === 'business'/);
   assert.match(app, /settingsTab === 'connection'/);
   assert.match(app, /settingsTab === 'team'/);

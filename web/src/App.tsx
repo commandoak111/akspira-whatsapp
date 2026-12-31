@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { api, ApiError, clearSession, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, getStoredSessionState, logout, refreshStoredSession, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type SubscriptionChangeRequest, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type PlatformStatus, type PlatformTenant, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT, SESSION_CHANGED_EVENT, SESSION_EXPIRED_EVENT, type SessionChangedDetail } from './api';
 import { classifyToast, pushToast, toastDurationMs, TOAST_TITLES, type ToastInput, type ToastKind } from './toast';
 import {
@@ -11,7 +12,7 @@ import {
   CircleX, Clock, Copy, CreditCard, Download, Ellipsis, Eye, FileText, Info, LayoutDashboard,
   Megaphone, MessageSquare, Package, PanelRight, Pause, Pencil, Phone, Play, Plus, Receipt,
   LogOut, RefreshCw, ScrollText, Search, Send, Settings, ShieldCheck, Smile, Trash2, TriangleAlert, UserCheck,
-  Users, Workflow, X, Zap, type LucideIcon,
+  Upload, Users, Workflow, X, Zap, type LucideIcon,
 } from 'lucide-react';
 
 const ROUTES = ['dashboard', 'inbox', 'contacts', 'flows', 'bookings', 'campaigns', 'templates', 'products', 'reports', 'billing', 'audit', 'settings', 'root'] as const;
@@ -45,7 +46,7 @@ const ACTION_ICONS = {
   edit: Pencil, trash: Trash2, pause: Pause, play: Play, send: Send, eye: Eye,
   phone: Phone, check: Check, x: X, calendar: CalendarPlus, refresh: RefreshCw,
   ban: Ban, userCheck: UserCheck, copy: Copy, download: Download, plus: Plus,
-  receipt: Receipt, search: Search, smile: Smile, bolt: Zap, panel: PanelRight,
+  receipt: Receipt, search: Search, smile: Smile, bolt: Zap, panel: PanelRight, upload: Upload,
   template: FileText, clock: Clock,
 } as const;
 type ActionIcon = keyof typeof ACTION_ICONS;
@@ -160,12 +161,15 @@ function useHashRoute(): [Route, (r: Route) => void] {
 }
 
 
-/** Original Akspira modal system — every dialog gets the same modern
- *  header (icon tile + title + subtitle + close) and sticky footer
- *  (cancel / primary / danger), body scrolls between them.
- *  Desktop: centred card (sm 400 / md 520 / lg 640). Mobile: bottom sheet
- *  with swipe-down-to-dismiss. Focus trapped + restored, Escape/backdrop
- *  close (blocked while busy), danger opens focused on the safe action. */
+/** Original Akspira modal system — Venue-style dialog on every screen:
+ *  header (icon tile + title + subtitle + close), body form, sticky footer
+ *  (Cancel / Save in .modal-actions). Desktop centred card, mobile bottom
+ *  sheet. Focus trapped + restored.
+ *  Dirty guard (Karuna): typing/selecting anything marks the form dirty;
+ *  backdrop, Escape, swipe-down, header close AND footer Cancel then ask
+ *  "Discard changes?" first — an unfinished process is never lost by an
+ *  accidental close. A clean (untouched) modal closes immediately.
+ *  Busy (saving) blocks every close path. */
 const MODAL_ICONS = {
   default: Info, danger: TriangleAlert, warning: TriangleAlert, success: CircleCheck,
 } as const;
@@ -181,11 +185,26 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
   const closeRef = useRef(onClose); closeRef.current = onClose;
   const busyRef = useRef(busy); busyRef.current = busy;
   const touchY = useRef<number | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const confirmRef = useRef(false);
+  const keepBtnRef = useRef<HTMLButtonElement>(null);
+  const markDirty = () => { if (!dirtyRef.current) { dirtyRef.current = true; setDirty(true); } };
+  const attemptClose = () => {
+    if (busyRef.current) return;
+    if (dirtyRef.current) { confirmRef.current = true; setConfirmDiscard(true); }
+    else closeRef.current();
+  };
+  const attemptRef = useRef(attemptClose); attemptRef.current = attemptClose;
+  useEffect(() => {
+    if (confirmDiscard) keepBtnRef.current?.focus();
+  }, [confirmDiscard]);
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
     const focusables = () => Array.from(panel?.querySelectorAll<HTMLElement>(
-      'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], summary, [tabindex]:not([tabindex="-1"])') || [])
+      'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])') || [])
       .filter((el) => el.offsetParent !== null || el === document.activeElement);
     const safe = panel?.querySelector<HTMLElement>('.modal-actions .ghost:not([disabled])');
     const field = panel?.querySelector<HTMLElement>(
@@ -195,9 +214,15 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !busyRef.current) { e.preventDefault(); closeRef.current(); }
+      if (e.key === 'Escape' && !busyRef.current) {
+        e.preventDefault();
+        if (confirmRef.current) { confirmRef.current = false; setConfirmDiscard(false); }
+        else attemptRef.current();
+      }
       if (e.key === 'Tab') {
-        const items = focusables();
+        const items = confirmRef.current
+          ? Array.from(panel?.querySelectorAll<HTMLElement>('.discard-confirm button:not([disabled])') || [])
+          : focusables();
         if (!items.length) return;
         const firstEl = items[0]; const lastEl = items[items.length - 1];
         if (!panel?.contains(document.activeElement)) {
@@ -215,17 +240,19 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
     // Mount-once: inline onClose arrows must not steal focus mid-typing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  return (
+  // Portal to body: a modal opened inside a sticky/z-index container
+  // (inbox composer) must still paint above the topbar.
+  return createPortal(
     <div className="modal-overlay"
-      onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
+      onMouseDown={(e) => { if (e.target === e.currentTarget) attemptClose(); }}>
       <div ref={panelRef} className={`modal-sheet modal-${size} modal-variant-${variant}`}
-        role={variant === 'danger' ? 'alertdialog' : 'dialog'} aria-modal="true" aria-busy={!!busy}
+        role={variant === 'danger' ? 'alertdialog' : 'dialog'} aria-modal="true" aria-busy={!!busy} data-dirty={dirty || undefined}
         aria-labelledby={titleId} aria-describedby={description ? descId : undefined}>
         <div className="modal-head"
           onTouchStart={(e) => { touchY.current = e.touches[0].clientY; }}
           onTouchEnd={(e) => {
-            if (touchY.current !== null && !busy
-              && e.changedTouches[0].clientY - touchY.current > 80) onClose();
+            if (touchY.current !== null
+              && e.changedTouches[0].clientY - touchY.current > 80) attemptClose();
             touchY.current = null;
           }}>
           <span className="modal-grab" aria-hidden="true" />
@@ -236,13 +263,38 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
             {description && <p id={descId} className="modal-subtitle">{description}</p>}
           </div>
           <button type="button" className="modal-close" aria-label={`Close ${title}`}
-            disabled={busy} onClick={onClose}>
+            disabled={busy} onClick={attemptClose}>
             <Icon d={X} size={15} /></button>
         </div>
-        <div className="modal-body">{children}</div>
+        <div className="modal-body"
+          onInputCapture={markDirty} onChangeCapture={markDirty}
+          onClickCapture={(e) => {
+            // Footer Cancel/Keep/Go-back is a close path too: guard it the
+            // same way instead of letting each screen bypass the check.
+            const btn = (e.target as HTMLElement).closest('.modal-actions .ghost');
+            if (btn && dirtyRef.current && !busyRef.current) {
+              e.preventDefault(); e.stopPropagation();
+              confirmRef.current = true; setConfirmDiscard(true);
+            }
+          }}>{children}</div>
+        {confirmDiscard && (
+          <div className="discard-overlay">
+            <div className="discard-confirm" role="alertdialog" aria-modal="true"
+              aria-labelledby={`${titleId}-discard`}>
+              <strong id={`${titleId}-discard`}>Discard changes?</strong>
+              <p>You have unsaved changes in “{title}”. Closing now will lose them.</p>
+              <div className="modal-actions discard-actions">
+                <button type="button" ref={keepBtnRef} className="ghost"
+                  onClick={() => { confirmRef.current = false; setConfirmDiscard(false); }}>
+                  Keep editing</button>
+                <button type="button" className="danger-btn"
+                  onClick={() => { confirmRef.current = false; setConfirmDiscard(false); closeRef.current(); }}>
+                  Discard</button>
+              </div>
+            </div>
+          </div>)}
       </div>
-    </div>
-  );
+    </div>, document.body);
 }
 
 function FieldError(_props: { id: string; message: string }) {
@@ -1444,8 +1496,8 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
             </li>);
           return <>
             {pending.length > 0 && <ol>{pending.map(render)}</ol>}
-            {done.length > 0 && <details className="done-steps">
-              <summary>{done.length} done — show</summary><ol>{done.map(render)}</ol></details>}
+            {done.length > 0 && <div className="done-steps">
+              <strong>{done.length} done</strong><ol>{done.map(render)}</ol></div>}
           </>;
         })()}
       </div>
@@ -1467,7 +1519,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
     {isAdmin && (data?.billingAlerts || []).map((a, i) => (
       <div key={i} className={a.severity === 'critical' ? 'error error-banner' : 'panel next-step'} role={a.severity === 'critical' ? 'alert' : undefined}><span>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</span></div>
     ))}
-    {isOwner && project && <details className="panel demo-details"><summary>Demo data</summary><DemoSeedPanel project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} /></details>}
+    {isOwner && project && <DemoSeedPanel project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} />}
     {false && isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
   </>);
 }
@@ -1533,7 +1585,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   const searchRef = useRef<HTMLInputElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1360);
   const [showEmoji, setShowEmoji] = useState(false);
-  const [tplOpen, setTplOpen] = useState<boolean | null>(null);
+  const [tplOpen, setTplOpen] = useState(false);
+  const [repliesOpen, setRepliesOpen] = useState(false);
   const [listLimit, setListLimit] = useState(25);
   const [newConvOpen, setNewConvOpen] = useState(false);
   const [ncSearch, setNcSearch] = useState('');
@@ -1884,7 +1937,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   const msgTime = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
   const ticks = (st: string) => st === 'read' ? '✓✓' : st === 'delivered' ? '✓✓' : st === 'failed' ? '!' : '✓';
   const unreadTotal = visibleConvs.reduce((n, c) => n + c.unreadCount, 0);
-  const tplShown = tplOpen ?? (!!conv && !conv.windowOpen);
+  const tplShown = tplOpen;
   return (<section className={`inbox-page ${selected ? 'has-thread' : ''}`}
     onKeyDown={(e) => {
       const t = e.target as HTMLElement;
@@ -2108,8 +2161,12 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                   onClick={() => insertSaved(r.text)}>{r.label}</button>
               ))}
             </div>
-            <details>
-              <summary title="Add / manage saved replies">＋ Manage</summary>
+            <IconBtn icon="plus" label="Add / manage saved replies" onClick={() => setRepliesOpen(true)} />
+            {repliesOpen && (
+              <Modal icon={Zap} size="lg" title="Saved replies" busy={replyBusy}
+                description="Tap a reply chip to insert it into your draft — never auto-sent. Add new replies for your whole team here."
+                onClose={() => setRepliesOpen(false)}>
+                <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveCustom(); }}>
               {repliesOffline && (
                 <p className="muted" role="status">Team saved replies could not be loaded —
                   showing this browser's replies. New ones stay in this browser until the
@@ -2123,9 +2180,6 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                 <input id="saved-reply-text" placeholder="Tanglish text…" maxLength={2000}
                   value={newReply.text}
                   onChange={(e) => setNewReply({ ...newReply, text: e.target.value })} /></div>
-                <button type="button" className="ghost"
-                  disabled={!newReply.label.trim() || !newReply.text.trim() || replyBusy}
-                  onClick={() => void saveCustom()}>{replyBusy ? 'Saving…' : 'Save reply'}</button>
               </div>
               {serverReplies && serverReplies.length > 0 && (
                 <div className="saved-reply-manage">
@@ -2155,7 +2209,15 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                       localStorage.setItem(SAVED_REPLIES_KEY, JSON.stringify(next));
                     }}>✕ {r.label}</button>))}
               </div>}
-            </details>
+                              <div className="modal-actions">
+                    <button type="button" className="ghost" disabled={replyBusy}
+                      onClick={() => setRepliesOpen(false)}>Cancel</button>
+                    <button type="submit"
+                      disabled={!newReply.label.trim() || !newReply.text.trim() || replyBusy}>
+                      {replyBusy ? 'Saving…' : 'Save reply'}</button>
+                  </div>
+                </form>
+              </Modal>)}
             {editingReply && (
               <Modal icon={MessageSquare} title={`Edit saved reply — ${editingReply.label}`} busy={replyBusy}
                 description="This changes the reply for your whole team. It is only inserted into drafts — never auto-sent."
@@ -2207,8 +2269,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
               aria-pressed={showEmoji} onClick={() => setShowEmoji(!showEmoji)}>
               <Icon d={ACTION_ICONS.smile} size={18} /></button>
             <button type="button" className="composer-icon" aria-label="Send approved template"
-              title="Approved template (works outside 24h window)" aria-pressed={tplShown}
-              onClick={() => setTplOpen(!tplShown)}>
+              title="Send approved template (works outside 24h window)" aria-haspopup="dialog"
+              onClick={() => setTplOpen(true)}>
               <Icon d={ACTION_ICONS.template} size={17} /></button>
             <textarea id="inbox-reply" ref={replyRef} rows={1}
               aria-label={`Reply to ${conv.contactName || `+${conv.contactWaId}`}`}
@@ -2224,10 +2286,17 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
             </button>
           </div>
           </div>
-          {tplShown && <details className="panel template-send" open>
-            <summary><strong>Send approved template</strong>
-              <span className="muted"> Works outside the 24-hour window.</span></summary>
-            <p className="muted">Fill each value — preview shows exactly what the customer gets.</p>
+          {tplShown && (
+            <Modal icon={FileText} size="lg" title="Send approved template" busy={busy}
+              description="Works outside the 24-hour window. Fill each value — preview shows exactly what the customer gets."
+              onClose={() => setTplOpen(false)}>
+              <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void act(async () => {
+                await api(`/conversations/${conv.id}/template`, {
+                  method: 'POST', body: { templateId: tpl.templateId, params: tplLabels.map((_, i) => (tpl.params[i] || '').trim()) },
+                });
+                setTplDrafts((d) => ({ ...d, [conv.id]: { templateId: '', params: [] } }));
+                setTplOpen(false);
+              }, 'Template sent. Bot paused for this thread.'); }}>
             <div className="field">
               <label htmlFor="inbox-template">Approved template</label>
               <select id="inbox-template" value={tpl.templateId}
@@ -2249,16 +2318,14 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
               ))}
               <TemplateBubble body={chosenTpl.body} values={tpl.params} labels={tplLabels} />
             </>}
-            <div className="actions">
-              <button disabled={!tplParamsOk || !conv.contactOptedIn || busy} onClick={() => act(async () => {
-                await api(`/conversations/${conv.id}/template`, {
-                  method: 'POST', body: { templateId: tpl.templateId, params: tplLabels.map((_, i) => (tpl.params[i] || '').trim()) },
-                });
-                setTplDrafts((d) => ({ ...d, [conv.id]: { templateId: '', params: [] } }));
-              }, 'Template sent. Bot paused for this thread.')}>Send template</button>
-            </div>
             {templates.length === 0 && <p className="muted">No approved templates for this project yet — submit the template pack in Templates and wait for Meta approval.</p>}
-          </details>}
+            <div className="modal-actions">
+              <button type="button" className="ghost" disabled={busy}
+                onClick={() => setTplOpen(false)}>Cancel</button>
+              <button type="submit" disabled={!tplParamsOk || !conv.contactOptedIn || busy}>Send template</button>
+            </div>
+                        </form>
+            </Modal>)}
         </>}
     </section>
     {conv && detailsOpen && (
@@ -2332,6 +2399,8 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const [editForm, setEditForm] = useState({ name: '', tags: '' });
   const [editBusy, setEditBusy] = useState(false);
   const [rowBusy, setRowBusy] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   async function previewImport() {
     setImporting(true); setReport(null);
     try {
@@ -2379,6 +2448,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
       } });
       setMsg('Contact saved.');
       setAddForm({ name: '', phone: '', tags: '', consent: false });
+      setAddOpen(false);
       reload();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not add contact'); }
     finally { setAddBusy(false); }
@@ -2412,12 +2482,17 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
       || c.tags.join(' ').toLowerCase().includes(needle)));
   const pg = usePagination(rowsAll.length, 10, `${projectId}|${search}|${tagFilter}`);
   const rows = rowsAll.slice(pg.start, pg.end);
-  return (<><PageHead route="contacts" projectName={projectName} actions={
-      <button className="btn-with-icon" onClick={() => { const d = document.getElementById('add-contact-panel') as HTMLDetailsElement | null; if (d) d.open = true; document.getElementById('add-contact-name')?.focus(); }}><Icon d={ACTION_ICONS.plus} size={14} />Add contact</button>} />
+  return (<><PageHead route="contacts" projectName={projectName} actions={<>
+      <IconBtn icon="upload" label="Import contacts (CSV)" onClick={() => setImportOpen(true)} />
+      <IconBtn icon="plus" tone="primary" label="Add contact" onClick={() => setAddOpen(true)} />
+    </>} />
     <ErrorBanner message={error} onRetry={reload} />
-    <details className="panel create-panel" id="add-contact-panel"><summary>Add one contact</summary>
-      <span className="muted"> Counter/walk-in customer — no CSV needed.</span>
-      <div className="form-grid">
+    {addOpen && (
+      <Modal icon={Users} size="lg" title="Add contact" busy={addBusy}
+        description="Counter / walk-in customer — no CSV needed. Only add people who agreed to WhatsApp messages from your business."
+        onClose={() => setAddOpen(false)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void addContact(); }}>
+<div className="form-grid">
         <div className="field field-4"><label htmlFor="add-contact-name">Customer name</label>
         <input id="add-contact-name" placeholder="e.g. Priya Sharma" autoComplete="name" value={addForm.name}
           onChange={(e) => setAddForm({ ...addForm, name: e.target.value })} /></div>
@@ -2430,22 +2505,31 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
         <label className="check-field field-8"><input type="checkbox" checked={addForm.consent}
           onChange={(e) => setAddForm({ ...addForm, consent: e.target.checked })} />
           They agreed to WhatsApp messages from us</label>
-        <button className="field-4" onClick={addContact} disabled={addBusy || !addForm.phone.trim()}>
-          {addBusy ? 'Saving…' : 'Add contact'}</button>
       </div>
-    </details>
-    <details className="panel create-panel"><summary>Import contacts (CSV)</summary>
-      <span className="muted"> One customer per line: name, phone, tags. Only import people who agreed to receive WhatsApp messages from your business — anyone who replies STOP is opted out automatically.</span>
+              <div className="modal-actions">
+            <button type="button" className="ghost" disabled={addBusy}
+              onClick={() => setAddOpen(false)}>Cancel</button>
+            <button type="submit" disabled={addBusy || !addForm.phone.trim()}>
+              {addBusy ? 'Saving…' : 'Add contact'}</button>
+          </div>
+        </form>
+      </Modal>)}
+    {importOpen && (
+      <Modal key={report ? 'imported' : 'import'} icon={Upload} size="lg" title="Import contacts (CSV)" busy={importing}
+        description="One customer per line: name, phone, tags. Only import people who agreed to receive WhatsApp messages — anyone who replies STOP is opted out automatically."
+        onClose={() => setImportOpen(false)}>
       {!isAdmin && <p className="muted">Bulk import is owner/admin only. You can still add one contact above.</p>}
       <label htmlFor="contacts-csv" className="field-label">CSV data</label>
       <textarea id="contacts-csv" value={csv} disabled={!isAdmin}
         onChange={(e) => { setCsv(e.target.value); setPreview(null); }} rows={4} />
-      <div className="actions">
-        <label htmlFor="contacts-file">Or choose a .csv file
+      <label htmlFor="contacts-file" className="field-label import-file">Or choose a .csv file
           <input id="contacts-file" type="file" accept=".csv,text/csv,text/plain" onChange={(e) => {
             const f = e.target.files?.[0];
             if (f) void f.text().then((t) => { setCsv(t); setPreview(null); setMsg(`Loaded ${f.name} — check it, then Preview import.`); });
           }} /></label>
+      <div className="modal-actions import-actions">
+        <button type="button" className="ghost" disabled={importing}
+          onClick={() => setImportOpen(false)}>Cancel</button>
         <button onClick={previewImport} disabled={!isAdmin || importing || !csv.trim()}>
           {importing ? 'Checking…' : '1. Preview import (dry run)'}</button>
         <button onClick={importCsv}
@@ -2468,7 +2552,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
           {importErrors(preview.report, 'will not be imported — fix them, then preview again')}
         </div>)}
       {report && importErrors(report, 'not imported — fix and re-import only these')}
-    </details>
+          </Modal>)}
     <div className="toolbar">
       <div className="field toolbar-search"><label htmlFor="contacts-search">Search contacts</label>
       <input id="contacts-search" type="search" placeholder="Name, phone number or tag…"
@@ -2502,7 +2586,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
     </DataTable>)}
     {!loading && data && data.length === 0 && (
       <EmptyState title="No contacts yet">
-        Open “Add one contact” or “Import contacts (CSV)” below, or wait —
+        Tap the + icon above to add one contact, or the import icon for CSV — or wait:
         anyone who messages your WhatsApp number is saved here automatically.
       </EmptyState>)}
     <Pagination total={rowsAll.length} {...pg} sizes={[10, 25, 50]} label="contacts" />
@@ -2591,6 +2675,7 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
   const [msg, setMsg] = useMsgToast();
   const [busy, setBusy] = useState(false);
   const [presetTarget, setPresetTarget] = useState<(typeof FLOW_PRESETS)[number] | null>(null);
+  const [presetOpen, setPresetOpen] = useState(false);
 
   const loadSettings = () => {
     if (!projectId) return;
@@ -2680,33 +2765,38 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
   const humanKw = settings?.humanHelpKeyword || 'human';
   const quickButtons = ['hi', 'Price List', 'Book Appointment', 'Location & Timings', humanKw];
 
-  return (<><PageHead route="flows" projectName={projectName} />
+  return (<><PageHead route="flows" projectName={projectName} actions={
+      <IconBtn icon="bolt" tone="primary" label="Start from a preset" onClick={() => setPresetOpen(true)} />} />
     <ErrorBanner message={error || settingsError} onRetry={() => { reload(); loadSettings(); }} />
 
-    <details className="panel"><summary>Start from a preset</summary>
-      <span className="muted"> One tap fills services, greeting, hours and slots for your business type.
-        Your business name, location and review link stay untouched; edit prices afterwards in Settings.</span>
+    {presetOpen && (
+      <Modal icon={Workflow} size="lg" title="Start from a preset" busy={busy}
+        description="One tap fills services, greeting, hours and slots for your business type. Business name, location and review link stay untouched; edit prices afterwards in Settings."
+        onClose={() => setPresetOpen(false)}>
       <div className="preset-grid">
         {FLOW_PRESETS.map((preset) => (
           <button key={preset.id} type="button" className="preset-card" disabled={!isAdmin || !projectId || busy}
             aria-label={`Apply ${preset.label} preset`}
-            onClick={() => setPresetTarget(preset)}>
+            onClick={() => { setPresetOpen(false); setPresetTarget(preset); }}>
             <strong>{preset.label}</strong><span>{preset.blurb}</span>
           </button>))}
       </div>
       {!isAdmin && <p className="muted">Presets change business settings, so only the workspace owner/admin can apply them.</p>}
-    </details>
-
+            <div className="modal-actions">
+          <button type="button" className="ghost" disabled={busy}
+            onClick={() => setPresetOpen(false)}>Cancel</button>
+        </div>
+      </Modal>)}
     {settings && (
-      <details className="panel checklist" open={blockers.length > 0}>
-        <summary>Flow check — {blockers.length === 0 ? 'ready for customers ✓' : `${blockers.length} thing${blockers.length === 1 ? '' : 's'} to fix first`}</summary>
+      <div className="panel checklist">
+        <strong>Flow check — {blockers.length === 0 ? 'ready for customers ✓' : `${blockers.length} thing${blockers.length === 1 ? '' : 's'} to fix first`}</strong>
         <ol className="checklist-grid">{checks.map((c) => (
           <li key={c.label} className={c.ok ? 'done' : ''}>
             <span className="check" aria-hidden="true">{c.ok ? '✓' : c.warn ? '○' : '!'}</span>
             <span className="step-text"><strong>{c.label}</strong>
               {!c.ok && <span className="muted">{c.fix}</span>}</span>
           </li>))}</ol>
-      </details>)}
+      </div>)}
 
     {!loading && contacts && contacts.length === 0 && (
       <EmptyState title="Add a contact first">
@@ -2792,6 +2882,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
   const [busy, setBusy] = useState('');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [createOpen, setCreateOpen] = useState(false);
   const visibleAll = rows.filter((t) => (statusFilter === 'all' || t.status === statusFilter)
     && (!query.trim() || `${t.name} ${t.category} ${t.body}`.toLowerCase().includes(query.trim().toLowerCase())));
   const pg = usePagination(visibleAll.length, 5, `${projectId}|${query}|${statusFilter}`);
@@ -2832,6 +2923,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
       } });
       setMsg('Template created as pending — submit it to Meta for approval before sending.');
       setForm({ name: '', category: 'utility', body: '', language: 'en' }); setLabelText('');
+      setCreateOpen(false);
       reload();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Create failed'); }
     finally { setBusy(''); }
@@ -2840,15 +2932,18 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     setForm({ name: `${t.name}_v2`.slice(0, 60), category: t.category, body: t.body, language: t.language || 'en' });
     setLabelText((t.paramLabels || []).join(' | '));
     setMsg(`Copied “${t.name}” into the form as ${t.name}_v2 — fix the wording, then Create and submit again.`);
-    { const d=document.getElementById('new-template-panel') as HTMLDetailsElement|null; if(d)d.open=true; document.getElementById('tpl-name')?.focus(); };
+    setCreateOpen(true);
   }
   return (<><PageHead route="templates" projectName={projectName} actions={<>
       <button className="ghost btn-with-icon" onClick={sync} disabled={!!busy}><Icon d={ACTION_ICONS.refresh} size={14} />{busy === 'sync' ? 'Syncing…' : 'Sync from Meta'}</button>
-      {isAdmin && <button className="btn-with-icon" onClick={() => { const d=document.getElementById('new-template-panel') as HTMLDetailsElement|null; if(d)d.open=true; document.getElementById('tpl-name')?.focus(); }}><Icon d={ACTION_ICONS.plus} size={14} />New template</button>}
+      {isAdmin && <IconBtn icon="plus" tone="primary" label="New template" onClick={() => setCreateOpen(true)} />}
     </>} />
     <ErrorBanner message={error} onRetry={reload} />
-    {isAdmin && <details className="panel create-panel" id="new-template-panel"><summary>New template</summary>
-      <span className="muted"> Status is set by Meta approval — it starts pending, never self-approved.</span>
+    {isAdmin && createOpen && (
+      <Modal icon={FileText} size="lg" title="New template" busy={busy === 'create'}
+        description="Status is set by Meta approval — it starts pending, never self-approved."
+        onClose={() => setCreateOpen(false)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void create(); }}>
       <div className="form-grid">
         <div className="field field-4"><label htmlFor="tpl-name">Template name (lowercase_with_underscores)</label>
         <input id="tpl-name" placeholder="name_like_this" value={form.name} aria-invalid={!!nameError}
@@ -2880,9 +2975,14 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
         <p className="muted">{formLabels.map((l, i) => `{{${i + 1}}} = ${labelText.split('|')[i]?.trim() || l}`).join(' · ')}</p>
       </>}
       <TemplateBubble body={form.body} labels={formLabels} />
-      <div className="actions"><button onClick={create} disabled={!!busy} aria-disabled={!canCreate}>
-        {busy === 'create' ? 'Creating…' : 'Create template'}</button></div>
-    </details>}
+              <div className="modal-actions">
+            <button type="button" className="ghost" disabled={!!busy}
+              onClick={() => setCreateOpen(false)}>Cancel</button>
+            <button type="submit" disabled={!!busy} aria-disabled={!canCreate}>
+              {busy === 'create' ? 'Creating…' : 'Create template'}</button>
+          </div>
+        </form>
+      </Modal>)}
     <div className="toolbar">
       <div className="field toolbar-search"><label htmlFor="tpl-search">Search templates</label>
         <input id="tpl-search" type="search" placeholder="Name, category or message…" value={query}
@@ -2922,7 +3022,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No templates yet for this project">
         {isAdmin
-          ? 'Open “New template” below to write one, or use “Add ready-made templates” above for confirmation, reminder, review and offer templates — then submit each to Meta for approval.'
+          ? 'Tap the + icon above to write one, or use “Add ready-made templates” above for confirmation, reminder, review and offer templates — then submit each to Meta for approval.'
           : 'Ask your workspace owner/admin to set up the template pack.'}
       </EmptyState>)}
   </>);
@@ -2954,6 +3054,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [campQuery, setCampQuery] = useState('');
   const [campStatus, setCampStatus] = useState('all');
+  const [createOpen, setCreateOpen] = useState(false);
 
   const chosen = projectTemplates.find((t) => t.id === form.templateId);
   const chosenLabels = labelsFor(chosen);
@@ -3029,6 +3130,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
       } });
       setMsg('Campaign created as draft — use Preview to check recipients and cost before sending.');
       setForm({ name: '', templateId: '', audienceTag: '' }); setParams([]);
+      setCreateOpen(false);
       reload();
     } catch (e) { setFormError(e instanceof Error ? e.message : 'Create failed'); }
     finally { setBusy(''); }
@@ -3074,10 +3176,14 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
   const pagedCampaigns = visibleCampaigns.slice(pg.start, pg.end);
   const confirmPreview = confirming?.preview;
   const confirmCanSend = !!confirmPreview && confirmPreview.canSend && !confirmBusy;
-  return (<><PageHead route="campaigns" projectName={projectName} />
+  return (<><PageHead route="campaigns" projectName={projectName} actions={isAdmin
+      ? <IconBtn icon="plus" tone="primary" label="New campaign" onClick={() => setCreateOpen(true)} /> : undefined} />
     <ErrorBanner message={error} onRetry={reload} />
-    {isAdmin && <details className="panel create-panel"><summary>New campaign</summary>
-      <span className="muted"> Tokens {'{{name}}'} and {'{{business}}'} fill per customer.</span>
+    {isAdmin && createOpen && (
+      <Modal icon={Megaphone} size="lg" title="New campaign" busy={busy === 'create'}
+        description="Tokens {{name}} and {{business}} fill per customer. Created as a draft — Preview checks recipients and cost before sending."
+        onClose={() => setCreateOpen(false)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void create(); }}>
       <div className="form-grid">
         <div className="field field-4"><label htmlFor="camp-name">Campaign name</label>
         <input id="camp-name" placeholder="e.g. Diwali offer" value={form.name}
@@ -3127,16 +3233,19 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
             </>}
       </div>}
       <FieldError id="camp-form-error" message={formError} />
-      <div className="actions">
-        <button onClick={create} disabled={!form.name.trim() || !form.templateId || !paramsOk || busy === 'create'}>
-          {busy === 'create' ? 'Creating…' : 'Create draft'}</button>
-      </div>
       {projectTemplates.length === 0 && <p className="muted">No templates yet — create and get one approved on the Templates page first.</p>}
       <div className="field test-number-field">
         <label htmlFor="camp-test-number">Your own WhatsApp number for test-send</label>
         <input id="camp-test-number" placeholder="91…" inputMode="tel" value={testWaId} onChange={(e) => setTestWaId(e.target.value)} />
       </div>
-      <p className="muted">Tip: use “Test to my number” on a campaign to see the exact message on your own phone before sending to customers.</p></details>}
+      <p className="muted">Tip: use “Test to my number” on a campaign to see the exact message on your own phone before sending to customers.</p>          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={busy === 'create'}
+              onClick={() => setCreateOpen(false)}>Cancel</button>
+            <button type="submit" disabled={!form.name.trim() || !form.templateId || !paramsOk || busy === 'create'}>
+              {busy === 'create' ? 'Creating…' : 'Create draft'}</button>
+          </div>
+        </form>
+      </Modal>)}
     {preview && <div className="panel"><strong>Preview — {preview.template.name} ({humanStatus(preview.template.status)})</strong>
       {costBlock(preview)}
       {preview.sample.map((x) => <div className="row" key={x.contactId}><span>{x.name || `+${x.waId}`}</span>
@@ -3200,7 +3309,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No campaigns yet for this project">
         {isAdmin
-          ? 'Open “New campaign” below to create your first draft. Campaigns send an approved template to opted-in contacts only, and the wallet balance is checked before anything goes out.'
+          ? 'Tap the + icon above to create your first draft. Campaigns send an approved template to opted-in contacts only, and the wallet balance is checked before anything goes out.'
           : 'Campaigns send an approved template to opted-in contacts only. Ask your workspace owner/admin to create the first one.'}
       </EmptyState>)}
     {confirming && (
@@ -3258,6 +3367,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
     description: string; imageUrl: string; availability: string; active: boolean } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [query, setQuery] = useState('');
+  const [createOpen, setCreateOpen] = useState(false);
   const visibleAll = (data || []).filter((x) => !query.trim() || `${x.name} ${x.retailerId} ${x.description || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
   const pg = usePagination(visibleAll.length, 10, `${projectId}|${query}`);
   const visibleProducts = visibleAll.slice(pg.start, pg.end);
@@ -3290,6 +3400,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
       } });
       setMsg('Product added. Sync to Meta catalogue to show it on WhatsApp.');
       setForm({ retailerId: '', name: '', price: '', description: '', imageUrl: '' });
+      setCreateOpen(false);
       refreshAll();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Create failed'); }
     finally { setBusy(false); }
@@ -3334,6 +3445,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   return (<><PageHead route="products" projectName={projectName} actions={isAdmin ? <>
       <button className="ghost btn-with-icon" onClick={() => void catalogAct('pull')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.download} size={14} />Pull status</button>
       <button className="btn-with-icon" onClick={() => void catalogAct('sync')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.refresh} size={14} />Sync to Meta</button>
+      <IconBtn icon="plus" tone="primary" label="Add product" onClick={() => setCreateOpen(true)} />
     </> : undefined} />
     <ErrorBanner message={error} onRetry={reload} />
     {readiness && (
@@ -3345,17 +3457,21 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
           {' '}· WhatsApp {readiness.metaConnected ? 'connected' : 'not connected (mock mode)'}</span>
         {readiness.issues.length === 0
           ? <p className="muted">Everything looks complete — sync to Meta catalogue to publish.</p>
-          : <details className="readiness-details"><summary>{readiness.issues.length} thing{readiness.issues.length === 1 ? '' : 's'} to fix — show</summary><ol>{readiness.issues.map((issue, i) => (
+          : <div className="readiness-details"><strong>{readiness.issues.length} thing{readiness.issues.length === 1 ? '' : 's'} to fix</strong><ol>{readiness.issues.map((issue, i) => (
               <li key={`${issue.code}-${issue.productId || i}`}>
                 <span className="check" aria-hidden="true">{issue.severity === 'error' ? '!' : '○'}</span>
                 <span className="step-text">
                   <strong>{issue.severity === 'error' ? 'Fix first' : 'Improve'}</strong>
                   <span className="muted">{issue.message}</span>
                 </span>
-              </li>))}</ol></details>}
+              </li>))}</ol></div>}
       </div>)}
-    {isAdmin ? (
-    <details className="panel create-panel"><summary>Add product</summary>
+    {isAdmin ? (<>
+    {createOpen && (
+      <Modal icon={Package} size="lg" title="Add product" busy={busy}
+        description="SKU, name and price customers will see in WhatsApp. Sync to Meta catalogue after adding to publish it."
+        onClose={() => setCreateOpen(false)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void create(); }}>
       <div className="form-grid">
         <div className="field field-3"><label htmlFor="product-sku">SKU (retailer id)</label>
         <input id="product-sku" placeholder="e.g. dental-cleaning" value={form.retailerId} onChange={(e) => setForm({ ...form, retailerId: e.target.value })} /></div>
@@ -3370,14 +3486,17 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
         <input id="product-image" placeholder="https://…" value={form.imageUrl}
           aria-invalid={imageInvalid} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} /></div>
       </div>
-      <div className="actions">
-        <button onClick={() => void create()} disabled={busy}>
-          {busy ? 'Working…' : 'Add product'}</button>
-      </div>
+
+          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={busy}
+              onClick={() => setCreateOpen(false)}>Cancel</button>
+            <button type="submit" disabled={busy}>{busy ? 'Working…' : 'Add product'}</button>
+          </div>
+        </form>
+      </Modal>)}
       {report && <p className="muted">Sync: {Object.entries(report.byStatus).map(([k, v]) => `${k}=${v}`).join(' · ')}
         {report.lastSyncedAt ? ` · last ${report.lastSyncedAt}` : ''}</p>}
-      </details>
-    ) : (
+    </>) : (
     <div className="panel">
       <strong>Products are managed by your workspace owner/admin</strong>
       <p className="muted">You can view the catalogue and its readiness here. Adding, editing,
@@ -3420,7 +3539,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
     {!loading && data && data.length === 0 && (
       <EmptyState title="No products yet">
         {isAdmin
-          ? 'Open “Add product” below for your first product (SKU, name, price), then "Sync to Meta" above so customers can see it in WhatsApp.'
+          ? 'Tap the + icon above for your first product (SKU, name, price), then "Sync to Meta" so customers can see it in WhatsApp.'
           : 'Your owner/admin has not added products yet. Once added and synced, customers can browse them in WhatsApp.'}
       </EmptyState>)}
     {editing && (
@@ -4184,11 +4303,12 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
         </span>
       : <span className="muted">—</span>}</td>
   </tr>;
-  return (<><PageHead route="bookings" projectName={projectName} />
+  return (<><PageHead route="bookings" projectName={projectName} actions={
+      <IconBtn icon="plus" tone="primary" label="Add booking" onClick={() => { setCreating(true); setCreateError(''); }} />} />
     <ErrorBanner message={error} onRetry={() => void load()} />
     {readiness.length > 0
-      ? <details className="panel readiness"><summary>⚠ Reminder readiness — {readiness.length} issue{readiness.length === 1 ? '' : 's'}</summary>
-          <ul>{readiness.map((r, i) => <li key={i}>{r}</li>)}</ul></details>
+      ? <div className="panel readiness"><strong>⚠ Reminder readiness — {readiness.length} issue{readiness.length === 1 ? '' : 's'}</strong>
+          <ul>{readiness.map((r, i) => <li key={i}>{r}</li>)}</ul></div>
       : settings && <p className="muted">✓ Reminder readiness: reminders on, template approved{wallet ? `, wallet ${rs(wallet.balancePaise)}` : ''}.</p>}
     <div className="booking-toolbar">
       <div className="segmented booking-filter" role="group" aria-label="Booking status filter">
@@ -4203,8 +4323,6 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
       <span className="muted toolbar-count">{visible.length} booking{visible.length === 1 ? '' : 's'}</span>
       <span className="booking-toolbar-actions">
         <IconBtn icon="refresh" label="Refresh bookings" onClick={() => void load()} />
-        <button className="btn-with-icon" onClick={() => { setCreating(true); setCreateError(''); }}>
-          <Icon d={ACTION_ICONS.plus} size={14} /> Add booking</button>
       </span>
     </div>
     {loading && rows.length === 0 && <SkeletonRows />}
@@ -4220,7 +4338,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
     {!loading && visible.length === 0 && (
       <EmptyState title={search ? 'No bookings match your search' : `No ${filter} bookings for this project`}
         action={search ? <button className="ghost mini" onClick={() => setSearch('')}>Clear search</button>
-          : <button className="mini" onClick={() => setCreating(true)}>+ Add booking</button>}>
+          : <IconBtn icon="plus" tone="primary" label="Add booking" onClick={() => { setCreating(true); setCreateError(''); }} />}>
         {filter === 'confirmed' && !search
           ? 'When a customer books on WhatsApp, the appointment appears here — or add a phone/walk-in booking yourself. Check booking is enabled in Settings and your opening hours are set.'
           : 'Bookings in this state will appear here.'}
@@ -4460,6 +4578,8 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
   const [role, setRole] = useState<'admin' | 'agent'>('agent');
   const [msg, setMsg] = useMsgToast();
   const [lastToken, setLastToken] = useState('');
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteBusy, setInviteBusy] = useState(false);
   async function load() {
     try {
       setUsers(await api<User[]>('/users'));
@@ -4471,14 +4591,17 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       validationToast('Enter a valid teammate email address.', 'team-email'); return;
     }
+    setInviteBusy(true);
     try {
       const r = await api<{ invite: UserInvite; inviteToken: string; note: string }>(
         '/users/invites', { method: 'POST', body: { email, role } });
       setLastToken(r.inviteToken);
+      setInviteOpen(false);
       setMsg(r.note || `Invite created for ${r.invite.email}. Copy the invite link below — shown once, expires in 7 days.`);
       setEmail('');
       await load();
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Invite failed'); }
+    finally { setInviteBusy(false); }
   }
   async function revoke(id: string) {
     try {
@@ -4493,7 +4616,15 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
     {users.map((u) => (
       <div className="row team-row" key={u.id}><span>{u.email}</span><span>{humanStatus(u.role)}</span></div>
     ))}
-    {isAdmin && <div className="form-grid team-invite">
+    {isAdmin && <div className="team-actions">
+      <IconBtn icon="plus" tone="primary" label="Invite teammate" onClick={() => setInviteOpen(true)} />
+    </div>}
+    {isAdmin && inviteOpen && (
+      <Modal icon={Users} title="Invite teammate" busy={inviteBusy}
+        description="Agents work inbox/bookings; campaigns, exports and billing stay owner/admin. The invite link is shown once and expires in 7 days."
+        onClose={() => setInviteOpen(false)}>
+        <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void invite(); }}>
+          <div className="form-grid team-invite">
       <div className="field field-6"><label htmlFor="team-email">Teammate email</label>
       <input id="team-email" placeholder="staff@business.in" type="email"
         value={email} onChange={(e) => setEmail(e.target.value)} /></div>
@@ -4503,8 +4634,15 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
         <option value="agent">Agent</option>
         <option value="admin">Admin</option>
       </select></div>
-      <button onClick={invite}>Invite teammate</button>
-    </div>}
+              </div>
+          <div className="modal-actions">
+            <button type="button" className="ghost" disabled={inviteBusy}
+              onClick={() => setInviteOpen(false)}>Cancel</button>
+            <button type="submit" disabled={inviteBusy || !email.trim()}>
+              {inviteBusy ? 'Inviting…' : 'Invite teammate'}</button>
+          </div>
+        </form>
+      </Modal>)}
     {lastToken && <div className="muted"><p>Invite link (copy now, shown once):</p>
       <code>{`${window.location.origin}/#invite?token=${lastToken}`}</code>
       <div className="chip-row"><button type="button" className="ghost" onClick={() => {
@@ -4627,7 +4765,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         <button type="button" onClick={() => setSettingsTab('connection')}>Connect WhatsApp</button>
       </div>
     )}
-    {data?.user.role === 'owner' && project && <details className="panel demo-details"><summary>Demo data</summary><DemoSeedPanel project={project} /></details>}
+    {data?.user.role === 'owner' && project && <DemoSeedPanel project={project} />}
     {project && <BusinessSettingsForm projectId={project.id} isAdmin={isAdmin} />}
     </section>}
     {settingsTab === 'connection' && <section id="settings-connection" aria-label="WhatsApp connection">

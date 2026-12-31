@@ -407,11 +407,8 @@ button.mini{min-height:44px}
 .amount-out{color:var(--danger);font-weight:700}
 .badge-draft{background:var(--warn-soft);color:var(--warn);border-color:var(--warn-border)}
 .saved-replies{margin:12px 0 2px}
-.saved-replies summary{cursor:pointer;color:var(--brand-dark);font-weight:600;
-  padding:8px 0;min-height:44px}
 .composer-reply{align-items:flex-end}
 .composer-reply textarea{flex:1 1 240px;min-width:0}
-details>summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 @media (max-width:720px){
   .wa-bubble{max-width:100%}
   .chip{flex:1 1 auto}
@@ -490,8 +487,6 @@ input[type="time"]{max-width:100%}
 .actions,.chip-row{scrollbar-width:none}
 .actions::-webkit-scrollbar,.chip-row::-webkit-scrollbar{display:none}
 .done-steps{margin-top:12px}
-.done-steps summary{cursor:pointer;color:var(--muted);font-weight:650;min-height:44px;
-  display:flex;align-items:center}
 .done-steps ol{margin-top:6px;opacity:.85}
 .checklist ol{gap:10px}
 h2{margin-bottom:12px}
@@ -911,7 +906,6 @@ section[id]{scroll-margin-top:130px}
 .page>.error-banner,.page>.suspended-banner{order:-2}
 .page:has(.dashboard-checklist)>.cards{order:-1}
 .dashboard-checklist{order:1}
-.create-panel{order:8}
 .btn-danger-ghost{color:var(--danger)!important;border-color:var(--danger-border)!important}
 .btn-danger-ghost:hover{background:var(--danger-soft)!important}
 .brand-text{margin:0;font-size:inherit}
@@ -1035,8 +1029,6 @@ section[id]{scroll-margin-top:130px}
 .msg-out{background:var(--brand-soft-strong);border:1px solid var(--brand-border);border-bottom-right-radius:6px}
 .saved-replies{flex:none;margin:0;padding:10px 16px 0;background:var(--bg-subtle)}
 .saved-replies>span{font-size:12.5px;font-weight:650}
-.saved-replies details{margin-top:6px}
-.saved-replies summary{cursor:pointer;font-weight:650;font-size:13px;color:var(--brand-dark);padding:6px 0}
 .saved-reply-form{margin:10px 0}
 .composer-reply{flex:none;position:static;margin:10px 16px 8px;background:var(--surface);border:1px solid var(--line);
   border-radius:var(--radius-lg);padding:11px 12px;box-shadow:0 8px 24px rgba(15,23,42,.09)}
@@ -1046,9 +1038,6 @@ section[id]{scroll-margin-top:130px}
 .reply-row textarea:focus{outline:none;box-shadow:none}
 .reply-row button{flex:none;min-height:44px}
 .thread-pane>p.muted{flex:none;margin:0 16px 10px;font-size:12.5px}
-.template-send{flex:none;margin:0 16px 16px;max-height:42%;overflow-y:auto}
-.template-send summary{cursor:pointer;list-style:none}
-.template-send summary::-webkit-details-marker{display:none}
 @media (max-width:1100px){.inbox-shell{grid-template-columns:320px minmax(0,1fr)}}
 @media (max-width:860px){
   .page:has(.inbox-page){padding-bottom:calc(84px + env(safe-area-inset-bottom))}
@@ -1065,7 +1054,6 @@ section[id]{scroll-margin-top:130px}
   .saved-replies{padding:8px 12px 0}
   .composer-reply{margin:8px 12px}
   .thread-pane>p.muted{margin:0 12px 8px}
-  .template-send{margin:0 12px 12px}
   .inbox-count{display:none}
 }
 
@@ -1298,7 +1286,6 @@ textarea{max-height:42dvh;overflow-y:auto}
 .thread-pane .chat{flex:none;min-height:0;overflow:visible;overscroll-behavior:auto;max-height:none}
 .thread-pane>.empty-state{margin:auto}
 .composer-reply{position:sticky;bottom:10px;z-index:6}
-.template-send{max-height:none;overflow:visible}
 .inbox-master::-webkit-scrollbar,.thread-pane::-webkit-scrollbar{width:7px}
 .inbox-master::-webkit-scrollbar-thumb,.thread-pane::-webkit-scrollbar-thumb{
   background:var(--scrollbar);border-radius:var(--radius-pill)}
@@ -1746,10 +1733,6 @@ aside nav button.active .icon{color:var(--brand)}
 .saved-chip-row{display:flex;gap:6px;overflow-x:auto;flex:1;min-width:0;padding:2px;scrollbar-width:none;flex-wrap:nowrap}
 .saved-chip-row::-webkit-scrollbar{display:none}
 .saved-chip-row .chip{flex:none;min-height:30px;padding:4px 12px;font-size:12.5px;background:var(--surface)}
-.saved-replies details{flex:none}
-.saved-replies summary{font-size:12.5px;padding:4px 6px;list-style:none}
-.saved-replies details[open]{flex:1 1 100%;background:var(--surface);border:1px solid var(--line);
-  border-radius:12px;padding:10px 12px;max-height:38dvh;overflow-y:auto}
 .window-banner{margin:0;padding:8px 12px;border-radius:10px;font-size:13px;font-weight:620;
   background:var(--warn-soft);border:1px solid var(--warn-border);color:var(--warn)}
 .emoji-row{display:flex;gap:2px;background:var(--surface);border:1px solid var(--line);
@@ -1770,7 +1753,6 @@ aside nav button.active .icon{color:var(--brand)}
   border-radius:50%;background:var(--brand);color:#fff;border:0;box-shadow:var(--shadow-sm)}
 .send-btn:hover:not(:disabled){background:var(--brand-dark)}
 .send-btn:disabled{background:var(--bg-muted);color:var(--muted);box-shadow:none}
-.template-send{margin:0 14px 12px;border-radius:14px}
 /* customer panel */
 .customer-panel{height:100%;min-height:0;overflow-y:auto;background:var(--surface);
   border-left:1px solid var(--line);padding:12px 16px 18px;scrollbar-width:thin}
@@ -1808,7 +1790,6 @@ aside nav button.active .icon{color:var(--brand)}
 .composer-zone{margin-top:auto}
 .msg-meta{margin-top:5px}
 .saved-chip-row{mask-image:linear-gradient(90deg,#000 92%,transparent)}
-.saved-replies details{margin-left:auto}
 .customer-panel-actions{position:sticky;bottom:0;background:var(--surface);padding:10px 0 2px}
 @media (max-width:1400px){.inbox-shell.details-open .bot-chip{display:none}}
 @media (max-width:900px){
@@ -1997,8 +1978,6 @@ th.th-amount{text-align:right}
 .row-template .error{grid-column:1/-1}
 @media (max-width:900px){.row-template{grid-template-columns:1fr}
   .row-template .actions{justify-content:flex-start}}
-.readiness-details summary{cursor:pointer;font-weight:650;color:var(--brand-dark);
-  min-height:40px;display:flex;align-items:center}
 .readiness-details ol{margin-top:6px}
 .owner-summary{padding:13px 16px}
 .owner-summary p{margin:4px 0 0;font-size:14px}
@@ -2060,8 +2039,6 @@ th.th-amount{text-align:right}
 .auth-invite-hint{margin:2px 0 0;text-align:center;font-size:13px;color:var(--muted)}
 .auth-form .link{min-height:36px;padding:6px 2px;justify-self:center}
 .login{padding-bottom:22px}
-/* Billing overview: hero is the summary; overview = steps only, compact */
-.billing-how{padding:14px 18px}
 .billing-how .steps-inline{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
   gap:6px 22px;margin:10px 0 6px;padding-left:20px;line-height:1.5;font-size:13.5px}
 .billing-how .muted{margin:4px 0 0;font-size:12.5px}
@@ -2171,12 +2148,6 @@ h3{margin:14px 0 8px}
 .pagination-num{min-width:var(--control-h);height:var(--control-h);min-height:var(--control-h);padding:0 8px;
   background:var(--surface);color:var(--ink);border:1px solid var(--line);box-shadow:none}
 .pagination-num.active{background:var(--brand);color:var(--on-brand);border-color:var(--brand)}
-details.create-panel,details.panel{padding:0}
-details.create-panel>summary,details.panel>summary{cursor:pointer;padding:14px 16px;font-weight:650;
-  min-height:var(--control-h);display:flex;align-items:center;gap:8px;list-style:none}
-details.create-panel>summary::-webkit-details-marker,details.panel>summary::-webkit-details-marker{display:none}
-details.create-panel[open],details.panel[open]{padding-bottom:14px}
-details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:16px}
 .data-table td{padding:8px 12px}
 .data-table th{padding:8px 12px}
 .pill{height:28px;align-items:center}
@@ -2221,7 +2192,6 @@ details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:1
 @media (max-width:720px){.reports-cards{grid-template-columns:repeat(2,1fr)}}
 .inbox-load-more{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--line);font-size:13px}
 .inbox-load-more select{height:36px;min-height:36px;width:auto;min-width:64px}
-.demo-details .panel{margin:0 0 8px;border:0;box-shadow:none;padding:8px 0}
 .cards.reports-cards{grid-template-columns:repeat(3,1fr)}
 .cards.reports-cards>.card,.cards.reports-cards>.card:nth-child(n+5){grid-column:auto}
 @media (max-width:720px){.cards.reports-cards{grid-template-columns:repeat(2,1fr)}
@@ -2341,9 +2311,6 @@ aside nav button.active::before{left:-10px;top:6px;bottom:6px}
 .panel>strong{font-size:13.5px}
 .panel>strong+.muted{font-size:12.5px}
 .panel .form-grid,.panel .composer{margin-top:10px}
-details.create-panel>summary,details.panel>summary{padding:10px 14px;min-height:38px;font-size:13px}
-details.create-panel[open],details.panel[open]{padding-bottom:12px}
-details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:14px}
 .cards{gap:8px;margin-bottom:10px}
 .card{padding:10px 12px;border-radius:var(--radius-lg);box-shadow:none}
 .card>span:first-child{font-size:10px;letter-spacing:1.1px}
@@ -2366,7 +2333,6 @@ details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:1
 .checklist ol{gap:6px;margin-top:8px}
 .checklist .check{width:22px;height:22px;font-size:11px}
 .checklist li{gap:9px}
-.done-steps summary{min-height:34px;font-size:12.5px}
 .skeleton-row{height:42px}
 .waking-banner{padding:9px 12px;font-size:12.5px;border-radius:var(--radius-lg)}
 
@@ -2489,8 +2455,6 @@ details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:1
 .saved-label{width:24px;height:24px}
 .saved-chip-row{gap:5px;padding:1px}
 .saved-chip-row .chip{height:28px;min-height:28px;padding:3px 10px;font-size:12px}
-.saved-replies summary{font-size:12px;padding:3px 5px;min-height:30px}
-.saved-replies details[open]{border-radius:var(--radius-lg);padding:10px;max-height:36dvh}
 .window-banner{padding:7px 10px;border-radius:var(--radius-md);font-size:12.5px}
 .emoji-row{padding:3px 6px}
 .emoji-row button{font-size:17px;min-height:32px;width:34px}
@@ -2499,7 +2463,6 @@ details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:1
 .composer-reply textarea{min-height:36px;height:36px;max-height:104px;
   padding:8px 5px;font-size:13.5px;line-height:1.35}
 .send-btn{width:38px;height:38px;min-height:38px}
-.template-send{margin:0 12px 10px;border-radius:var(--radius-lg)}
 .customer-panel{border-left:1px solid var(--line);padding:10px 14px 14px}
 .customer-panel-head{margin-bottom:4px}
 .customer-panel-head .icon-btn{width:30px;height:30px;min-height:30px}
@@ -2598,8 +2561,6 @@ details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:1
   .panel .table-wrap{margin:8px -12px -11px}
   .panel .row{margin:0 -12px;padding:8px 12px}
   .panel .row:last-child{margin-bottom:-11px}
-  details.create-panel>summary,details.panel>summary{padding:10px 12px}
-  details.create-panel>*:not(summary),details.panel>*:not(summary){margin-inline:12px}
   .cards{gap:7px;margin-bottom:8px}
   .card{padding:9px 11px}
   .card strong{font-size:18px}
@@ -2867,13 +2828,6 @@ aside nav button{height:32px;min-height:32px}
 .nc-contact-main strong{font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nc-contact-main small{font-size:12px;color:var(--muted)}
 .inbox-head-actions{display:flex;align-items:center;gap:6px;margin-left:auto}
-
-/* ==== Space fit 2026-12-31 (Karuna screenshot: Campaigns huge
-   empty space, floating pagination, horizontal scrollbar) ====
-   Root cause: author display:grid/flex on children of a CLOSED
-   <details> overrides the UA hide rule, so collapsed create
-   panels kept their full height as blank space. */
-details:not([open])>*:not(summary){display:none!important}
 /* Content fits window: no giant empty cards/panels */
 .page{width:100%;max-width:1240px;margin-inline:auto}
 .panel,.card,.empty-state{min-height:0}
@@ -2968,15 +2922,6 @@ details:not([open])>*:not(summary){display:none!important}
   .data-table td[data-label="Actions"] .table-actions,
   .data-table td .table-actions{flex-direction:row;flex-wrap:nowrap;justify-content:flex-end}
 }
-/* Create-panel disclosure: visible chevron affordance (summary marker
-   is hidden above, so panels looked like plain headings). Rotates open. */
-details.create-panel>summary,details.panel>summary{position:relative}
-details.create-panel>summary::after,details.panel>summary::after{
-  content:"";flex:none;margin-left:auto;width:8px;height:8px;
-  border-right:2px solid var(--ink-2);border-bottom:2px solid var(--ink-2);
-  transform:rotate(-45deg);transition:transform .15s ease}
-details.create-panel[open]>summary::after,details.panel[open]>summary::after{
-  transform:rotate(45deg)}
 /* Contrast (WCAG AA for small text): badges + message ticks.
    Was: nav-badge white/#EF4444 3.76:1, bell white/#F59E0B 2.15:1,
    read ticks #53BDEB on white 2.13:1, badge #DC2626/#FEF2F2 4.41:1. */
@@ -2998,9 +2943,6 @@ details.create-panel[open]>summary::after,details.panel[open]>summary::after{
 :root{--space-page:24px;--space-section:16px;--space-card:16px}
 .page{padding:24px 24px 48px}
 .page>*{margin-top:0}
-.page>.panel,.page>details.panel,.page>.cards,.page>.table-wrap,
-.page>.billing-hero,.page>.empty-state,.page>.row,.page>section{
-  margin-bottom:var(--space-section)}
 .page>.muted{margin:0 0 var(--space-section);padding:12px 16px;
   background:var(--warn-soft);border:1px solid var(--warn-border);
   border-left:3px solid var(--marigold);border-radius:var(--radius-lg);
@@ -3068,9 +3010,6 @@ body{background:linear-gradient(180deg,#EEF2F7,#F6F8FB 320px)}
 .cards>.card:nth-child(n+5){grid-column:span 4}
 .cards.reports-cards{grid-template-columns:repeat(3,1fr)}
 .cards.reports-cards>.card{grid-column:auto}
-.card,.panel,.row,.table-wrap,details.panel{
-  background:#fff;border:1px solid #E2E8F0;border-radius:16px;
-  box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px -18px rgba(15,23,42,.18)}
 .card{transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
 .card:hover{transform:translateY(-2px);border-color:#C7D2FE;
   box-shadow:0 2px 4px rgba(15,23,42,.05),0 16px 32px -20px rgba(79,70,229,.35)}
@@ -3126,7 +3065,6 @@ aside nav button.active{background:linear-gradient(90deg,#4F46E5,#7C3AED);color:
 .next-step{display:flex;flex-direction:column;align-items:flex-start;gap:6px}
 .next-step p{margin:0}
 .next-step button{margin-top:4px}
-.demo-details summary{cursor:pointer;font-weight:700;min-height:24px}
 /* Panel head + subheads */
 .settings-head{display:flex;flex-direction:column;gap:3px;margin-bottom:16px}
 .settings-head>strong{font-size:15px}
@@ -3227,3 +3165,49 @@ aside nav button.active{background:linear-gradient(90deg,#4F46E5,#7C3AED);color:
 .plan-features{margin:8px 0;padding-left:18px;display:grid;gap:4px;font-size:13px}
 
 .card .card-hint{white-space:normal;overflow:visible;text-overflow:clip}
+
+
+/* ==== No collapsibles (Karuna 2026-12-31): every add/create is an icon
+   button opening a Venue-style modal — header, body form, sticky footer
+   Cancel/Save. Dirty forms confirm discard before closing. ==== */
+.modal-sheet{position:relative}
+.discard-overlay{position:absolute;inset:0;z-index:5;display:grid;place-items:center;
+  padding:18px;background:rgba(15,23,42,.45);border-radius:inherit}
+.discard-confirm{width:min(360px,100%);background:var(--surface);color:var(--ink);
+  border:1px solid var(--line);border-radius:var(--radius-lg);padding:18px;
+  box-shadow:0 24px 60px rgba(15,23,42,.35)}
+.discard-confirm strong{font-size:15.5px}
+.discard-confirm p{margin:8px 0 0;color:var(--ink-2);font-size:13.5px;line-height:1.55}
+.discard-actions{margin:16px 0 0;padding:0;background:none;border:0;position:static}
+.danger-btn{background:#dc2626!important;border-color:#dc2626!important;color:#fff!important}
+.danger-btn:hover{background:#b91c1c!important}
+.page-head-actions{display:flex;align-items:center;gap:8px}
+.team-actions{display:flex;justify-content:flex-end;margin:0 0 12px}
+.done-steps>strong,.readiness-details>strong{display:block;font-weight:700;margin-bottom:6px}
+.readiness-details ol{margin:6px 0 0;padding-left:18px;display:grid;gap:8px}
+.import-actions{flex-wrap:wrap}
+.saved-replies .icon-btn{flex:none;margin-left:auto}
+.modal-form .form-grid{margin:0}
+@media (max-width:640px){
+  .discard-confirm{padding:16px}
+  .discard-actions{flex-direction:row}
+  .discard-actions button{flex:1;width:auto}
+}
+
+/* Modal polish from screenshot audit */
+.modal-form .check-field{display:flex;align-items:center;gap:10px;grid-column:1/-1;
+  padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-md);
+  background:var(--bg-subtle);font-weight:600;cursor:pointer}
+.modal-form .check-field input{flex:none;width:18px;height:18px;margin:0}
+.import-file{display:block;margin:12px 0 4px}
+.import-file input{display:block;margin-top:6px;width:100%}
+.page-head-actions .icon-btn{flex:none!important;width:var(--control-h)}
+@media (max-width:720px){
+  .page-head-actions{width:auto;margin-left:auto;justify-content:flex-end}
+  .page-head-actions .icon-btn{flex:none!important}
+}
+.modal-form .check-field{flex-direction:row;justify-content:flex-start;text-align:left}
+.modal-head{position:sticky;top:0;z-index:4;background:var(--surface)}
+.saved-reply-manage .row .actions{display:flex;gap:8px;margin-left:auto;flex:none}
+.saved-reply-manage .row .actions .icon-btn{flex:none;width:var(--control-h)}
+.modal-overlay{z-index:120}
