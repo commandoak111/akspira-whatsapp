@@ -2991,3 +2991,116 @@ details.create-panel[open]>summary::after,details.panel[open]>summary::after{
 .msg-ticks{color:#475569;font-weight:700}
 .msg-ticks.read{color:#0369A1}
 .msg-ticks.failed{color:#B91C1C}
+
+/* ==== Design system alignment overhaul 2026-12-31 ====
+   One spacing scale everywhere: page padding 24, card gap 16,
+   section gap 16, inner padding 16-18. No touching cards. */
+:root{--space-page:24px;--space-section:16px;--space-card:16px}
+.page{padding:24px 24px 48px}
+.page>*{margin-top:0}
+.page>.panel,.page>details.panel,.page>.cards,.page>.table-wrap,
+.page>.billing-hero,.page>.empty-state,.page>.row,.page>section{
+  margin-bottom:var(--space-section)}
+.page>.muted{margin:0 0 var(--space-section);padding:12px 16px;
+  background:var(--warn-soft);border:1px solid var(--warn-border);
+  border-left:3px solid var(--marigold);border-radius:var(--radius-lg);
+  color:var(--ink-2);font-size:13px;line-height:1.55}
+.page-head{margin:0 0 var(--space-section);align-items:center}
+.cards{gap:var(--space-card);margin-bottom:var(--space-section);
+  grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
+.card{padding:16px 18px;height:100%}
+.panel{padding:18px;margin-bottom:var(--space-section)}
+.row{margin-bottom:12px;padding:12px 16px}
+.actions{gap:10px;margin-bottom:var(--space-section)}
+.toolbar,.filter-bar{gap:10px;margin-bottom:var(--space-section)}
+.chip-row{gap:8px;margin:0 0 var(--space-section)}
+h3{margin:20px 0 10px}
+h3:first-child{margin-top:0}
+/* Billing hero: inner cards breathe, never touch hero edge */
+.billing-hero{display:grid;gap:var(--space-card);padding:var(--space-card);
+  margin-bottom:var(--space-section);align-items:stretch}
+.billing-hero-main{padding:8px 6px}
+.billing-hero-side{gap:12px;padding:0}
+.billing-fact,.usage-meter{padding:14px 16px;border-radius:var(--radius-md)}
+/* Tabs sit on their own row with clear gap below */
+.tabs,.tab-row{margin-bottom:var(--space-section);gap:6px}
+/* Tables + pagination attached, consistent cell padding */
+.table-wrap{margin-bottom:var(--space-section)}
+th{padding:11px 14px}td{padding:11px 14px}
+.pagination{padding:10px 14px;gap:8px}
+/* Forms: uniform field rhythm */
+.modal-form,.form-grid{gap:14px}
+.modal-form label,.form-grid label{display:flex;flex-direction:column;gap:6px}
+.grid-2,.grid-3,.form-row{gap:14px}
+/* Inbox: customer panel readable, panes separated */
+.customer-panel{padding:16px;color:var(--ink)}
+.customer-card strong{color:var(--ink)}
+.customer-facts dd{color:var(--ink)}
+.customer-facts dt{color:var(--ink-2)}
+.customer-panel-head{color:var(--ink-2);font-weight:700}
+.inbox-shell{gap:0}
+.saved-replies{gap:8px;padding:10px 14px;flex-wrap:wrap;overflow:visible}
+/* Topbar alignment */
+.topbar{gap:16px;padding:8px 24px}
+.topbar-label{letter-spacing:1.2px}
+@media (max-width:900px){
+  .page{padding:16px 16px 88px}
+  .cards{gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .panel{padding:16px}
+  .billing-hero{padding:14px;gap:12px}
+  .topbar{padding:8px 12px;gap:10px}
+}
+@media (max-width:480px){
+  .cards{gap:10px}
+  .card{padding:13px 14px}
+}
+/* grid restore + full-width notes */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+.page>.muted{max-width:none;width:100%}
+@media (max-width:900px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:480px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* ==== 2026 SaaS visual system ====
+   Soft layered surfaces, gradient accents, hover lift, clear hierarchy. */
+body{background:linear-gradient(180deg,#EEF2F7,#F6F8FB 320px)}
+.cards{display:grid;grid-template-columns:repeat(12,1fr);gap:16px}
+.cards>.card{grid-column:span 3}
+.cards>.card:nth-child(n+5){grid-column:span 4}
+.cards.reports-cards{grid-template-columns:repeat(3,1fr)}
+.cards.reports-cards>.card{grid-column:auto}
+.card,.panel,.row,.table-wrap,details.panel{
+  background:#fff;border:1px solid #E2E8F0;border-radius:16px;
+  box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 24px -18px rgba(15,23,42,.18)}
+.card{transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
+.card:hover{transform:translateY(-2px);border-color:#C7D2FE;
+  box-shadow:0 2px 4px rgba(15,23,42,.05),0 16px 32px -20px rgba(79,70,229,.35)}
+.card strong{font-size:26px;letter-spacing:-.02em}
+.page-head h2{font-size:24px;letter-spacing:-.025em}
+.page-desc{font-size:13.5px}
+button{transition:transform .12s ease,background .15s ease,border-color .15s ease,box-shadow .15s ease}
+button:hover:not(:disabled){transform:translateY(-1px)}
+button:active:not(:disabled){transform:translateY(0)}
+input,select,textarea{transition:border-color .15s ease,box-shadow .15s ease}
+input:focus,select:focus,textarea:focus{outline:none;border-color:#6366F1;
+  box-shadow:0 0 0 3px rgba(99,102,241,.16)}
+aside{background:linear-gradient(180deg,#0B1220,#111A2E 55%,#171233)}
+aside nav button{border-radius:10px;transition:background .15s ease,color .15s ease}
+aside nav button.active{background:linear-gradient(90deg,#4F46E5,#7C3AED);color:#fff}
+.topbar{background:rgba(255,255,255,.86);backdrop-filter:blur(14px)}
+.empty-state{border:1.5px dashed #CBD5E1;border-radius:16px;padding:36px 24px;background:#FBFCFE}
+.modal{border-radius:20px;box-shadow:0 24px 64px -24px rgba(15,23,42,.35)}
+.data-table tbody tr{transition:background .12s ease}
+.data-table tbody tr:hover{background:#F8FAFC}
+.chip,.status-pill{border-radius:999px}
+@media (max-width:1024px){
+  .cards>.card,.cards>.card:nth-child(n+5){grid-column:span 6}
+  .cards.reports-cards{grid-template-columns:repeat(3,1fr)}
+}
+@media (max-width:720px){
+  .cards.reports-cards{grid-template-columns:repeat(2,1fr)}
+  .page-head h2{font-size:21px}
+}
+@media (prefers-reduced-motion:reduce){
+  .card,button{transition:none}
+  .card:hover,button:hover{transform:none}
+}
