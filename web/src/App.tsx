@@ -1296,6 +1296,7 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
         {(mode === 'reset' || mode === 'invite') &&
           <button type="button" className="link strong" onClick={() => go('login')}>Back to log in</button>}
       </nav>
+      <p className="auth-invite-hint"><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a> · <a href="/data-deletion">Data Deletion</a></p>
       {mode === 'login' && <p className="auth-invite-hint">Got a teammate invite? <button type="button" className="link" onClick={() => go('invite')}>Accept invite</button></p>}
     </main>
       </div>
@@ -5126,7 +5127,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
   // Meta sends WA_EMBEDDED_SIGNUP sessionInfo via postMessage during FB.login.
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
-      if (!String(ev.origin).endsWith('facebook.com')) return;
+      if (!/^https:\/\/([a-z0-9-]+\.)*facebook\.com$/.test(String(ev.origin))) return;
       const parsed = parseEmbeddedSignupMessage(ev.data);
       if (parsed.kind === 'finish') dispatch({ type: 'session', session: parsed.session });
       else if (parsed.kind === 'cancel') dispatch({ type: 'cancelled', step: parsed.step });
@@ -5170,7 +5171,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
 
   async function connect() {
     if (pinInvalid) {
-      validationToast('Enter exactly 6 digits for the number-registration PIN, or clear it to let Meta assign one.', 'connect-pin');
+      validationToast('Enter exactly 6 digits for the number-registration PIN. Meta requires this PIN to register the number; we pass it to Meta and never store it.', 'connect-pin');
       return;
     }
     if (!signup?.configured || !signup.appId || !signup.configId) {

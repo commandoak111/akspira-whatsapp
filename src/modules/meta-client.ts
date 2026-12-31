@@ -21,7 +21,7 @@ export interface MetaClientOptions {
   accessToken: string;
   phoneNumberId: string;
   wabaId?: string | null;
-  graphVersion?: string; // e.g. 'v21.0'
+  graphVersion?: string; // e.g. 'v25.0'
   baseUrl?: string; // default https://graph.facebook.com
   fetchFn?: FetchLike;
 }
@@ -245,10 +245,10 @@ export class MetaClient {
       accessToken: opts.accessToken,
       phoneNumberId: opts.phoneNumberId,
       wabaId: opts.wabaId ?? null,
-      graphVersion: opts.graphVersion || 'v21.0',
+      graphVersion: opts.graphVersion || 'v25.0',
       baseUrl: (opts.baseUrl || 'https://graph.facebook.com').replace(/\/$/, ''),
     };
-    this.fetchFn = opts.fetchFn || ((url, init) => fetch(url, init as RequestInit) as unknown as ReturnType<FetchLike>);
+    this.fetchFn = opts.fetchFn || ((url, init) => fetch(url, { ...(init as RequestInit), signal: AbortSignal.timeout(10_000) }) as unknown as ReturnType<FetchLike>);
   }
 
   private async request(path: string, method: string, payload?: unknown): Promise<unknown> {

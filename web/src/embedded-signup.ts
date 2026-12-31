@@ -188,7 +188,7 @@ export function loadFacebookSdk(appId: string, graphVersion: string): Promise<Fb
     g.fbAsyncInit = () => {
       clearTimeout(timeout);
       try {
-        g.FB!.init({ appId, autoLogAppEvents: true, xfbml: true, version: graphVersion });
+        g.FB!.init({ appId, autoLogAppEvents: false, xfbml: false, version: graphVersion });
         resolve(g.FB!);
       } catch (e) { reject(e instanceof Error ? e : new Error('FB.init failed')); }
     };

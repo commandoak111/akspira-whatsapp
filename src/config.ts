@@ -254,7 +254,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     mediaMaxBodyBytes: intEnv(env.MEDIA_MAX_BODY_BYTES, 24 * 1024 * 1024, 1024, 64 * 1024 * 1024),
     idempotencyTtlMs: intEnv(env.IDEMPOTENCY_TTL_HOURS, 24, 1, 24 * 30) * 60 * 60 * 1000,
     idempotencyMaxRecords: intEnv(env.IDEMPOTENCY_MAX_RECORDS, 10_000, 10, 1_000_000),
-    metaGraphVersion: env.META_GRAPH_VERSION || 'v21.0',
+    metaGraphVersion: env.META_GRAPH_VERSION || 'v25.0',
     metaApiBaseUrl: env.META_API_BASE_URL || 'https://graph.facebook.com',
     tokenEncryptionKey: normalizeSecret(env.TOKEN_ENCRYPTION_KEY) || null,
     devMode: env.DEV_MODE === 'true',

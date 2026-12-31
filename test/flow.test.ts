@@ -26,7 +26,7 @@ test('dental booking happy path: hi -> price -> book -> name -> treatment -> dat
     assert.match(r.replies[0].body, /service/);
     r = await sim(app, token, id, '1');
     assert.match(r.replies[0].body, /Cleaning select/);
-    r = await sim(app, token, id, futureDateTime(3));
+    r = await sim(app, token, id, futureDateTime(10));
     assert.match(r.replies[0].body, /Confirmed nga, Karuna/);
     assert.ok(r.booking?.id);
     const bookings = await app.call('GET', '/bookings', undefined, token);

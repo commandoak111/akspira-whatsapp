@@ -55,7 +55,7 @@ Legend: **Req-prod** = production boot guard refuses to start without it
 | `META_ACCESS_TOKEN` | optional fallback | **secret** | system-user token | Unset = mock send (safe default) unless per-project token from embedded signup; per-project preferred. Only usable for `META_PLATFORM_PHONE_NUMBER_ID` (below) — never for a tenant-typed number |
 | `META_PLATFORM_PHONE_NUMBER_ID` | required if `META_ACCESS_TOKEN` set | public ID | platform-owned number id | Binds the env token to exactly that number; production guard refuses an unbound env token |
 | `META_PLATFORM_WABA_ID` | optional | public ID | platform WABA id | When set, env-token use also requires the project WABA to match |
-| `META_GRAPH_VERSION` | optional | no | `v21.0` | Default v21.0 |
+| `META_GRAPH_VERSION` | optional | no | `v25.0` | Default v25.0 (v21.0 retired 21 Jan 2027) |
 | `META_API_BASE_URL` | optional | no | `https://graph.facebook.com` | Default Meta Graph; only change for tests/proxy |
 | `BROADCAST_RATE_PER_MINUTE` | optional | no | `60` | Default 60/tenant/min campaign pacing |
 

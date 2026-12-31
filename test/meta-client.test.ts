@@ -40,7 +40,7 @@ test('meta client: sendText/sendTemplate Graph shape with Bearer token', async (
   const client = new MetaClient({ accessToken: 'tok', phoneNumberId: '12345', wabaId: '999', fetchFn });
   const a = await client.sendText('919876543210', 'Vanakkam');
   assert.equal(a.metaMessageId, 'wamid.100');
-  assert.equal(calls[0].url, 'https://graph.facebook.com/v21.0/12345/messages');
+  assert.equal(calls[0].url, 'https://graph.facebook.com/v25.0/12345/messages');
   assert.equal(calls[0].headers.authorization, 'Bearer tok');
   assert.deepEqual(calls[0].body, {
     messaging_product: 'whatsapp', recipient_type: 'individual', to: '919876543210',
@@ -128,7 +128,7 @@ test('template sync: list upserts by name+language, submit creates pending', asy
   ]);
   const tenantId = seeded.tenant.id;
   const synced = await ctx.templateSync.syncFromMeta(tenantId, seeded.project.id);
-  assert.equal(calls[0].url, 'https://graph.facebook.com/v21.0/999/message_templates?limit=100');
+  assert.equal(calls[0].url, 'https://graph.facebook.com/v25.0/999/message_templates?limit=100');
   assert.equal(synced.created, 1);
   assert.equal(synced.updated, 1);
   assert.equal(seeded.templates.reminder.body, 'Updated reminder {{1}}');

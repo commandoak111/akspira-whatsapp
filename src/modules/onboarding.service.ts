@@ -49,11 +49,11 @@ export class OnboardingService {
 
   constructor(store: Store, contacts: ContactsService, opts: OnboardingOptions) {
     this.store = store; this.contacts = contacts; this.opts = opts;
-    this.fetchFn = opts.fetchFn || ((url, init) => fetch(url, init as RequestInit) as unknown as ReturnType<FetchLike>);
+    this.fetchFn = opts.fetchFn || ((url, init) => fetch(url, { ...(init as RequestInit), signal: AbortSignal.timeout(10_000) }) as unknown as ReturnType<FetchLike>);
   }
 
   private base() { return (this.opts.baseUrl || 'https://graph.facebook.com').replace(/\/$/, ''); }
-  private version() { return this.opts.graphVersion || 'v21.0'; }
+  private version() { return this.opts.graphVersion || 'v25.0'; }
 
   private requireConfig() {
     if (!this.opts.appId) throw new AppError(503, 'onboarding_not_configured', 'META_APP_ID env is required for embedded signup');

@@ -1621,8 +1621,8 @@ const legalPage = (title: string, body: string) =>
   + `<meta name="viewport" content="width=device-width, initial-scale=1">`
   + `<title>${title} — Akspira WhatsApp</title></head>`
   + `<body style="font-family:system-ui;max-width:720px;margin:40px auto;padding:0 16px;line-height:1.6">`
-  + `<h1>${title}</h1><p><em>Akspira WhatsApp — last updated 28 December 2026.</em></p>${body}`
-  + `<h2>Contact</h2><p>Akspira — WhatsApp: +91 91235 40915.</p>`
+  + `<h1>${title}</h1><p><em>Akspira WhatsApp — last updated 1 January 2027.</em></p>${body}`
+  + `<h2>Contact</h2><p>Akspira — email akspira.support@gmail.com, WhatsApp: +91 91235 40915.</p>`
   + `<p><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms of Service</a> · `
   + `<a href="/data-deletion">Data Deletion</a></p></body></html>`;
 
@@ -1635,7 +1635,7 @@ const PRIVACY_HTML = legalPage('Privacy Policy', `
 <h2>Opt-in / opt-out</h2>
 <p>Clients must only message people who opted in. STOP/unsubscribe is honoured immediately and permanently until the person replies START.</p>
 <h2>Sharing</h2>
-<p>We share data with Meta Platforms as required to send and receive WhatsApp messages. We do not sell personal data. Sub-processors (hosting and database providers) process data only to run the service.</p>
+<p>We share data with Meta Platforms as required to send and receive WhatsApp messages. We do not sell personal data. Sub-processors Oracle Cloud (hosting/database, India region) and Cloudflare (web hosting/content delivery) process data only to run the service.</p>
 <h2>Retention and deletion</h2>
 <p>Data is kept while the client account is active. Clients can request an export (contacts CSV) and deletion of their project data — see our <a href="/data-deletion">Data Deletion</a> page for how to request it and what is removed.</p>
 <h2>Security</h2>
@@ -1645,7 +1645,7 @@ const TERMS_HTML = legalPage('Terms of Service', `
 <h2>Service</h2>
 <p>Akspira provides WhatsApp automation software (reply, booking, reminder, review and campaign tools) on the official WhatsApp Business Platform. Packages: Starter Rs.2,500/month (reply only), Growth Rs.4,999/month (booking/reminder/review), Premium Rs.7,999/month (repeat sales). Meta per-message charges are billed separately at actuals via wallet.</p>
 <h2>Client responsibilities</h2>
-<p>Own the WhatsApp number and business data (no lock-in — export available); only message opted-in contacts; honour STOP; follow the WhatsApp Business Messaging Policy and applicable Indian law including the DPDP Act; keep account credentials and two-step PIN secure (the PIN is never stored by Akspira). Content of messages and templates is the client's responsibility.</p>
+<p>Own the WhatsApp number and business data (no lock-in — export available); only message opted-in contacts; honour STOP; follow the WhatsApp Business Messaging Policy and applicable Indian law including the DPDP Act; keep account credentials and two-step PIN secure (the PIN is asked only once at number registration, passed directly to Meta, and never stored by Akspira). Content of messages and templates is the client's responsibility.</p>
 <h2>Fair use / suspension</h2>
 <p>Spam, deceptive messaging or policy violations may lead to Meta restricting the client's number and/or Akspira suspending the account to protect the platform. Message quality and limits are set by Meta, not Akspira.</p>
 <h2>Billing</h2>
