@@ -44,7 +44,7 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       SEED_DEMO: "false"
       DEV_MODE: "false"
-      ALLOW_FLOW_SIMULATE: "false"
+      ALLOW_FLOW_SIMULATE: "true"
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       WEBHOOK_VERIFY_TOKEN: ${WEBHOOK_VERIFY_TOKEN:?set WEBHOOK_VERIFY_TOKEN in .env}
       META_APP_SECRET: ${META_APP_SECRET:?set META_APP_SECRET in .env}

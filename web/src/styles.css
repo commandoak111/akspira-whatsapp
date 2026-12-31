@@ -3246,3 +3246,101 @@ aside nav button.active{background:linear-gradient(90deg,#4F46E5,#7C3AED);color:
 .attention-row{text-align:left}
 .attention-row .mini{flex:none;margin-left:auto}
 .panel.attention-row{flex-direction:row;align-items:center}
+
+/* ==== Karuna fixes 2026-12-31 night: audit width, header tooltips,
+   flexible dropdowns. One final layer so earlier overrides cannot
+   re-break these. ==== */
+/* 1 Audit log: Detail gets the space, Person/Action stop hogging 26%+26%.
+   When 15% | Person 21% | Action 19% | Detail 45%, detail wraps to two
+   readable lines instead of one truncated line. */
+.audit-table{table-layout:fixed;width:100%}
+.audit-table th:nth-child(1),.audit-table td:nth-child(1){width:15%}
+.audit-table th:nth-child(2),.audit-table td:nth-child(2){width:21%}
+.audit-table th:nth-child(3),.audit-table td:nth-child(3){width:19%}
+.audit-table th:nth-child(4),.audit-table td:nth-child(4){width:45%;text-align:left}
+.audit-table td{padding:9px 12px;vertical-align:top}
+.audit-table td[data-label="When"]{white-space:normal;overflow-wrap:anywhere}
+.audit-table td[data-label="Person"]{white-space:normal;overflow-wrap:anywhere}
+.audit-table td[data-label="Action"]{white-space:normal;overflow-wrap:anywhere;font-weight:600}
+.audit-table .cell-truncate{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;
+  overflow:hidden;white-space:normal;overflow-wrap:anywhere;line-height:1.45}
+@media (max-width:900px){
+  .audit-table th:nth-child(1),.audit-table td:nth-child(1){width:17%}
+  .audit-table th:nth-child(2),.audit-table td:nth-child(2){width:23%}
+  .audit-table th:nth-child(3),.audit-table td:nth-child(3){width:20%}
+  .audit-table th:nth-child(4),.audit-table td:nth-child(4){width:40%}
+}
+@media (max-width:760px){
+  .audit-table{table-layout:auto}
+  .audit-table th:nth-child(n),.audit-table td:nth-child(n){width:auto}
+  .audit-table .cell-truncate{-webkit-line-clamp:unset}
+}
+
+/* 2 Tooltips: every icon button, correct side, never clipped by header.
+   Default above; header/page-head/inbox-head/thread-head/modal-head
+   below (above would leave the viewport or hide under the sticky bar).
+   Edge buttons align to their edge instead of centring off-screen. */
+[data-tooltip]{position:relative}
+[data-tooltip]::after{content:attr(data-tooltip);position:absolute;bottom:calc(100% + 8px);left:50%;
+  transform:translate(-50%,4px);background:#0F172A;color:#F8FAFC;font-size:11.5px;font-weight:600;
+  line-height:1.35;padding:6px 10px;border-radius:7px;white-space:normal;width:max-content;
+  max-width:min(240px,70vw);text-align:center;pointer-events:none;opacity:0;visibility:hidden;
+  z-index:300;transition:opacity .12s ease,transform .12s ease,visibility .12s;
+  box-shadow:0 8px 22px rgba(15,23,42,.30)}
+[data-tooltip]:hover::after,[data-tooltip]:focus-visible::after{
+  opacity:1;visibility:visible;transform:translate(-50%,0)}
+.topbar [data-tooltip]::after,.page-head [data-tooltip]::after,
+.inbox-master-head [data-tooltip]::after,.thread-detail-head [data-tooltip]::after,
+.modal-head [data-tooltip]::after,.customer-panel-head [data-tooltip]::after{
+  bottom:auto;top:calc(100% + 8px);transform:translate(-50%,-4px)}
+.topbar [data-tooltip]:hover::after,.topbar [data-tooltip]:focus-visible::after,
+.page-head [data-tooltip]:hover::after,.page-head [data-tooltip]:focus-visible::after,
+.inbox-master-head [data-tooltip]:hover::after,.inbox-master-head [data-tooltip]:focus-visible::after,
+.thread-detail-head [data-tooltip]:hover::after,.thread-detail-head [data-tooltip]:focus-visible::after,
+.modal-head [data-tooltip]:hover::after,.modal-head [data-tooltip]:focus-visible::after{
+  transform:translate(-50%,0)}
+/* Right-edge groups: tooltip grows leftwards, stays on screen */
+.topbar-actions [data-tooltip]::after,.page-head-actions [data-tooltip]::after,
+.table-actions [data-tooltip]::after,.thread-head-actions [data-tooltip]::after,
+.inbox-head-actions [data-tooltip]::after,.pagination [data-tooltip]::after{
+  left:auto;right:0;transform:translate(0,4px)}
+.topbar-actions [data-tooltip]::after,.page-head-actions [data-tooltip]::after,
+.thread-head-actions [data-tooltip]::after,.inbox-head-actions [data-tooltip]::after{
+  transform:translate(0,-4px)}
+.topbar-actions [data-tooltip]:hover::after,.topbar-actions [data-tooltip]:focus-visible::after,
+.page-head-actions [data-tooltip]:hover::after,.page-head-actions [data-tooltip]:focus-visible::after,
+.table-actions [data-tooltip]:hover::after,.table-actions [data-tooltip]:focus-visible::after,
+.thread-head-actions [data-tooltip]:hover::after,.thread-head-actions [data-tooltip]:focus-visible::after,
+.inbox-head-actions [data-tooltip]:hover::after,.inbox-head-actions [data-tooltip]:focus-visible::after,
+.pagination [data-tooltip]:hover::after,.pagination [data-tooltip]:focus-visible::after{
+  transform:translate(0,0)}
+/* Left-edge: tooltip grows rightwards */
+.topbar-project [data-tooltip]::after,.thread-back[data-tooltip]::after{
+  left:0;right:auto;transform:translate(0,-4px)}
+.topbar-project [data-tooltip]:hover::after,.topbar-project [data-tooltip]:focus-visible::after,
+.thread-back[data-tooltip]:hover::after,.thread-back[data-tooltip]:focus-visible::after{
+  transform:translate(0,0)}
+.topbar,.page-head,.inbox-master-head,.thread-detail-head{overflow:visible}
+@media (hover:none){[data-tooltip]::after{display:none}}
+
+/* 3 Dropdowns: flexible width everywhere. Form/modal selects fill their
+   grid cell; toolbar/header selects size to content within sane bounds
+   and shrink on small screens instead of truncating at a fixed width. */
+select{min-width:0;max-width:100%;text-overflow:ellipsis}
+.field select,.form-grid select,.modal-form select,.settings-form select,
+.team-invite select,.audit-toolbar select,.simulator-contact select{
+  width:100%;min-width:0;max-width:100%}
+.toolbar select{flex:1 1 190px;width:auto;min-width:min(190px,100%);max-width:340px}
+.topbar-project{flex:0 1 auto;min-width:0}
+.topbar-project select{width:auto;min-width:150px;max-width:min(320px,38vw);
+  flex:1 1 auto}
+.inbox-triage{flex:1 1 170px;width:auto;min-width:min(170px,100%);max-width:280px}
+.pagination-size select,.inbox-load-more select{width:auto;min-width:64px;max-width:110px}
+.composer select{flex:1 1 190px;min-width:0;max-width:100%}
+@supports (field-sizing:content){
+  .topbar-project select,.toolbar select,.inbox-triage{field-sizing:content}
+}
+@media (max-width:720px){
+  .topbar-project select{min-width:0;max-width:none;width:100%}
+  .toolbar select,.inbox-triage{flex:1 1 100%;max-width:none;width:100%}
+}

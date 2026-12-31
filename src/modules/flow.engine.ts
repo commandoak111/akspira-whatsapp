@@ -1,5 +1,5 @@
 import type { Store } from '../store/store.ts';
-import type { Booking, Contact, ProjectSettings } from '../store/types.ts';
+import type { Booking, Contact, FlowState, ProjectSettings } from '../store/types.ts';
 import type { ContactsService } from './contacts.service.ts';
 import type { MetaSendService } from './meta-send.service.ts';
 import type { JobQueue } from './queue.service.ts';
@@ -14,6 +14,11 @@ export interface FlowReply { body: string; buttons?: string[] }
 export interface FlowResult {
   replies: FlowReply[]; booking?: Booking; optedOut?: boolean;
   botPaused?: boolean; humanHandoff?: boolean;
+  /** Dry-run simulator state the client echoes back on the next turn. */
+  simulation?: { flowState: FlowState; optedIn: boolean; botPaused: boolean };
+}
+export interface SimulateState {
+  flowState?: FlowState; optedIn?: boolean; botPaused?: boolean;
 }
 
 /**
@@ -147,12 +152,50 @@ export class FlowEngine {
     return `${t.priceHeader(settings)}\n${lines.join('\n')}`;
   }
 
-  async handleInbound(contact: Contact, rawText: string): Promise<FlowResult> {
+  /**
+   * Dry-run simulator (production-safe): runs the exact flow logic on a
+   * cloned contact with ephemeral state. It never sends a WhatsApp
+   * message, never writes messages/bookings/opt-in/bot-pause/audit rows,
+   * and never touches the wallet. The returned simulation state is
+   * echoed by the client on the next turn so multi-step booking works.
+   */
+  async simulate(contact: Contact, rawText: string, state: SimulateState = {}): Promise<FlowResult> {
+    const clone: Contact = {
+      ...contact,
+      tags: [...contact.tags],
+      attributes: { ...contact.attributes },
+      optedIn: state.optedIn ?? contact.optedIn,
+      flowState: state.flowState
+        ? { step: state.flowState.step, data: { ...state.flowState.data } }
+        : { step: 'idle', data: {} },
+    };
+    const existing = [...this.store.conversations.values()]
+      .find((v) => v.tenantId === contact.tenantId && v.contactId === contact.id);
+    const botPaused = state.botPaused ?? Boolean(existing?.botPaused);
+    const result = await this.handleInbound(clone, rawText, { simulate: true, botPaused });
+    return {
+      ...result,
+      simulation: {
+        flowState: clone.flowState,
+        optedIn: clone.optedIn,
+        botPaused: result.botPaused ?? botPaused,
+      },
+    };
+  }
+
+  async handleInbound(contact: Contact, rawText: string,
+    opts: { simulate?: boolean; botPaused?: boolean } = {}): Promise<FlowResult> {
+    const simulate = Boolean(opts.simulate);
     const text = (rawText || '').trim();
     const lower = text.toLowerCase();
-    const { settings, canBook, t } = this.context(contact);
+    const { project, settings, canBook, t } = this.context(contact);
 
     if (isOptOutText(lower)) {
+      if (simulate) {
+        contact.optedIn = false;
+        contact.flowState = { step: 'idle', data: {} };
+        return { replies: [{ body: 'You are unsubscribed. Reply START to opt in again.' }], optedOut: true };
+      }
       this.contacts.setOptIn(contact.tenantId, contact.id, false);
       contact.optedIn = true;
       try { await this.sender.sendText(contact, 'You are unsubscribed. Reply START to opt in again.'); }
@@ -161,31 +204,37 @@ export class FlowEngine {
     }
     if (!contact.optedIn) {
       if (isOptInText(lower)) {
-        this.contacts.setOptIn(contact.tenantId, contact.id, true);
-        return this.reply(contact, [this.menu(settings, canBook)]);
+        if (simulate) contact.optedIn = true;
+        else this.contacts.setOptIn(contact.tenantId, contact.id, true);
+        return this.reply(contact, [this.menu(settings, canBook)], undefined, simulate);
       }
       return { replies: [], optedOut: true };
     }
-    if (this.contacts.conversationFor(contact).botPaused) return { replies: [], botPaused: true };
+    const paused = simulate
+      ? Boolean(opts.botPaused)
+      : Boolean(this.contacts.conversationFor(contact).botPaused);
+    if (paused) return { replies: [], botPaused: true };
 
     // Human-help keyword (per-project) or the human button: pause bot, hand
     // the thread to staff in the operator inbox.
     const humanKw = settings.humanHelpKeyword.toLowerCase();
     if (lower === humanKw || lower === t.humanBtn.toLowerCase() || lower === 'talk to human') {
-      const conv = this.contacts.conversationFor(contact);
-      conv.botPaused = true;
-      conv.botPausedBy = 'customer-keyword';
       contact.flowState = { step: 'idle', data: {} };
-      if (!contact.tags.includes('needs-human')) contact.tags.push('needs-human');
-      this.store.auditLog(contact.tenantId, 'flow', 'conversation.human_requested', contact.waId);
-      const result = await this.reply(contact, [{ body: t.human(settings) }]);
+      if (!simulate) {
+        const conv = this.contacts.conversationFor(contact);
+        conv.botPaused = true;
+        conv.botPausedBy = 'customer-keyword';
+        if (!contact.tags.includes('needs-human')) contact.tags.push('needs-human');
+        this.store.auditLog(contact.tenantId, 'flow', 'conversation.human_requested', contact.waId);
+      }
+      const result = await this.reply(contact, [{ body: t.human(settings) }], undefined, simulate);
       return { ...result, botPaused: true, humanHandoff: true };
     }
 
     const step = contact.flowState.step;
     if (step === 'awaiting_name') {
-      if (!canBook) { contact.flowState = { step: 'idle', data: {} }; return this.reply(contact, [{ body: t.bookingOff(settings) }, this.menu(settings, canBook)]); }
-      if (text.length < 2) return this.reply(contact, [{ body: t.nameRetry }]);
+      if (!canBook) { contact.flowState = { step: 'idle', data: {} }; return this.reply(contact, [{ body: t.bookingOff(settings) }, this.menu(settings, canBook)], undefined, simulate); }
+      if (text.length < 2) return this.reply(contact, [{ body: t.nameRetry }], undefined, simulate);
       contact.name = contact.name || text;
       if (settings.services.length) {
         contact.flowState = { step: 'awaiting_service', data: { name: text } };
@@ -193,49 +242,68 @@ export class FlowEngine {
         return this.reply(contact, [{
           body: t.askService(text, list),
           buttons: settings.services.map((s) => s.name),
-        }]);
+        }], undefined, simulate);
       }
       contact.flowState = { step: 'awaiting_service', data: { name: text } };
-      return this.reply(contact, [{ body: t.askServiceFree(text) }]);
+      return this.reply(contact, [{ body: t.askServiceFree(text) }], undefined, simulate);
     }
     if (step === 'awaiting_service' || step === 'awaiting_treatment') {
-      if (!canBook) { contact.flowState = { step: 'idle', data: {} }; return this.reply(contact, [{ body: t.bookingOff(settings) }, this.menu(settings, canBook)]); }
+      if (!canBook) { contact.flowState = { step: 'idle', data: {} }; return this.reply(contact, [{ body: t.bookingOff(settings) }, this.menu(settings, canBook)], undefined, simulate); }
       let service: string | undefined;
       if (settings.services.length) {
         service = settings.services[Number(text) - 1]?.name
           || settings.services.find((s) => s.name.toLowerCase() === lower || lower.includes(s.name.toLowerCase()))?.name;
         if (!service) {
           const list = settings.services.map((s, i) => `${i + 1}. ${s.name}`).join('\n');
-          return this.reply(contact, [{ body: t.serviceRetry(list) }]);
+          return this.reply(contact, [{ body: t.serviceRetry(list) }], undefined, simulate);
         }
       } else {
-        if (text.length < 2) return this.reply(contact, [{ body: t.askServiceFree(contact.flowState.data.name || '') }]);
+        if (text.length < 2) return this.reply(contact, [{ body: t.askServiceFree(contact.flowState.data.name || '') }], undefined, simulate);
         service = text.slice(0, 80);
       }
       contact.flowState = {
         step: 'awaiting_datetime',
         data: { ...contact.flowState.data, service, treatment: service },
       };
-      return this.reply(contact, [{ body: t.askWhen(service) }]);
+      return this.reply(contact, [{ body: t.askWhen(service) }], undefined, simulate);
     }
     if (step === 'awaiting_datetime') {
-      if (!canBook) { contact.flowState = { step: 'idle', data: {} }; return this.reply(contact, [{ body: t.bookingOff(settings) }, this.menu(settings, canBook)]); }
+      if (!canBook) { contact.flowState = { step: 'idle', data: {} }; return this.reply(contact, [{ body: t.bookingOff(settings) }, this.menu(settings, canBook)], undefined, simulate); }
       const when = parseDateTime(text, settings.timezone);
       if (!when || when.getTime() <= Date.now()) {
-        return this.reply(contact, [{ body: t.whenRetry }]);
+        return this.reply(contact, [{ body: t.whenRetry }], undefined, simulate);
       }
       const { name } = contact.flowState.data;
       const service = contact.flowState.data.service || contact.flowState.data.treatment || 'Appointment';
       let booking: Booking;
       try {
-        booking = await this.bookings.create(contact.tenantId, {
-          projectId: contact.projectId, contactId: contact.id,
-          customerName: name, serviceName: service, appointmentAt: when.toISOString(),
-        }, 'flow');
+        if (simulate) {
+          // Validate hours/capacity/plan exactly like a real booking, but
+          // persist nothing and schedule no reminder/review jobs.
+          const svc = settings.services.find(
+            (x) => x.name.toLowerCase() === service.toLowerCase());
+          const duration = svc?.durationMinutes || settings.slotDurationMinutes;
+          this.bookings.assertBookable(settings, project?.package || 'starter', when, duration);
+          booking = {
+            id: 'simulated-booking', tenantId: contact.tenantId,
+            projectId: contact.projectId, contactId: contact.id,
+            customerName: name || contact.name || 'Customer',
+            treatment: service, serviceName: service,
+            appointmentAt: when.toISOString(),
+            endsAt: new Date(when.getTime() + duration * 60_000).toISOString(),
+            status: 'confirmed', createdAt: this.store.now(), updatedAt: this.store.now(),
+            cancelledAt: null, rescheduledAt: null, previousAppointmentAt: null,
+          };
+        } else {
+          booking = await this.bookings.create(contact.tenantId, {
+            projectId: contact.projectId, contactId: contact.id,
+            customerName: name, serviceName: service, appointmentAt: when.toISOString(),
+          }, 'flow');
+        }
       } catch (e) {
         if (e instanceof AppError && ['outside_hours', 'conflict', 'booking_disabled', 'plan_gate'].includes(e.code)) {
           // Stay in awaiting_datetime so the customer can pick another slot.
-          return this.reply(contact, [{ body: t.conflict(e.message) }]);
+          return this.reply(contact, [{ body: t.conflict(e.message) }], undefined, simulate);
         }
         throw e;
       }
@@ -243,7 +311,8 @@ export class FlowEngine {
       // Approved confirmation template if Meta has approved the pack;
       // otherwise a plain service-window confirmation. Template failure
       // (e.g. wallet) must never lose the booking confirmation.
-      const confirmation = this.templatePack?.approvedFor(contact.projectId, 'confirmation');
+      const confirmation = simulate
+        ? null : this.templatePack?.approvedFor(contact.projectId, 'confirmation');
       if (confirmation) {
         try {
           const params = bookingTemplateParams('confirmation', booking, settings);
@@ -251,27 +320,29 @@ export class FlowEngine {
           return { replies: [{ body: sent.message.body }], booking };
         } catch { /* fall through to text confirmation */ }
       }
-      return this.reply(contact, [{ body: t.confirmed(booking, settings) }], booking);
+      return this.reply(contact, [{ body: t.confirmed(booking, settings) }], booking, simulate);
     }
 
     if (['hi', 'hello', 'hii', 'vanakkam', 'menu', 'start', 'வணக்கம்'].includes(lower)) {
-      return this.reply(contact, [this.menu(settings, canBook)]);
+      return this.reply(contact, [this.menu(settings, canBook)], undefined, simulate);
     }
     if (lower.includes('price') || lower.includes('cost') || lower === t.priceBtn.toLowerCase() || lower.includes('விலை')) {
-      return this.reply(contact, [{ body: this.priceReply(settings) }, this.menu(settings, canBook)]);
+      return this.reply(contact, [{ body: this.priceReply(settings) }, this.menu(settings, canBook)], undefined, simulate);
     }
     if (lower.includes('location') || lower.includes('timing') || lower === t.locationBtn.toLowerCase() || lower.includes('இடம்')) {
-      return this.reply(contact, [{ body: t.location(settings) }, this.menu(settings, canBook)]);
+      return this.reply(contact, [{ body: t.location(settings) }, this.menu(settings, canBook)], undefined, simulate);
     }
     if (lower.includes('book') || lower.includes('appointment') || lower === t.bookBtn.toLowerCase() || lower.includes('முன்பதிவு')) {
-      if (!canBook) return this.reply(contact, [{ body: t.bookingOff(settings) }, this.menu(settings, canBook)]);
+      if (!canBook) return this.reply(contact, [{ body: t.bookingOff(settings) }, this.menu(settings, canBook)], undefined, simulate);
       contact.flowState = { step: 'awaiting_name', data: {} };
-      return this.reply(contact, [{ body: t.askName }]);
+      return this.reply(contact, [{ body: t.askName }], undefined, simulate);
     }
-    return this.reply(contact, [{ body: t.unknown(settings) }]);
+    return this.reply(contact, [{ body: t.unknown(settings) }], undefined, simulate);
   }
 
-  private async reply(contact: Contact, replies: FlowReply[], booking?: Booking): Promise<FlowResult> {
+  private async reply(contact: Contact, replies: FlowReply[], booking?: Booking,
+    simulate = false): Promise<FlowResult> {
+    if (simulate) return { replies, booking };
     for (const r of replies) {
       if (r.buttons?.length) await this.sender.sendInteractive(contact, r.body, r.buttons);
       else await this.sender.sendText(contact, r.body);

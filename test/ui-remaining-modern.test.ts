@@ -60,11 +60,11 @@ test('dead stylesheet layers stay removed', () => {
 test('row actions are meaningful icons with hover tooltip + aria-label', () => {
   assert.match(app, /function IconBtn/);
   assert.match(app, /data-tooltip=\{busy \? 'Working…' : label\}/);
-  assert.match(app, /aria-label=\{label\} title=\{label\}/);
+  assert.match(app, /aria-label=\{label\} data-tooltip=/); // no native title: double tooltip
   for (const icon of ['edit', 'trash', 'pause', 'play', 'send', 'eye', 'calendar', 'check', 'refresh']) {
     assert.match(app, new RegExp(`icon="${icon}"|icon=\\{[^}]*'${icon}'`), icon);
   }
-  assert.match(css, /\.icon-btn:hover::after/);
+  assert.match(css, /\[data-tooltip\]:hover::after/);
   assert.match(app, /className="booking-toolbar"/);
   assert.match(css, /\.booking-filter\{display:grid/);
 });

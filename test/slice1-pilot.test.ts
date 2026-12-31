@@ -73,12 +73,13 @@ test('slice1: unknown webhook phone_number_id is ignored, never routed to sole p
   } finally { app.close(); }
 });
 
-test('slice1: production config disables /flows/simulate entirely', async () => {
-  assert.equal(loadConfig({ NODE_ENV: 'production', ALLOW_FLOW_SIMULATE: 'true' }).allowFlowSimulate, false);
+test('slice1: simulator runs in production as dry-run; ALLOW_FLOW_SIMULATE=false disables', async () => {
+  assert.equal(loadConfig({ NODE_ENV: 'production' }).allowFlowSimulate, true);
+  assert.equal(loadConfig({ NODE_ENV: 'production', ALLOW_FLOW_SIMULATE: 'false' }).allowFlowSimulate, false);
   assert.equal(loadConfig({ NODE_ENV: 'development' }).allowFlowSimulate, true);
   const app = await startTestApp();
   try {
-    app.ctx.config.allowFlowSimulate = false; // what production config yields
+    app.ctx.config.allowFlowSimulate = false; // explicit opt-out
     const token = await app.login();
     const r = await app.call('POST', '/flows/simulate',
       { contactId: app.seeded.contact.id, text: 'hi' }, token);

@@ -4,9 +4,12 @@ export const APP_STAGE = 5;
 
 export interface AppConfig {
   port: number;
-  /** NODE_ENV. 'production' disables demo-only endpoints (flow simulate). */
   nodeEnv: string;
-  /** Explicit opt-in for /flows/simulate outside production. Never honoured in production. */
+  /**
+   * Flow simulator availability. In production it runs as a dry-run
+   * (no sends, no writes); outside production it records test messages
+   * like a real inbound. ALLOW_FLOW_SIMULATE=false disables it anywhere.
+   */
   allowFlowSimulate: boolean;
   jwtSecret: string;
   webhookVerifyToken: string;
@@ -235,7 +238,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     port: intEnv(env.PORT, 4174, 1, 65_535),
     nodeEnv,
-    allowFlowSimulate: nodeEnv !== 'production' && env.ALLOW_FLOW_SIMULATE !== 'false',
+    allowFlowSimulate: env.ALLOW_FLOW_SIMULATE !== 'false',
     jwtSecret: normalizeSecret(env.JWT_SECRET) || 'dev-only-change-me',
     webhookVerifyToken: normalizeSecret(env.WEBHOOK_VERIFY_TOKEN) || 'dev-only-verify-token',
     metaAppSecret: normalizeSecret(env.META_APP_SECRET) || 'dev-only-app-secret',

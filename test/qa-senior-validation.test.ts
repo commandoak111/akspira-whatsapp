@@ -254,7 +254,7 @@ test('config: numeric NaN falls back (never NaN), NODE_ENV case-insensitive', ()
     META_RATE_UTILITY_PAISE: 'oops', ALLOW_FLOW_SIMULATE: 'true',
   } as NodeJS.ProcessEnv);
   assert.equal(cfg.nodeEnv, 'production');
-  assert.equal(cfg.allowFlowSimulate, false); // ' Production ' is production
+  assert.equal(cfg.allowFlowSimulate, true); // production simulator = dry-run, still available
   assert.equal(cfg.port, 4174);
   assert.equal(cfg.broadcastRatePerMinute, 60);
   assert.equal(cfg.webhookMaxEventAgeSeconds, 7 * 24 * 3600);

@@ -56,7 +56,7 @@ function IconBtn({ icon, label, onClick, disabled, tone, busy }: {
 }) {
   return (<button type="button" disabled={disabled} onClick={onClick}
     className={`icon-btn${tone === 'danger' ? ' icon-btn-danger' : ''}${tone === 'primary' ? ' icon-btn-primary' : ''}`}
-    aria-label={label} title={label} data-tooltip={busy ? 'Working…' : label}>
+    aria-label={label} data-tooltip={busy ? 'Working…' : label}>
     {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS[icon]} size={16} />}
   </button>);
 }
@@ -134,12 +134,10 @@ function Pagination({ total, page, size, pages, start, end, setPage, setSize, si
         <select value={size} onChange={(e) => setSize(Number(e.target.value))} aria-label={`${label} per page`}>
           {sizes.map((n) => <option key={n} value={n}>{n}</option>)}
         </select></label>
-      <button type="button" className="icon-btn" disabled={page <= 1} aria-label="Previous page"
-        title="Previous page" onClick={() => setPage(page - 1)}>‹</button>
+      <button type="button" className="icon-btn" disabled={page <= 1} aria-label="Previous page" data-tooltip="Previous page" onClick={() => setPage(page - 1)}>‹</button>
       {nums.map((n) => (<button key={n} type="button" aria-current={n === page ? 'page' : undefined}
         className={`pagination-num${n === page ? ' active' : ''}`} onClick={() => setPage(n)}>{n}</button>))}
-      <button type="button" className="icon-btn" disabled={page >= pages} aria-label="Next page"
-        title="Next page" onClick={() => setPage(page + 1)}>›</button>
+      <button type="button" className="icon-btn" disabled={page >= pages} aria-label="Next page" data-tooltip="Next page" onClick={() => setPage(page + 1)}>›</button>
     </span>
   </nav>);
 }
@@ -504,7 +502,7 @@ const fmtWhen = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—';
 /** draft -> Draft, pending_verification -> Pending verification */
 const humanStatus = (v?: string | null) =>
-  v ? v.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : '—';
+  v ? v.replace(/[_.]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^./, (c) => c.toUpperCase()) : '—';
 
 
 /* ---- Wave 2 helpers: template params, IST ranges, honest cost estimates ---- */
@@ -765,7 +763,6 @@ export default function App() {
 
   const project = projects.find((x) => x.id === projectId) || projects[0] || null;
   const isAdmin = me?.user.role === 'owner' || me?.user.role === 'admin';
-  const isAgent = me?.user.role === 'agent';
   // Wave2 BUG-13: billing/wallet/users/reports/jobs/connect are 403 for
   // agents — hide those surfaces instead of showing broken screens.
   const isRoot = me?.user.platformRoot === true;
@@ -859,7 +856,7 @@ export default function App() {
             {projects.length === 0 && <option value="">No project yet</option>}
             {projects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>
-          {isAdmin && <button type="button" className="icon-btn" title="New project"
+          {isAdmin && <button type="button" className="icon-btn" data-tooltip="New project"
             aria-label="New project" onClick={openCreateProject}>+</button>}
         </div>
         <div className="topbar-search">
@@ -902,11 +899,11 @@ export default function App() {
             </button>
           )}
           <button type="button" className="icon-btn bell" aria-label={unread ? `Inbox, ${unread} unread` : 'Inbox'}
-            title="Inbox" onClick={() => go('inbox')}>
+            data-tooltip="Inbox" onClick={() => go('inbox')}>
             <Icon d={Bell} size={18} />
             {unread > 0 && <span className="bell-badge">{unread}</span>}
           </button>
-          <button type="button" className="icon-btn" aria-label="Help" title="Help"
+          <button type="button" className="icon-btn" aria-label="Help" data-tooltip="Help"
             onClick={() => setHelpOpen(true)}>
             <Icon d={CircleHelp} size={18} />
           </button>
@@ -1610,7 +1607,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   const [tplDrafts, setTplDrafts] = useState<Record<string, { templateId: string; params: string[] }>>({});
   const [filter, setFilter] = useState<'open' | 'closed' | 'all'>('open');
   const [triage, setTriage] = useState('all');
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [live, setLive] = useState(true);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -2078,7 +2075,9 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
             <IconBtn icon="plus" label="New conversation" tone="primary"
               onClick={() => void openNewConv()} />
             <button type="button" className={`live-dot ${live ? 'on' : ''}`} aria-pressed={live}
-              title={live ? 'Live updates on — tap to pause' : 'Live updates off — tap to resume'}
+              data-tooltip={live
+                ? `Live updates on${updatedAt ? ` · updated ${updatedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}` : ''} — tap to pause`
+                : 'Live updates off — tap to resume'}
               onClick={() => setLive(!live)}>{live ? 'Live' : 'Paused'}</button>
             <IconBtn icon="refresh" label="Refresh conversations" onClick={() => loadList().catch((e) => setListError(e.message))} />
           </span>
@@ -2177,7 +2176,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
         </EmptyState>}
         {conv && <>
           <div className="thread-detail-head">
-            <button type="button" className="icon-btn thread-back" aria-label="Back to conversation list"
+            <button type="button" className="icon-btn thread-back" aria-label="Back to conversation list" data-tooltip="Back to chats"
               onClick={backToList}><Icon d={ChevronLeft} size={18} /></button>
             <Avatar name={conv.contactName || conv.contactWaId} size="lg" />
             <div className="thread-detail-title">
@@ -2333,11 +2332,11 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
               ))}
             </div>)}
           <div className="composer-reply">
-            <button type="button" className="composer-icon" aria-label="Insert emoji" title="Emoji"
+            <button type="button" className="composer-icon" aria-label="Insert emoji" data-tooltip="Emoji"
               aria-pressed={showEmoji} onClick={() => setShowEmoji(!showEmoji)}>
               <Icon d={ACTION_ICONS.smile} size={18} /></button>
             <button type="button" className="composer-icon" aria-label="Send approved template"
-              title="Send approved template (works outside 24h window)" aria-haspopup="dialog"
+              data-tooltip="Send approved template" aria-haspopup="dialog"
               onClick={() => setTplOpen(true)}>
               <Icon d={ACTION_ICONS.template} size={17} /></button>
             <textarea id="inbox-reply" ref={replyRef} rows={1}
@@ -2348,7 +2347,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (!e.shiftKey || e.ctrlKey || e.metaKey)) { e.preventDefault(); sendReply(); }
               }} />
-            <button type="button" className="send-btn" aria-label="Send reply" title="Send reply"
+            <button type="button" className="send-btn" aria-label="Send reply" data-tooltip="Send reply"
               disabled={!reply.trim() || !conv.contactOptedIn || !conv.windowOpen || busy} onClick={sendReply}>
               {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS.send} size={16} />}
             </button>
@@ -2496,7 +2495,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
 function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
   const [csv, setCsv] = useState('name,phone,tags\n');
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [search, setSearch] = useState('');
   const [tagFilter, setTagFilter] = useState('');
   const [importing, setImporting] = useState(false);
@@ -2810,11 +2809,14 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
   const [contactId, setContactId] = useState('');
   const [text, setText] = useState('hi');
   const [log, setLog] = useState<Array<{ from: 'you' | 'akspira'; body: string; buttons?: string[] }>>([]);
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [busy, setBusy] = useState(false);
   const [presetTarget, setPresetTarget] = useState<(typeof FLOW_PRESETS)[number] | null>(null);
   const [presetOpen, setPresetOpen] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
+  // Ephemeral dry-run state echoed to the server each turn (production
+  // simulator writes nothing; multi-step booking lives in this state).
+  const [simState, setSimState] = useState<unknown>(null);
 
   const loadSettings = () => {
     if (!projectId) return;
@@ -2836,16 +2838,22 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
     if (!isAdmin) { setMsg('The simulator is owner/admin only — agents cannot fabricate customer messages.'); return; }
     setBusy(true); setMsg('');
     try {
-      const r = await api<{ replies: Array<{ body: string; buttons?: string[] }> }>('/flows/simulate', {
-        method: 'POST', body: { contactId: contact.id, text: value },
+      const r = await api<{
+        replies: Array<{ body: string; buttons?: string[] }>;
+        simulation?: unknown; botPaused?: boolean; optedOut?: boolean;
+      }>('/flows/simulate', {
+        method: 'POST', body: { contactId: contact.id, text: value, state: simState },
       });
+      if (r.simulation) setSimState(r.simulation);
       setLog((l) => [...l, { from: 'you', body: value },
         ...r.replies.map((x) => ({ from: 'akspira' as const, body: x.body, buttons: x.buttons }))]);
       if (r.replies.length === 0) {
-        setMsg('No reply — the bot is paused for this contact (human handoff) or they opted out with STOP. Resume the bot in Inbox, or pick another contact.');
+        setMsg(r.optedOut
+          ? 'No reply — this contact opted out (STOP). Type START in the simulator to opt back in for the test.'
+          : 'No reply — the bot is paused for this contact (human handoff). Clear the chat to reset the test, resume the bot in Inbox, or pick another contact.');
       }
       setText('');
-    } catch (e) { setMsg(e instanceof Error ? e.message : 'Simulator failed. It is disabled in production.'); }
+    } catch (e) { setMsg(e instanceof Error ? e.message : 'Simulator failed. Please try again.'); }
     finally { setBusy(false); }
   }
 
@@ -2941,7 +2949,7 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
 
     {simOpen && (
       <Modal icon={MessageSquare} size="lg" title="Booking simulator"
-        description="Chat as a customer and see exactly what the bot replies. Test messages only — nothing goes to a real phone."
+        description="Chat as a customer and see exactly what the bot replies. Dry-run test — nothing is sent to a real phone and no booking/message is saved."
         busy={busy} onClose={() => setSimOpen(false)}>
     {!loading && contacts && contacts.length === 0 && (
       <EmptyState title="Add a contact first">
@@ -2952,7 +2960,7 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
       <div className="field simulator-contact">
         <label htmlFor="sim-contact">Chat as customer</label>
           <select id="sim-contact" value={contact?.id || ''}
-            onChange={(e) => { setContactId(e.target.value); setLog([]); }}>
+            onChange={(e) => { setContactId(e.target.value); setLog([]); setSimState(null); }}>
             {contacts.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name || `+${c.waId}`}{c.optedIn ? '' : ' (STOP — opted out)'}
@@ -2967,7 +2975,7 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
         <button key={q} type="button" className="chip" disabled={busy || !contact || !isAdmin}
           onClick={() => void simulate(q)}>{q}</button>))}
       {log.length > 0 && (
-        <button type="button" className="chip" onClick={() => setLog([])}>Clear chat</button>)}
+        <button type="button" className="chip" onClick={() => { setLog([]); setSimState(null); }}>Clear chat</button>)}
     </div>
     {!isAdmin && <p className="muted">The simulator is owner/admin only — agents cannot fabricate customer messages. You can still read the preset and flow-check panels above.</p>}
     <div className="chat" aria-live="polite">
@@ -3027,7 +3035,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
   const rows = (data || []).filter((t) => !projectId || t.projectId === projectId);
   const [form, setForm] = useState({ name: '', category: 'utility', body: '', language: 'en' });
   const [labelText, setLabelText] = useState('');
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [busy, setBusy] = useState('');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -3236,7 +3244,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
   const [formError, setFormError] = useErrorToast();
   const [preview, setPreview] = useState<CampaignPreview | null>(null);
   const [testWaId, setTestWaId] = useState('');
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [busy, setBusy] = useState('');
   const [confirming, setConfirming] = useState<{ campaign: Campaign; action: 'send' | 'cancel';
     preview: CampaignPreview | null; previewError: string; loadingPreview: boolean } | null>(null);
@@ -3586,7 +3594,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const { data: readiness, reload: reloadReadiness } = useData<CatalogReadiness>(
     projectId ? `/projects/${projectId}/catalog/readiness` : null, [projectId]);
   const [form, setForm] = useState({ retailerId: '', name: '', price: '', description: '', imageUrl: '' });
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [report, setReport] = useState<CatalogSyncReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ product: Product; name: string; price: string;
@@ -3837,7 +3845,7 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
   const [data, setData] = useState<ReportSummary | null>(null);
   const [failed, setFailed] = useState<FailedMessage[]>([]);
   const [error, setError] = useState('');
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [loading, setLoading] = useState(true);
   const [preset, setPreset] = useState<'today' | '7d' | '30d' | 'all' | 'custom'>('7d');
   const [custom, setCustom] = useState({ from: istAddDays(istToday(), -6), to: istToday() });
@@ -4056,7 +4064,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
   const [wallet, setWallet] = useState<WalletView | null>(null);
   const [walletError, setWalletError] = useState('');
   const [error, setError] = useState('');
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [topupRs, setTopupRs] = useState('500');
   const [pendingOrder, setPendingOrder] = useState<{ id: string; invoiceNumber: string; label: string } | null>(null);
   const [reference, setReference] = useState('');
@@ -4524,7 +4532,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const [rows, setRows] = useState<Booking[]>([]);
   const [filter, setFilter] = useState<'confirmed' | 'cancelled' | 'completed' | 'all'>('confirmed');
   const [search, setSearch] = useState('');
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -5000,7 +5008,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
   const [invites, setInvites] = useState<UserInvite[]>([]);
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'admin' | 'agent'>('agent');
-  const [msg, setMsg] = useMsgToast();
+  const [, setMsg] = useMsgToast();
   const [lastToken, setLastToken] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteBusy, setInviteBusy] = useState(false);

@@ -68,6 +68,47 @@ function reqString(value: unknown, field: string, max: number): string {
   if (value.length > max) throw badRequest(`${field} must be at most ${max} characters`);
   return value;
 }
+
+/** Validate the ephemeral simulator state echoed by the client. */
+function parseSimulateState(raw: unknown): {
+  flowState?: { step: 'idle' | 'awaiting_name' | 'awaiting_service' | 'awaiting_treatment' | 'awaiting_datetime'; data: Record<string, string> };
+  optedIn?: boolean; botPaused?: boolean;
+} {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw badRequest('state must be an object');
+  const st = raw as Record<string, unknown>;
+  const out: ReturnType<typeof parseSimulateState> = {};
+  if (st.optedIn !== undefined) {
+    if (typeof st.optedIn !== 'boolean') throw badRequest('state.optedIn must be a boolean');
+    out.optedIn = st.optedIn;
+  }
+  if (st.botPaused !== undefined) {
+    if (typeof st.botPaused !== 'boolean') throw badRequest('state.botPaused must be a boolean');
+    out.botPaused = st.botPaused;
+  }
+  if (st.flowState !== undefined) {
+    const fs = st.flowState as Record<string, unknown> | null;
+    const steps = ['idle', 'awaiting_name', 'awaiting_service', 'awaiting_treatment', 'awaiting_datetime'];
+    if (!fs || typeof fs !== 'object' || Array.isArray(fs)
+      || typeof fs.step !== 'string' || !steps.includes(fs.step)) {
+      throw badRequest('state.flowState.step is invalid');
+    }
+    const data: Record<string, string> = {};
+    if (fs.data !== undefined) {
+      if (!fs.data || typeof fs.data !== 'object' || Array.isArray(fs.data)) {
+        throw badRequest('state.flowState.data must be an object');
+      }
+      for (const [k, v] of Object.entries(fs.data as Record<string, unknown>).slice(0, 10)) {
+        if (typeof v !== 'string' || v.length > 200) {
+          throw badRequest('state.flowState.data values must be short strings');
+        }
+        data[k.slice(0, 40)] = v;
+      }
+    }
+    out.flowState = { step: fs.step as never, data };
+  }
+  return out;
+}
 /** Optional string: undefined/null/'' -> undefined; wrong type/oversize -> 400. */
 function optString(value: unknown, field: string, max: number): string | undefined {
   if (value === undefined || value === null || value === '') return undefined;
@@ -1109,19 +1150,25 @@ export function createHandler(ctx: AppContext) {
         return json(200, [...ctx.store.flows.values()].filter((f) => f.tenantId === tenantId));
       }
       if (path === '/flows/simulate' && method === 'POST') {
-        // Demo/test endpoint: fakes an inbound message. Never in production,
-        // and owner/admin only (agents must not fabricate customer messages).
+        // Owner/admin only (agents must not fabricate customer messages).
+        // Production = dry-run: exact flow replies, zero sends/writes, so
+        // Karuna/clients can test safely on the live app. Outside
+        // production it records the test inbound like a real message.
         if (!ctx.config.allowFlowSimulate) throw notFound('No route POST /flows/simulate');
         ctx.auth.requireRole(auth, ['owner', 'admin']);
-        const contact = ctx.contacts.getContact(tenantId, body.contactId);
+        const contact = ctx.contacts.getContact(tenantId, reqId(body.contactId, 'contactId'));
+        const text = reqString(body.text, 'text', MAX_TEXT_BODY);
+        if (ctx.config.nodeEnv === 'production') {
+          return json(200, await ctx.flow.simulate(contact, text, parseSimulateState(body.state)));
+        }
         contact.lastInboundAt = ctx.store.now();
         const conv = ctx.contacts.conversationFor(contact);
         ctx.contacts.recordMessage({
           tenantId, projectId: contact.projectId, conversationId: conv.id, contactId: contact.id,
-          direction: 'in', type: 'text', body: String(body.text || ''), category: 'service',
+          direction: 'in', type: 'text', body: text, category: 'service',
           status: 'received', metaMessageId: null,
         });
-        return json(200, await ctx.flow.handleInbound(contact, String(body.text || '')));
+        return json(200, await ctx.flow.handleInbound(contact, text));
       }
       if (path === '/templates' && method === 'GET') return json(200, ctx.campaigns.listTemplates(tenantId));
       if (path === '/templates' && method === 'POST') {
