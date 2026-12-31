@@ -83,10 +83,10 @@ function Avatar({ name, size = 'md' }: { name?: string | null; size?: 'sm' | 'md
 }
 /** True data table: column headers on desktop, labelled cards on mobile
  *  (each td carries data-label). Caption names the dataset for SR users. */
-function DataTable({ caption, columns, children }: {
-  caption: string; columns: string[]; children: ReactNode;
+function DataTable({ caption, columns, children, className }: {
+  caption: string; columns: string[]; children: ReactNode; className?: string;
 }) {
-  return (<div className="table-wrap"><table className="data-table">
+  return (<div className="table-wrap"><table className={`data-table${className ? ` ${className}` : ''}`}>
     <caption className="sr-only">{caption}</caption>
     <thead><tr>{columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
     <tbody>{children}</tbody>
@@ -3794,6 +3794,13 @@ function BillingPage({ projectId, projectName, isAdmin }: {
   </>);
 }
 
+function auditDetail(detail: string): string {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s*/i;
+  const rest = detail.replace(uuid, '').trim();
+  if (rest) return humanStatus(rest);
+  const m = detail.match(/^[0-9a-f]{8}/i);
+  return m ? `Ref ${m[0]}…` : detail;
+}
 function AuditPage({ projectName }: { projectName?: string | null }) {
   const [actor, setActor] = useState('');
   const [action, setAction] = useState('');
@@ -3865,12 +3872,12 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
     {msg && !loading && <p className="toolbar-count audit-count" role="status">{msg}</p>}
     {loading && entries.length === 0 && <SkeletonRows />}
     {entries.length > 0 && (
-    <DataTable caption="Audit log" columns={['When', 'Person', 'Action', 'Detail']}>
+    <DataTable caption="Audit log" className="audit-table" columns={['When', 'Person', 'Action', 'Detail']}>
     {entries.map((e) => <tr key={e.id}>
       <td data-label="When" className="cell-nowrap">{fmtWhen(e.createdAt)}</td>
       <td data-label="Person" className="cell-wrap">{e.actor}</td>
       <td data-label="Action">{humanStatus(e.action)}</td>
-      <td data-label="Detail" className="cell-wrap">{e.detail}</td></tr>)}
+      <td data-label="Detail" className="cell-detail" title={e.detail}><span className="cell-truncate">{auditDetail(e.detail)}</span></td></tr>)}
     </DataTable>)}
     <Pagination total={total} page={page} size={pageSize} pages={auditPages}
       start={total === 0 ? 0 : (page - 1) * pageSize} end={Math.min(total, page * pageSize)}

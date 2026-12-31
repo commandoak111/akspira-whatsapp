@@ -2894,3 +2894,59 @@ details:not([open])>*:not(summary){display:none!important}
 .pagination{border:1px solid var(--line);border-top:1px solid var(--line-soft,#e2e8f0);
   border-radius:0 0 var(--radius-lg) var(--radius-lg);background:var(--surface,#fff);
   padding:7px 12px;margin:0 0 10px}
+
+/* ==== Screenshot fixes 2026-12-31 (Karuna): audit detail column,
+   billing hero contrast, template row space, vertical table actions.
+   Inch audit applied to every screen via shared components. ==== */
+/* 1 Audit log: fixed column widths, compact rows, truncated detail */
+.audit-table{table-layout:fixed}
+.audit-table th:nth-child(1),.audit-table td:nth-child(1){width:150px}
+.audit-table th:nth-child(2),.audit-table td:nth-child(2){width:26%}
+.audit-table th:nth-child(3),.audit-table td:nth-child(3){width:26%}
+.audit-table th:nth-child(4),.audit-table td:nth-child(4){width:auto;text-align:left}
+.audit-table td{padding:8px 12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cell-truncate{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+@media (max-width:760px){
+  .audit-table{table-layout:auto}
+  .audit-table td{white-space:normal;overflow:visible}
+  .audit-table th:nth-child(n),.audit-table td:nth-child(n){width:auto}
+}
+/* All tables: last column right only when it is Actions/amount, not Detail */
+.data-table td[data-label="Actions"]{text-align:right}
+.data-table td.cell-amount{text-align:right}
+/* 4 Table action icons: one horizontal row, never stacked */
+.data-table td[data-label="Actions"]{width:1%;white-space:nowrap}
+.table-actions{display:inline-flex;flex-direction:row;flex-wrap:nowrap;gap:4px;
+  justify-content:flex-end;align-items:center;white-space:nowrap}
+.table-actions .icon-btn,.table-actions button{flex:none}
+@media (max-width:760px){
+  .data-table td[data-label="Actions"]{width:auto}
+  .table-actions{justify-content:flex-end}
+  .table-actions button{flex:none}
+}
+/* 2 Billing hero: dark gradient = white readable text */
+.billing-hero{background:linear-gradient(135deg,#0F172A,#1E3A8A 55%,#5B21B6);
+  border-color:#1E3A8A;color:#fff}
+.billing-hero-main,.billing-hero-main p{color:#E2E8F0}
+.billing-hero-label{color:#C4B5FD}
+.billing-balance{color:#fff}
+.billing-hero-sub{color:#CBD5E1}
+.billing-hero-sub strong,.billing-hero-main strong{color:#fff}
+.billing-hero-actions button{background:#fff;color:#1E3A8A;border-color:#fff;filter:none}
+.billing-hero-actions button:hover{background:#EEF2FF;color:#1E3A8A;filter:none}
+.billing-hero-side{background:transparent}
+.billing-fact,.usage-meter{background:#fff;color:var(--ink)}
+/* 3 Templates: bubble fills row, action aligned centre-right, no dead space */
+.row-template{grid-template-columns:minmax(180px,240px) minmax(0,1fr) auto;
+  align-items:center;gap:8px 14px;padding:10px 14px}
+.row-template .wa-bubble{max-width:none;width:100%;margin:0}
+.row-template .actions{align-self:center;justify-content:flex-end;flex-wrap:nowrap;margin:0}
+.row-template .actions button{white-space:nowrap}
+@media (max-width:900px){
+  .row-template{grid-template-columns:1fr;align-items:start}
+  .row-template .actions{justify-content:flex-start}
+}
+/* Inch audit: rows/cards compact, no giant empty height anywhere */
+.row{padding:10px 14px}
+.empty-state{padding:16px}
+.panel{padding:14px}
