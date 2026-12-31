@@ -163,19 +163,21 @@ function useHashRoute(): [Route, (r: Route) => void] {
  *  header (icon tile + title + subtitle + close), body form, sticky footer
  *  (Cancel / Save in .modal-actions). Desktop centred card, mobile bottom
  *  sheet. Focus trapped + restored.
- *  Dirty guard (Karuna): typing/selecting anything marks the form dirty;
- *  backdrop, Escape, swipe-down, header close AND footer Cancel then ask
- *  "Discard changes?" first — an unfinished process is never lost by an
- *  accidental close. A clean (untouched) modal closes immediately.
+ *  Dirty guard is OPT-IN (guardUnsaved) — only true form modals where
+ *  closing would lose entered work (create/edit/import/invite/settings/
+ *  top-up). Simulator, preview, view/details, export, confirm actions
+ *  and info modals close immediately with no alert (Karuna).
  *  Busy (saving) blocks every close path. */
 const MODAL_ICONS = {
   default: Info, danger: TriangleAlert, warning: TriangleAlert, success: CircleCheck,
 } as const;
 function Modal({ title, description, onClose, busy, children, variant = 'default',
-  size = 'md', icon }: {
+  size = 'md', icon, guardUnsaved = false }: {
   title: string; description?: string; onClose: () => void; busy?: boolean;
   children: ReactNode; variant?: keyof typeof MODAL_ICONS;
   size?: 'sm' | 'md' | 'lg'; icon?: LucideIcon;
+  /** Opt-in: ask "Discard changes?" only for unsaved form data. */
+  guardUnsaved?: boolean;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useRef(`modal-title-${Math.random().toString(36).slice(2, 8)}`).current;
@@ -188,10 +190,10 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const confirmRef = useRef(false);
   const keepBtnRef = useRef<HTMLButtonElement>(null);
-  const markDirty = () => { if (!dirtyRef.current) { dirtyRef.current = true; setDirty(true); } };
+  const markDirty = () => { if (guardUnsaved && !dirtyRef.current) { dirtyRef.current = true; setDirty(true); } };
   const attemptClose = () => {
     if (busyRef.current) return;
-    if (dirtyRef.current) { confirmRef.current = true; setConfirmDiscard(true); }
+    if (guardUnsaved && dirtyRef.current) { confirmRef.current = true; setConfirmDiscard(true); }
     else closeRef.current();
   };
   const attemptRef = useRef(attemptClose); attemptRef.current = attemptClose;
@@ -270,7 +272,7 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
             // Footer Cancel/Keep/Go-back is a close path too: guard it the
             // same way instead of letting each screen bypass the check.
             const btn = (e.target as HTMLElement).closest('.modal-actions .ghost');
-            if (btn && dirtyRef.current && !busyRef.current) {
+            if (btn && guardUnsaved && dirtyRef.current && !busyRef.current) {
               e.preventDefault(); e.stopPropagation();
               confirmRef.current = true; setConfirmDiscard(true);
             }
@@ -1022,7 +1024,7 @@ export default function App() {
         </Modal>
       )}
       {projectModal && (
-        <Modal icon={Plus} title="New project" busy={projectBusy}
+        <Modal guardUnsaved icon={Plus} title="New project" busy={projectBusy}
           description="One project per business / WhatsApp number. You can configure services, prices and timings after creating it."
           onClose={() => setProjectModal(false)}>
           <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void createProject(); }}>
@@ -2014,7 +2016,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     }}>
     <ErrorBanner message={listError} onRetry={() => void loadList().catch(() => {})} />
     {newConvOpen && (
-      <Modal icon={MessageSquare} title="New conversation" busy={ncBusy}
+      <Modal guardUnsaved icon={MessageSquare} title="New conversation" busy={ncBusy}
         description="First message to a contact must be an approved template. When they reply, the 24-hour window opens for normal chat."
         onClose={() => setNewConvOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void sendNewConv(); }}>
@@ -2286,7 +2288,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                 </form>
               </Modal>)}
             {editingReply && (
-              <Modal icon={MessageSquare} title={`Edit saved reply — ${editingReply.label}`} busy={replyBusy}
+              <Modal guardUnsaved icon={MessageSquare} title={`Edit saved reply — ${editingReply.label}`} busy={replyBusy}
                 description="This changes the reply for your whole team. It is only inserted into drafts — never auto-sent."
                 onClose={() => setEditingReply(null)}>
                 <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEditedReply(); }}>
@@ -2354,7 +2356,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           </div>
           </div>
           {tplShown && (
-            <Modal icon={FileText} size="lg" title="Send approved template" busy={busy}
+            <Modal guardUnsaved icon={FileText} size="lg" title="Send approved template" busy={busy}
               description="Works outside the 24-hour window. Fill each value — preview shows exactly what the customer gets."
               onClose={() => setTplOpen(false)}>
               <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void act(async () => {
@@ -2601,7 +2603,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
     </>} />
     <ErrorBanner message={error} onRetry={reload} />
     {addOpen && (
-      <Modal icon={Users} size="lg" title="Add contact" busy={addBusy}
+      <Modal guardUnsaved icon={Users} size="lg" title="Add contact" busy={addBusy}
         description="Counter / walk-in customer — no CSV needed. Only add people who agreed to WhatsApp messages from your business."
         onClose={() => setAddOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void addContact(); }}>
@@ -2628,7 +2630,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
         </form>
       </Modal>)}
     {importOpen && (
-      <Modal key={report ? 'imported' : 'import'} icon={Upload} size="lg" title="Import contacts (CSV)" busy={importing}
+      <Modal guardUnsaved key={report ? 'imported' : 'import'} icon={Upload} size="lg" title="Import contacts (CSV)" busy={importing}
         description="One customer per line: name, phone, tags. Only import people who agreed to receive WhatsApp messages — anyone who replies STOP is opted out automatically."
         onClose={() => setImportOpen(false)}>
       {!isAdmin && <p className="muted">Bulk import is owner/admin only. You can still add one contact above.</p>}
@@ -2731,7 +2733,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
         </div>
       </Modal>)}
     {editing && (
-      <Modal icon={Users} title={`Edit ${editing.name || `+${editing.waId}`}`} busy={editBusy}
+      <Modal guardUnsaved icon={Users} title={`Edit ${editing.name || `+${editing.waId}`}`} busy={editBusy}
         description="Name and tags only — the WhatsApp number cannot change. Tags decide campaign audiences."
         onClose={() => setEditing(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEdit(); }}>
@@ -3102,7 +3104,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     </>} />
     <ErrorBanner message={error} onRetry={reload} />
     {isAdmin && createOpen && (
-      <Modal icon={FileText} size="lg" title="New template" busy={busy === 'create'}
+      <Modal guardUnsaved icon={FileText} size="lg" title="New template" busy={busy === 'create'}
         description="Status is set by Meta approval — it starts pending, never self-approved."
         onClose={() => setCreateOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void create(); }}>
@@ -3380,7 +3382,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
       ? <IconBtn icon="plus" tone="primary" label="New campaign" onClick={() => setCreateOpen(true)} /> : undefined} />
     <ErrorBanner message={error} onRetry={reload} />
     {isAdmin && createOpen && (
-      <Modal icon={Megaphone} size="lg" title="New campaign" busy={busy === 'create'}
+      <Modal guardUnsaved icon={Megaphone} size="lg" title="New campaign" busy={busy === 'create'}
         description="Tokens {{name}} and {{business}} fill per customer. Created as a draft — Preview checks recipients and cost before sending."
         onClose={() => setCreateOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void create(); }}>
@@ -3704,7 +3706,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
       </div>)}
     {isAdmin ? (<>
     {createOpen && (
-      <Modal icon={Package} size="lg" title="Add product" busy={busy}
+      <Modal guardUnsaved icon={Package} size="lg" title="Add product" busy={busy}
         description="SKU, name and price customers will see in WhatsApp. Sync to Meta catalogue after adding to publish it."
         onClose={() => setCreateOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void create(); }}>
@@ -3795,7 +3797,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
         </div>
       </Modal>)}
     {editing && (
-      <Modal size="lg" icon={Package} title={`Edit product — ${editing.product.name}`} busy={busy}
+      <Modal guardUnsaved size="lg" icon={Package} title={`Edit product — ${editing.product.name}`} busy={busy}
         description={`SKU ${editing.product.retailerId} stays the same (Meta identifies the item by it). Changes publish on the next catalogue sync.`}
         onClose={() => setEditing(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveEdit(); }}>
@@ -4361,7 +4363,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
       </EmptyState>)}
     </>}
     {topupOpen && (
-      <Modal icon={CreditCard} size="sm" title={`Wallet top-up${projectName ? ` — ${projectName}` : ''}`}
+      <Modal guardUnsaved icon={CreditCard} size="sm" title={`Wallet top-up${projectName ? ` — ${projectName}` : ''}`}
         description="Creates an invoice for this amount. Pay by UPI/bank, submit the reference, and Akspira credits this project's wallet after verifying receipt. Meta message charges debit the wallet at actuals."
         busy={orderBusy === 'topup'} onClose={() => setTopupOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault();
@@ -4406,7 +4408,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
         </div>
       </Modal>)}
     {pendingOrder && (
-      <Modal icon={CreditCard} title="Submit payment reference" busy={referenceBusy}
+      <Modal guardUnsaved icon={CreditCard} title="Submit payment reference" busy={referenceBusy}
         description={`${pendingOrder.label} invoice ${pendingOrder.invoiceNumber}. Pay by UPI/bank, then enter the transaction reference. Activation happens after Akspira verifies receipt. You can also submit later from the invoice list — do not create a duplicate invoice.`}
         onClose={skipReference}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReference(); }}>
@@ -4720,7 +4722,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
           : 'Bookings in this state will appear here.'}
       </EmptyState>)}
     {creating && (
-      <Modal size="lg" icon={Calendar} title="Add booking (phone / walk-in)" busy={createBusy}
+      <Modal guardUnsaved size="lg" icon={Calendar} title="Add booking (phone / walk-in)" busy={createBusy}
         description="For customers who called or walked in. The slot is checked against opening hours and existing bookings."
         onClose={() => setCreating(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitCreate(); }}>
@@ -4793,7 +4795,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
         </div>
       </Modal>)}
     {rescheduling && (
-      <Modal size="sm" icon={Calendar} title="Reschedule booking" busy={rescheduleBusy}
+      <Modal guardUnsaved size="sm" icon={Calendar} title="Reschedule booking" busy={rescheduleBusy}
         description={`${rescheduling.customerName} · ${rescheduling.serviceName || rescheduling.treatment} · currently ${fmtIst(rescheduling.appointmentAt)} IST. Pick a new slot inside opening hours. The customer is NOT notified automatically — message them from Inbox.`}
         onClose={() => setRescheduling(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReschedule(); }}>
@@ -4919,7 +4921,7 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
       </div>
     </Modal>)}
   {editOpen && (
-    <Modal icon={Settings} size="lg" title="Edit business settings"
+    <Modal guardUnsaved icon={Settings} size="lg" title="Edit business settings"
       description="These drive the WhatsApp flow immediately after saving — greeting, services, hours and booking options."
       busy={saving} onClose={() => setEditOpen(false)}>
     <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void save(); }}>
@@ -5057,7 +5059,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
       <IconBtn icon="plus" tone="primary" label="Invite teammate" onClick={() => setInviteOpen(true)} />
     </div>}
     {isAdmin && inviteOpen && (
-      <Modal icon={Users} title="Invite teammate" busy={inviteBusy}
+      <Modal guardUnsaved icon={Users} title="Invite teammate" busy={inviteBusy}
         description="Agents work inbox/bookings; campaigns, exports and billing stay owner/admin. The invite link is shown once and expires in 7 days."
         onClose={() => setInviteOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void invite(); }}>
