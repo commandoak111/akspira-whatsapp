@@ -1857,8 +1857,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           <h2>Inbox{unreadTotal > 0 && <span className="badge">{unreadTotal}</span>}</h2>
           <span className="muted inbox-count">{visibleConvs.length} chats</span>
           <span className="inbox-head-actions">
-            <button type="button" className="mini" title="Message a new contact with an approved template"
-              onClick={() => void openNewConv()}><Icon d={Plus} size={14} /> New conversation</button>
+            <IconBtn icon="plus" label="New conversation" tone="primary"
+              onClick={() => void openNewConv()} />
             <button type="button" className={`live-dot ${live ? 'on' : ''}`} aria-pressed={live}
               title={live ? 'Live updates on — tap to pause' : 'Live updates off — tap to resume'}
               onClick={() => setLive(!live)}>{live ? 'Live' : 'Paused'}</button>
