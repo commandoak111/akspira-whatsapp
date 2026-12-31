@@ -787,6 +787,15 @@ export function createHandler(ctx: AppContext) {
               };
             }));
         }
+        if (method === 'GET' && path === '/platform/subscription-requests') {
+          return json(200, ctx.billing.platformChangeRequests());
+        }
+        if (method === 'POST' && seg[1] === 'subscription-requests' && seg[3] === 'approve') {
+          return json(200, ctx.billing.decideChangeRequest(seg[2], auth.email, true, body.reason));
+        }
+        if (method === 'POST' && seg[1] === 'subscription-requests' && seg[3] === 'reject') {
+          return json(200, ctx.billing.decideChangeRequest(seg[2], auth.email, false, body.reason));
+        }
         throw notFound(`No route ${method} ${path}`);
       }
       if (path === '/me' && method === 'GET') {
@@ -1279,6 +1288,18 @@ export function createHandler(ctx: AppContext) {
       if (path === '/billing' && method === 'GET') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
         return json(200, ctx.billing.view(tenantId));
+      }
+      if (path === '/billing/change-requests' && method === 'GET') {
+        ctx.auth.requireRole(auth, ['owner', 'admin']);
+        return json(200, ctx.billing.listChangeRequests(tenantId));
+      }
+      if (path === '/billing/change-requests' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner']); // client owner requests; admin view-only, agent no access
+        return json(201, ctx.billing.createChangeRequest(tenantId, body, auth.email));
+      }
+      if (seg[0] === 'billing' && seg[1] === 'change-requests' && seg[3] === 'cancel' && method === 'POST') {
+        ctx.auth.requireRole(auth, ['owner']);
+        return json(200, ctx.billing.cancelChangeRequest(tenantId, seg[2], auth.email));
       }
       if (path === '/billing/alerts' && method === 'GET') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);

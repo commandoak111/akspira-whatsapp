@@ -166,6 +166,15 @@ export interface PaymentWebhookEvent {
   payloadHash: string; result: string;
   createdAt: string; updatedAt: string;
 }
+export interface SubscriptionChangeRequest {
+  id: string; tenantId: string; tenantName: string;
+  currentPlan: Plan; requestedPlan: Plan;
+  direction: 'upgrade' | 'downgrade';
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  note: string | null; requestedBy: string;
+  decidedBy: string | null; decidedAt: string | null; decisionReason: string | null;
+  createdAt: string; updatedAt: string;
+}
 export interface AuditEntry { id: string; tenantId: string; actor: string; action: string; detail: string; createdAt: string }
 
 export interface CampaignRecipient {

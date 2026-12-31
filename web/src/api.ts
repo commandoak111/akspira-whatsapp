@@ -627,10 +627,16 @@ export interface BillingOrder {
   id: string; kind: string; plan: string | null; projectId?: string | null; amountPaise: number; status: string;
   invoiceNumber: string; reference: string | null; createdAt: string;
 }
+export interface SubscriptionChangeRequest {
+  id: string; tenantId: string; tenantName: string; currentPlan: string; requestedPlan: string;
+  direction: string; status: string; note: string | null; requestedBy: string;
+  decidedBy: string | null; decisionReason: string | null; createdAt: string;
+}
 export interface BillingView {
   plan: string; subscriptionStatus: string; trialEndsAt: string | null;
   currentPeriodEndsAt: string | null; suspendedReason: string | null;
-  catalog: Array<{ plan: string; pricePaise: number; label: string; quotas: Record<string, number | null> }>;
+  catalog: Array<{ plan: string; pricePaise: number; label: string; tagline?: string; features?: string[]; quotas: Record<string, number | null> }>;
+  changeRequests?: SubscriptionChangeRequest[];
   quotas: Record<string, number | null>; usage: Record<string, number>;
   orders: BillingOrder[]; alerts: BillingAlert[];
   metaRatesPaise: Record<string, number>; metaRatesVerified: boolean; metaRatesWarning?: string;

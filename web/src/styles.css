@@ -3223,3 +3223,7 @@ aside nav button.active{background:linear-gradient(90deg,#4F46E5,#7C3AED);color:
   .settings-savebar button{flex:1 1 0;width:auto;height:48px;min-height:48px;padding:10px 8px}
   .pin-row button{width:100%}
 }
+
+.plan-features{margin:8px 0;padding-left:18px;display:grid;gap:4px;font-size:13px}
+
+.card .card-hint{white-space:normal;overflow:visible;text-overflow:clip}

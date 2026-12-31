@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { api, ApiError, clearSession, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, getStoredSessionState, logout, refreshStoredSession, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type PlatformStatus, type PlatformTenant, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT, SESSION_CHANGED_EVENT, SESSION_EXPIRED_EVENT, type SessionChangedDetail } from './api';
+import { api, ApiError, clearSession, downloadContactsCsv, downloadReportCsv, getAccessToken, getProjectId, getStoredSessionState, logout, refreshStoredSession, saveSession, setProjectId, wakeServer, WAKING_EVENT, type WakingDetail, type Campaign, type Contact, type Conversation, type Dashboard, type Message, type OnboardingStatus, type Product, type Project, type ReportSummary, type Session, type Template, type SignupConfig, type CatalogSyncReport, type AuditEntry, type User, type ProjectSettings, type Booking, type CampaignPreview, type BillingView, type SubscriptionChangeRequest, type UserInvite, type FailedMessage, type WalletView, type ContactImportReport, type OnboardingCompleteness, type TenantInfo, type PlatformStatus, type PlatformTenant, type SavedReply, type CatalogReadiness, type AuditFacets, SUSPENDED_EVENT, SESSION_CHANGED_EVENT, SESSION_EXPIRED_EVENT, type SessionChangedDetail } from './api';
 import { classifyToast, pushToast, toastDurationMs, TOAST_TITLES, type ToastInput, type ToastKind } from './toast';
 import {
   initialSignupState, launchEmbeddedSignup, loadFacebookSdk, parseEmbeddedSignupMessage,
@@ -906,7 +906,7 @@ export default function App() {
         {effectiveRoute === 'campaigns' && projects.length > 0 && <CampaignsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
         {effectiveRoute === 'products' && projects.length > 0 && <ProductsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
         {effectiveRoute === 'reports' && projects.length > 0 && <ReportsPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
-        {effectiveRoute === 'billing' && <BillingPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} />}
+        {effectiveRoute === 'billing' && <BillingPage projectId={project?.id || null} projectName={project?.name || null} isAdmin={isAdmin} isOwner={me?.user.role === 'owner'} />}
         {effectiveRoute === 'audit' && <AuditPage projectName={project?.name || null} />}
         {effectiveRoute === 'settings' && <SettingsPage project={project} isAdmin={isAdmin} go={go} />}
         {effectiveRoute === 'root' && isRoot && <RootPage />}
@@ -1000,6 +1000,17 @@ export default function App() {
 function RootPage() {
   const status = useData<PlatformStatus>('/platform/status');
   const tenants = useData<PlatformTenant[]>('/platform/tenants');
+  const subReqs = useData<SubscriptionChangeRequest[]>('/platform/subscription-requests');
+  const [deciding, setDeciding] = useState('');
+  async function decide(id: string, action: 'approve' | 'reject') {
+    setDeciding(id + action);
+    try {
+      await api(`/platform/subscription-requests/${id}/${action}`, { method: 'POST', body: {} });
+      toast.success(action === 'approve' ? 'Plan change approved and applied.' : 'Plan change rejected.');
+      subReqs.reload(); tenants.reload();
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Decision failed'); }
+    finally { setDeciding(''); }
+  }
   const s = status.data;
   return (<section className="root-page">
     <PageHead route="root" actions={<button type="button" className="ghost" onClick={() => { status.reload(); tenants.reload(); }}>
@@ -1021,6 +1032,23 @@ function RootPage() {
         <p className="muted">Root access is checked on the server for every platform request. Normal tenant owners and agents cannot open this page or its APIs.</p>
       </div>
     </>}
+    <div className="panel">
+      <strong>Subscription change requests</strong>
+      {(subReqs.data || []).filter((r) => r.status === 'pending').length === 0
+        ? <p className="muted">No pending plan change requests.</p>
+        : <DataTable caption="Subscription change requests" columns={['Business', 'Change', 'Requested by', 'Date', 'Actions']}>
+            {(subReqs.data || []).filter((r) => r.status === 'pending').map((r) => (<tr key={r.id}>
+              <td data-label="Business"><strong>{r.tenantName}</strong>{r.note && <small className="cell-sub">{r.note}</small>}</td>
+              <td data-label="Change">{humanStatus(r.currentPlan)} → {humanStatus(r.requestedPlan)} ({r.direction})</td>
+              <td data-label="Requested by">{r.requestedBy}</td>
+              <td data-label="Date">{fmtIst(r.createdAt)}</td>
+              <td data-label="Actions"><span className="table-actions">
+                <button type="button" className="mini" disabled={!!deciding} onClick={() => decide(r.id, 'approve')}>Approve</button>
+                <button type="button" className="mini ghost" disabled={!!deciding} onClick={() => decide(r.id, 'reject')}>Reject</button>
+              </span></td>
+            </tr>))}
+          </DataTable>}
+    </div>
     <div className="panel">
       <strong>Tenants</strong>
       {!tenants.loading && (tenants.data?.length || 0) === 0
@@ -3593,8 +3621,8 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
   </>);
 }
 
-function BillingPage({ projectId, projectName, isAdmin }: {
-  projectId: string | null; projectName: string | null; isAdmin: boolean;
+function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
+  projectId: string | null; projectName: string | null; isAdmin: boolean; isOwner?: boolean;
 }) {
   const [data, setData] = useState<BillingView | null>(null);
   const [wallet, setWallet] = useState<WalletView | null>(null);
@@ -3633,6 +3661,20 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       load();
     } catch (e) { setError(e instanceof Error ? e.message : 'Order failed'); } // ErrorBanner toasts once
     finally { setOrderBusy(''); }
+  }
+  async function requestPlanChange(plan: string) {
+    if (orderBusy) return;
+    setOrderBusy(`change-${plan}`);
+    try {
+      await api('/billing/change-requests', { method: 'POST', body: { requestedPlan: plan } });
+      toast.success(`Plan change to ${humanStatus(plan)} requested. Akspira approval pending — current plan continues until approved.`);
+      load();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Plan change request failed'); }
+    finally { setOrderBusy(''); }
+  }
+  async function cancelPlanChange(id: string) {
+    try { await api(`/billing/change-requests/${id}/cancel`, { method: 'POST', body: {} }); toast.success('Plan change request cancelled.'); load(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Cancel failed'); }
   }
   async function submitReference() {
     if (!pendingOrder) return;
@@ -3811,17 +3853,31 @@ function BillingPage({ projectId, projectName, isAdmin }: {
     </>}
     {tab === 'packages' && <>
     <h3>Packages (Akspira service fee, monthly)</h3>
-    <p className="muted">Package = our software + setup/support. Meta message charges are always separate, from the wallet above.</p>
+    <p className="muted">Package = our software + setup/support. Meta message charges are always separate, from the wallet above. Plan changes need Akspira approval — your current plan continues until then.</p>
+    {(data?.changeRequests || []).filter((r) => r.status === 'pending').map((r) => (
+      <div className="panel" key={r.id}><strong>Pending approval:</strong> {humanStatus(r.currentPlan)} → {humanStatus(r.requestedPlan)} ({r.direction}), requested {fmtIst(r.createdAt)}.
+        {isOwner && <button type="button" className="mini ghost" onClick={() => cancelPlanChange(r.id)}>Cancel request</button>}
+      </div>))}
+    {(data?.changeRequests || []).filter((r) => r.status !== 'pending').slice(0, 3).map((r) => (
+      <p className="muted" key={r.id}>Last plan request: {humanStatus(r.currentPlan)} → {humanStatus(r.requestedPlan)} — {humanStatus(r.status)}{r.decisionReason ? ` (${r.decisionReason})` : ''}</p>))}
     <div className="cards">
       {(data?.catalog || []).map((c) => (
         <div className="card" key={c.plan}>
           <span>{c.label}{data?.plan === c.plan ? ' · current' : ''}</span>
           <strong>₹{(c.pricePaise / 100).toLocaleString('en-IN')}/month</strong>
+          <small className="card-hint">{c.tagline || ''}</small>
+          <ul className="plan-features">{(c.features || []).map((f) => <li key={f}>{f}</li>)}</ul>
           <small className="card-hint">{Object.entries(c.quotas)
             .map(([k, v]) => `${quotaLabel(k)}: ${v ?? '∞'}`).join(' · ')}</small>
-          {isAdmin && <button disabled={!!orderBusy}
-            onClick={() => order({ kind: 'subscription', plan: c.plan }, c.label, `plan-${c.plan}`)}>
-            {orderBusy === `plan-${c.plan}` ? 'Creating invoice…' : data?.plan === c.plan ? 'Renew / pay this package' : `Choose ${humanStatus(c.plan)}`}</button>}
+          <small className="card-hint">Meta message charges separate, at actuals.</small>
+          {data?.plan === c.plan
+            ? <button disabled={!!orderBusy} onClick={() => order({ kind: 'subscription', plan: c.plan }, c.label, `plan-${c.plan}`)}>
+                {orderBusy === `plan-${c.plan}` ? 'Creating invoice…' : 'Renew / pay this package'}</button>
+            : isOwner
+              ? <button disabled={!!orderBusy || (data?.changeRequests || []).some((r) => r.status === 'pending')}
+                  onClick={() => requestPlanChange(c.plan)}>
+                  {orderBusy === `change-${c.plan}` ? 'Requesting…' : `Request ${humanStatus(c.plan)}`}</button>
+              : <p className="muted">Only the workspace owner can request a plan change.</p>}
         </div>
       ))}
     </div>

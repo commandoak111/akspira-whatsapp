@@ -158,8 +158,11 @@ test('slice3: trial expiry suspends and blocks sends', async () => {
 test('slice3: plan quotas enforced (users, contacts, templates, projects, campaigns, messages)', async () => {
   const app = await startTestApp();
   try {
-    const reg = await register(app, 'quota@test.in'); // starter: users 1, projects 1
+    const reg = await register(app, 'quota@test.in'); // starter: users 3, projects 1
     const token = reg.json.token;
+    for (const e of ['a1@quota.test.in','a2@quota.test.in']) {
+      assert.equal((await app.call('POST', '/users', { email: e, password: 'long-enough', role: 'agent' }, token)).status, 201);
+    }
     const invite = await app.call('POST', '/users',
       { email: 'agent@quota.test.in', password: 'long-enough', role: 'agent' }, token);
     assert.equal(invite.status, 402);
@@ -171,7 +174,7 @@ test('slice3: plan quotas enforced (users, contacts, templates, projects, campai
     // Shrink quotas via direct catalog manipulation is not possible; use
     // usage prefill to hit contacts/templates/messages/campaign limits.
     const tenantId = reg.json.tenant.id;
-    for (let i = 0; i < 1000; i += 1) {
+    for (let i = 0; i < 5000; i += 1) {
       app.ctx.store.contacts.set(`c${i}`, {
         id: `c${i}`, tenantId, projectId: proj.json.id, waId: `9190000${String(i).padStart(5, '0')}`,
         name: null, tags: [], attributes: {}, optedIn: true, optedOutAt: null,
@@ -180,7 +183,7 @@ test('slice3: plan quotas enforced (users, contacts, templates, projects, campai
     }
     assert.throws(() => app.ctx.contacts.createContact(tenantId,
       { projectId: proj.json.id, waId: '919111122222' }), /contacts quota/);
-    for (let i = 0; i < 10; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       app.ctx.store.templates.set(`t${i}`, {
         id: `t${i}`, tenantId, projectId: proj.json.id, name: `tpl${i}`, category: 'utility',
         language: 'en', body: 'hi', status: 'pending', createdAt: app.ctx.store.now(),
@@ -188,8 +191,8 @@ test('slice3: plan quotas enforced (users, contacts, templates, projects, campai
     }
     assert.throws(() => app.ctx.campaigns.createTemplate(tenantId,
       { projectId: proj.json.id, name: 'one-more', category: 'utility', body: 'hi' }), /templates quota/);
-    // messages quota: starter 5000/month
-    for (let i = 0; i < 5000; i += 1) {
+    // messages quota: starter 10000/month
+    for (let i = 0; i < 10000; i += 1) {
       app.ctx.store.messages.set(`m${i}`, {
         id: `m${i}`, tenantId, projectId: proj.json.id, conversationId: 'x', contactId: 'c0',
         direction: 'out', type: 'text', body: 'hi', category: 'service', status: 'sent',
@@ -197,8 +200,8 @@ test('slice3: plan quotas enforced (users, contacts, templates, projects, campai
       });
     }
     assert.throws(() => app.ctx.billing.assertMessageQuota(tenantId, 1), /messagesPerMonth quota/);
-    // campaigns quota: starter 2/month already sent
-    for (let i = 0; i < 2; i += 1) {
+    // campaigns quota: starter 0/month (reply-only, no campaigns)
+    for (let i = 0; i < 0; i += 1) {
       app.ctx.store.campaigns.set(`camp${i}`, {
         id: `camp${i}`, tenantId, projectId: proj.json.id, templateId: 't0', name: `c${i}`,
         audienceTag: null, status: 'sent', recipientCount: 1, costPaise: 0,

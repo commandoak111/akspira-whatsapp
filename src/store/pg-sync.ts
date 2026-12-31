@@ -64,6 +64,7 @@ export const ENTITY_DEFS: EntityDef[] = [
   { table: 'payment_webhook_events', collection: 'paymentWebhookEvents', kind: 'map', keyBy: 'eventKey' },
   { table: 'user_invites', collection: 'userInvites', kind: 'map', keyBy: 'tokenHash' },
   { table: 'saved_replies', collection: 'savedReplies', kind: 'map' },
+  { table: 'subscription_change_requests', collection: 'subscriptionChangeRequests', kind: 'map' },
 ];
 
 const camelToSnake = (s: string) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);

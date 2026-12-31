@@ -53,12 +53,14 @@ test('pilot: teammate invite create -> accept -> login role; revoke + reuse bloc
   } finally { app.close(); }
 });
 
-test('pilot: invite quota counts pending invites (starter = 1 user)', async () => {
+test('pilot: invite quota counts pending invites (starter = 3 users)', async () => {
   const app = await startTestApp();
   try {
     const reg = await app.call('POST', '/auth/register',
       { tenantName: 'Solo Clinic', email: 'solo@example.com', password: 'solo-password' });
-    const token = reg.json.token as string; // Starter trial, users quota 1 (owner)
+    const token = reg.json.token as string; // Starter trial, users quota 3 (owner + 2)
+    assert.equal((await app.call('POST', '/users/invites', { email: 'h1@example.com', role: 'agent' }, token)).status, 201);
+    assert.equal((await app.call('POST', '/users/invites', { email: 'h2@example.com', role: 'agent' }, token)).status, 201);
     const inv = await app.call('POST', '/users/invites',
       { email: 'helper@example.com', role: 'agent' }, token);
     assert.equal(inv.status, 402);

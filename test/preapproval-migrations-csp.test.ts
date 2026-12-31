@@ -61,10 +61,10 @@ async function loadMigrations() {
   return migrations;
 }
 
-test('teamB migrations: 001-012 contiguous, every statement provably idempotent', async () => {
+test('teamB migrations: 001-013 contiguous, every statement provably idempotent', async () => {
   const migrations = await loadMigrations();
   assert.deepEqual(migrations.map((m) => m.file.slice(0, 3)),
-    ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012']);
+    ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013']);
 
   for (const { file, statements } of migrations) {
     const droppedConstraints = new Set<string>();
@@ -180,11 +180,12 @@ function fakePgPool() {
 test('teamB runner: clone apply once, second run no-op, txn + advisory lock, checksums', async () => {
   const { pool, recorded, calls } = fakePgPool();
   const first = await runMigrations(pool);
-  assert.equal(first.length, 12);
+  assert.equal(first.length, 13);
   assert.equal(first[0], '001_init.sql');
   assert.equal(first[10], '011_wave5_saved_replies.sql');
   assert.equal(first[11], '012_user_token_version.sql');
-  assert.equal(recorded.size, 12);
+  assert.equal(first[12], '013_subscription_change_requests.sql');
+  assert.equal(recorded.size, 13);
   for (const [name, checksum] of recorded) {
     assert.equal(checksum, migrationChecksum(await read(`../db/migrations/${name}`)), name);
   }
@@ -207,7 +208,7 @@ test('teamB runner: checksum drift fails loudly and rolls back; legacy rows back
   const legacy = fakePgPool();
   legacy.recorded.set('001_init.sql', null); // applied before checksums existed
   const done = await runMigrations(legacy.pool);
-  assert.equal(done.length, 11, 'legacy-applied 001 is skipped, rest apply');
+  assert.equal(done.length, 12, 'legacy-applied 001 is skipped, rest apply');
   assert.equal(legacy.recorded.get('001_init.sql'),
     migrationChecksum(await read('../db/migrations/001_init.sql')),
     'legacy checksum backfilled from current file');

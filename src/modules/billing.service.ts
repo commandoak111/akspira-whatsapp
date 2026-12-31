@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Store } from '../store/store.ts';
-import type { BillingOrder, Plan, SubscriptionStatus, Tenant } from '../store/types.ts';
+import type { BillingOrder, Plan, SubscriptionChangeRequest, SubscriptionStatus, Tenant } from '../store/types.ts';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../core/errors.ts';
 import type { WalletService } from './wallet.service.ts';
 import { planAllowsBooking } from './business-settings.service.ts';
@@ -19,18 +19,21 @@ export interface PlanQuotas {
   contacts: number | null; templates: number | null; users: number | null;
   campaignsPerMonth: number | null; messagesPerMonth: number | null; projects: number | null;
 }
-export const PLAN_CATALOG: Record<Plan, { pricePaise: number; label: string; quotas: PlanQuotas }> = {
+export const PLAN_CATALOG: Record<Plan, { pricePaise: number; label: string; tagline: string; features: string[]; quotas: PlanQuotas }> = {
   starter: {
-    pricePaise: 250_000, label: 'Starter (reply system)',
-    quotas: { contacts: 1000, templates: 10, users: 1, campaignsPerMonth: 2, messagesPerMonth: 5000, projects: 1 },
+    pricePaise: 250_000, label: 'Starter', tagline: 'Reply system, done for you',
+    features: ['Instant replies, menu, price, timing, location', 'Shared inbox (owner + 2 users)', 'Contacts + tags', 'No booking, reminders or campaigns'],
+    quotas: { contacts: 5000, templates: 20, users: 3, campaignsPerMonth: 0, messagesPerMonth: 10_000, projects: 1 },
   },
   growth: {
-    pricePaise: 499_900, label: 'Growth (booking/reminder/review)',
-    quotas: { contacts: 10_000, templates: 30, users: 3, campaignsPerMonth: 10, messagesPerMonth: 50_000, projects: 3 },
+    pricePaise: 499_900, label: 'Growth', tagline: 'Booking system, done for you',
+    features: ['Everything in Starter', 'Booking + confirmation + reminder', 'Review request', 'Owner + 5 users, 4 campaigns/month'],
+    quotas: { contacts: 25_000, templates: 50, users: 6, campaignsPerMonth: 4, messagesPerMonth: 50_000, projects: 3 },
   },
   premium: {
-    pricePaise: 799_900, label: 'Premium (repeat sales)',
-    quotas: { contacts: null, templates: null, users: null, campaignsPerMonth: null, messagesPerMonth: null, projects: null },
+    pricePaise: 799_900, label: 'Premium', tagline: 'Repeat-sales system, done for you',
+    features: ['Everything in Growth', 'Repeat-sales + reactivation campaigns', 'Multi-branch (5 numbers/projects)', 'Owner + 10 users, 12 campaigns/month'],
+    quotas: { contacts: 100_000, templates: 100, users: 11, campaignsPerMonth: 12, messagesPerMonth: 200_000, projects: 5 },
   },
 };
 export const PLANS = Object.keys(PLAN_CATALOG) as Plan[];
@@ -262,7 +265,7 @@ export class BillingService {
 
   /** Server-side plan assignment (approved order / platform admin / seed only). */
   assignPlan(tenantId: string, plan: Plan, actor: string,
-    opts: { status?: SubscriptionStatus; periodDays?: number } = {}): Tenant {
+    opts: { status?: SubscriptionStatus; periodDays?: number; preservePeriod?: boolean } = {}): Tenant {
     // Validate EVERYTHING before mutating (root assign is atomic): a bad
     // status/periodDays must not leave the plan half-assigned.
     if (!PLANS.includes(plan)) throw badRequest(`plan must be one of ${PLANS.join(', ')}`);
@@ -283,10 +286,13 @@ export class BillingService {
     tenant.suspendedReason = status === 'suspended' ? 'suspended_by_platform' : null;
     tenant.planAssignedBy = actor;
     tenant.planAssignedAt = new Date(now).toISOString();
-    if (status === 'active') {
+    if (status === 'active' && !opts.preservePeriod) {
       const base = tenant.currentPeriodEndsAt && new Date(tenant.currentPeriodEndsAt).getTime() > now
         ? new Date(tenant.currentPeriodEndsAt).getTime() : now;
       tenant.currentPeriodEndsAt = new Date(base + (opts.periodDays ?? 30) * DAY_MS).toISOString();
+    }
+    if (status === 'active' && opts.preservePeriod && !tenant.currentPeriodEndsAt) {
+      tenant.currentPeriodEndsAt = new Date(now + (opts.periodDays ?? 30) * DAY_MS).toISOString();
     }
     if (status === 'trial') {
       tenant.trialEndsAt = new Date(now + (opts.periodDays ?? this.trialDays) * DAY_MS).toISOString();
@@ -320,6 +326,68 @@ export class BillingService {
     }
     this.store.auditLog(tenantId, actor, 'billing.plan_assigned', `${plan}/${tenant.subscriptionStatus}`);
     return tenant;
+  }
+
+
+  listChangeRequests(tenantId: string) {
+    return [...this.store.subscriptionChangeRequests.values()]
+      .filter((r) => r.tenantId === tenantId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  createChangeRequest(tenantId: string, input: { requestedPlan?: unknown; note?: unknown }, actor: string) {
+    const tenant = this.tenant(tenantId);
+    if (!PLANS.includes(input.requestedPlan as Plan)) throw badRequest(`requestedPlan must be one of ${PLANS.join(', ')}`);
+    const requestedPlan = input.requestedPlan as Plan;
+    if (requestedPlan === tenant.plan) throw badRequest('That is already your current plan. Choose a different plan to request a change.');
+    if (input.note !== undefined && input.note !== null && typeof input.note !== 'string') throw badRequest('note must be a string');
+    const pending = this.listChangeRequests(tenantId).find((r) => r.status === 'pending');
+    if (pending) throw conflict(`A plan change to ${pending.requestedPlan} is already pending Akspira approval. Cancel it before requesting another.`);
+    const now = new Date(this.nowFn()).toISOString();
+    const req: SubscriptionChangeRequest = {
+      id: this.store.id(), tenantId, tenantName: tenant.name,
+      currentPlan: tenant.plan, requestedPlan,
+      direction: PLANS.indexOf(requestedPlan) > PLANS.indexOf(tenant.plan) ? 'upgrade' : 'downgrade',
+      status: 'pending', note: typeof input.note === 'string' ? input.note.trim().slice(0, 500) || null : null,
+      requestedBy: actor, decidedBy: null, decidedAt: null, decisionReason: null,
+      createdAt: now, updatedAt: now,
+    };
+    this.store.subscriptionChangeRequests.set(req.id, req);
+    this.store.auditLog(tenantId, actor, 'billing.plan_change_requested', `${req.currentPlan} -> ${requestedPlan}`);
+    return req;
+  }
+  cancelChangeRequest(tenantId: string, id: string, actor: string) {
+    const req = this.store.subscriptionChangeRequests.get(id);
+    if (!req || req.tenantId !== tenantId) throw notFound('Plan change request not found');
+    if (req.status !== 'pending') throw conflict('Only a pending plan change request can be cancelled');
+    req.status = 'cancelled'; req.updatedAt = new Date(this.nowFn()).toISOString();
+    this.store.auditLog(tenantId, actor, 'billing.plan_change_cancelled', `${req.currentPlan} -> ${req.requestedPlan}`);
+    return req;
+  }
+  platformChangeRequests() {
+    return [...this.store.subscriptionChangeRequests.values()]
+      .sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1)
+        || b.createdAt.localeCompare(a.createdAt));
+  }
+  decideChangeRequest(id: string, actor: string, approve: boolean, reason?: unknown) {
+    const req = this.store.subscriptionChangeRequests.get(id);
+    if (!req) throw notFound('Plan change request not found');
+    if (req.status !== 'pending') throw conflict('This plan change request was already decided');
+    if (reason !== undefined && reason !== null && typeof reason !== 'string') throw badRequest('reason must be a string');
+    const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 500) || null : null;
+    const now = new Date(this.nowFn()).toISOString();
+    req.decidedBy = actor; req.decidedAt = now; req.decisionReason = cleanReason; req.updatedAt = now;
+    if (!approve) {
+      req.status = 'rejected';
+      this.store.auditLog(req.tenantId, actor, 'billing.plan_change_rejected', `${req.currentPlan} -> ${req.requestedPlan}${cleanReason ? `: ${cleanReason}` : ''}`);
+      return req;
+    }
+    req.status = 'approved';
+    // Root approval = payment/terms verified by Akspira (manual model).
+    // Upgrade starts a fresh 30-day period; downgrade keeps paid period end.
+    this.assignPlan(req.tenantId, req.requestedPlan, actor,
+      { status: 'active', periodDays: 30, preservePeriod: req.direction === 'downgrade' });
+    this.store.auditLog(req.tenantId, actor, 'billing.plan_change_approved', `${req.currentPlan} -> ${req.requestedPlan}`);
+    return req;
   }
 
   suspend(tenantId: string, actor: string, reason: unknown = 'suspended_by_platform'): Tenant {
@@ -733,6 +801,7 @@ export class BillingService {
       quotas: this.quotasFor(tenant),
       usage: this.usage(tenantId),
       orders: this.listOrders(tenantId),
+      changeRequests: this.listChangeRequests(tenantId),
       alerts: this.alerts(tenantId),
       metaRatesPaise: this.rates,
       metaRatesMilliPaise: this.ratesMilliPaise,

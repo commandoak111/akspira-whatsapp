@@ -57,8 +57,8 @@ test('migration runner: applies pending in order, skips applied', async () => {
     return [];
   });
   const done = await runMigrations(pool);
-  assert.deepEqual(done, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql', '009_wave3_hardening.sql', '010_wave4_catalog_unique.sql', '011_wave5_saved_replies.sql', '012_user_token_version.sql']);
-  assert.deepEqual(applied, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql', '009_wave3_hardening.sql', '010_wave4_catalog_unique.sql', '011_wave5_saved_replies.sql', '012_user_token_version.sql']);
+  assert.deepEqual(done, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql', '009_wave3_hardening.sql', '010_wave4_catalog_unique.sql', '011_wave5_saved_replies.sql', '012_user_token_version.sql', '013_subscription_change_requests.sql']);
+  assert.deepEqual(applied, ['002_stage2.sql', '003_stage3.sql', '004_stage4.sql', '005_slice1_inbox.sql', '006_slice2_business_flow.sql', '007_slice3_billing.sql', '008_pilot_hardening.sql', '009_wave3_hardening.sql', '010_wave4_catalog_unique.sql', '011_wave5_saved_replies.sql', '012_user_token_version.sql', '013_subscription_change_requests.sql']);
   assert.ok(calls.some((c) => c.text.includes('create table if not exists refresh_tokens')));
 });
 

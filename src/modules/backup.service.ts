@@ -20,7 +20,7 @@ const MAP_COLLECTIONS = [
   'tenants', 'users', 'projects', 'contacts', 'conversations', 'messages',
   'templates', 'flows', 'campaigns', 'bookings', 'campaignRecipients',
   'refreshTokens', 'passwordResets', 'products', 'idempotencyKeys',
-  'mediaAssets', 'projectSettings', 'billingOrders', 'paymentWebhookEvents',
+  'mediaAssets', 'projectSettings', 'billingOrders', 'paymentWebhookEvents', 'subscriptionChangeRequests',
   'userInvites', 'savedReplies',
 ] as const;
 

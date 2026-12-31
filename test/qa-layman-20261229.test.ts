@@ -315,8 +315,8 @@ test('qa6 templates: reserved purpose/name blocked, paramLabels mismatch rejecte
     }
   } finally { app.close(); }
 
-  // Provision quota: Starter = 10 templates; project pack (4) + ta (4) = 8,
-  // a third language pack (4 more) must 402 and create nothing.
+  // Provision quota: Starter = 20 templates; packs en+ta+hi+te+kn = 20,
+  // a sixth language pack (4 more) must 402 and create nothing.
   const app2 = await startTestApp();
   try {
     const reg = await app2.call('POST', '/auth/register',
@@ -326,11 +326,12 @@ test('qa6 templates: reserved purpose/name blocked, paramLabels mismatch rejecte
     const ta = await app2.call('POST', `/projects/${project.id}/template-pack/provision`,
       { language: 'ta' }, token);
     assert.equal(ta.status, 200, JSON.stringify(ta.json));
+    for (const lang of ['hi','te','kn']) assert.equal((await app2.call('POST', `/projects/${project.id}/template-pack/provision`, { language: lang }, token)).status, 200);
     const hi = await app2.call('POST', `/projects/${project.id}/template-pack/provision`,
-      { language: 'hi' }, token);
+      { language: 'ml' }, token);
     assert.equal(hi.status, 402, JSON.stringify(hi.json));
     assert.equal([...app2.ctx.store.templates.values()]
-      .filter((t) => t.tenantId === reg.json.tenant.id && t.language === 'hi').length, 0,
+      .filter((t) => t.tenantId === reg.json.tenant.id && t.language === 'ml').length, 0,
     'quota-blocked provision creates no partial pack');
   } finally { app2.close(); }
 });
@@ -399,7 +400,7 @@ test('qa8 limits: NaN defaults, audit clamp, reports invalid timezone 400', asyn
 test('qa9 team: quota counts pending on direct create + accept; admin cannot mint admin', async () => {
   const app = await startTestApp();
   try {
-    const owner = await app.login(); // demo Growth: users quota 3
+    const owner = await app.login(); // demo Growth: users quota 6
     // Owner creates an admin (2 users), admin cannot mint another admin.
     const adminCreated = await app.call('POST', '/users',
       { email: 'qa-admin@akspira.local', password: 'admin-password', role: 'admin' }, owner);
@@ -410,7 +411,10 @@ test('qa9 team: quota counts pending on direct create + accept; admin cannot min
       { email: 'qa-admin2@akspira.local', password: 'admin-password', role: 'admin' }, admin)).status, 403);
     assert.equal((await app.call('POST', '/users/invites',
       { email: 'qa-admin3@akspira.local', role: 'admin' }, admin)).status, 403);
-    // Admin inviting an agent is fine (pending invite = 3rd seat).
+    for (const e of ['qa-f1@akspira.local','qa-f2@akspira.local','qa-f3@akspira.local']) {
+      assert.equal((await app.call('POST', '/users', { email: e, password: 'agent-password', role: 'agent' }, owner)).status, 201);
+    }
+    // Admin inviting an agent is fine (pending invite = 6th seat).
     const invite = await app.call('POST', '/users/invites',
       { email: 'qa-agent2@akspira.local', role: 'agent' }, admin);
     assert.equal(invite.status, 201, JSON.stringify(invite.json));
@@ -418,7 +422,7 @@ test('qa9 team: quota counts pending on direct create + accept; admin cannot min
     const direct = await app.call('POST', '/users',
       { email: 'qa-direct@akspira.local', password: 'direct-password', role: 'agent' }, owner);
     assert.equal(direct.status, 402, JSON.stringify(direct.json));
-    // Accepting the pending invite fits exactly (3 users).
+    // Accepting the pending invite fits exactly (6 users).
     const accepted = await app.call('POST', '/auth/invites/accept',
       { token: invite.json.inviteToken, password: 'agent-password' });
     assert.equal(accepted.status, 201, JSON.stringify(accepted.json));
@@ -431,13 +435,12 @@ test('qa9 team: quota counts pending on direct create + accept; admin cannot min
       { tenantName: 'Fill Shop', email: 'qa-fill@example.com', password: 'fill-password' });
     const token = reg.json.token as string;
     app2.ctx.billing.assignPlan(reg.json.tenant.id, 'growth', 'test',
-      { status: 'active', periodDays: 30 }); // users quota 3
+      { status: 'active', periodDays: 30 }); // users quota 6
     const invite = await app2.call('POST', '/users/invites',
       { email: 'qa-late@akspira.local', role: 'agent' }, token);
     assert.equal(invite.status, 201, JSON.stringify(invite.json));
     // Fill the remaining seats directly in the store (race/downgrade sim).
-    await makeUser(app2, 'qa-fill1@akspira.local', 'agent', reg.json.tenant.id);
-    await makeUser(app2, 'qa-fill2@akspira.local', 'agent', reg.json.tenant.id);
+    for (let i = 1; i <= 5; i += 1) await makeUser(app2, `qa-fill${i}@akspira.local`, 'agent', reg.json.tenant.id);
     const accepted = await app2.call('POST', '/auth/invites/accept',
       { token: invite.json.inviteToken, password: 'late-password' });
     assert.equal(accepted.status, 402, JSON.stringify(accepted.json));
