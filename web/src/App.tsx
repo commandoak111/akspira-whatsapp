@@ -1354,7 +1354,7 @@ function useData<T>(path: string | null, deps: unknown[] = []) {
  *  Result/error stays INSIDE the modal until dismissed — closing the modal
  *  on completion with the message below the panel read as a silent failure
  *  (2026-12-29: plan_gate error unseen, counts stayed zero). */
-function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () => void }) {
+function DemoSeedPanel({ project, onLoaded, compact }: { project: Project; onLoaded?: () => void; compact?: boolean }) {
   const [confirming, setConfirming] = useState<null | 'load' | 'reset'>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
@@ -1380,11 +1380,12 @@ function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () 
   }
   const done = Boolean(msg || err);
   return (
-    <div className="panel">
-      <strong>Demo data</strong>
-      <p className="muted">Load sample dental contacts, inbox chats, bookings, products and campaigns
+    <div className={compact ? 'panel compact-row' : 'panel'}>
+      <div className="compact-row-text"><strong>Demo data</strong>
+      {!compact && <p className="muted">Load sample dental contacts, inbox chats, bookings, products and campaigns
         into “{project.name}” to try every screen. No WhatsApp messages are sent.
-        Loading again adds no duplicates.</p>
+        Loading again adds no duplicates.</p>}
+      {compact && <span className="muted"> Sample data to try every screen — no messages sent.</span>}</div>
       <div className="chip-row">
         <button type="button" disabled={busy} onClick={() => open('load')}>Load demo data</button>
         <button type="button" className="ghost" disabled={busy} onClick={() => open('reset')}>Reset demo data</button>
@@ -1421,6 +1422,31 @@ function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () 
     </div>);
 }
 
+function AttentionPanel({ alerts }: { alerts: { severity?: string; message: string }[] }) {
+  const [open, setOpen] = useState(false);
+  if (!alerts.length) return null;
+  const critical = alerts.some((a) => a.severity === 'critical');
+  return (<>
+    <div className={critical ? 'error error-banner attention-row' : 'panel next-step attention-row'}
+      role={critical ? 'alert' : undefined}>
+      <span><strong>Needs attention ({alerts.length})</strong> — {alerts[0].message}</span>
+      {alerts.length > 1 && <button type="button" className="mini ghost" onClick={() => setOpen(true)}>
+        View all {alerts.length}</button>}
+    </div>
+    {open && (
+      <Modal icon={TriangleAlert} title={`Needs attention (${alerts.length})`}
+        description="Account notices for this workspace. Nothing here blocks daily work unless marked critical."
+        onClose={() => setOpen(false)}>
+        <ul className="attention-list">
+          {alerts.map((a, i) => <li key={i}>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</li>)}
+        </ul>
+        <div className="modal-actions">
+          <button type="button" onClick={() => setOpen(false)}>Close</button>
+        </div>
+      </Modal>)}
+  </>);
+}
+
 function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
   project: Project | null; go: (r: Route) => void; isAdmin: boolean; isOwner?: boolean; onCreateProject?: () => void;
 }) {
@@ -1428,6 +1454,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
   // Wave3: onboarding completeness.steps from the API (owner/admin only —
   // it contains wallet balance). Agents never call wallet/completeness.
   const [completeness, setCompleteness] = useState<OnboardingCompleteness | null>(null);
+  const [doneOpen, setDoneOpen] = useState(false);
   const [extraNonce, setExtraNonce] = useState(0);
   const [extra, setExtra] = useState<{ contacts: number | null;
     approvedTemplates: number | null; walletPaise: number | null; freeServiceLeft: number | null }>(
@@ -1520,29 +1547,46 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
           return <>
             {pending.length > 0 && <ol>{pending.map(render)}</ol>}
             {done.length > 0 && <div className="done-steps">
-              <strong>{done.length} done</strong><ol>{done.map(render)}</ol></div>}
+              <span className="muted">✓ {done.length} step{done.length === 1 ? '' : 's'} done</span>{' '}
+              <button type="button" className="mini ghost" onClick={() => setDoneOpen(true)}>View done steps</button>
+              {doneOpen && (
+                <Modal icon={CircleCheck} title={`Done steps (${done.length})`}
+                  description="Setup steps already complete for this project."
+                  onClose={() => setDoneOpen(false)}>
+                  <ol className="checklist-modal-list">{done.map(render)}</ol>
+                  <div className="modal-actions">
+                    <button type="button" onClick={() => setDoneOpen(false)}>Close</button>
+                  </div>
+                </Modal>)}
+            </div>}
           </>;
         })()}
       </div>
     )}
-    {loading && !data ? <SkeletonCards count={7} /> : (
+    {loading && !data ? <SkeletonCards count={4} /> : (<>
     <div className="cards">
-      <Card label="Contacts" value={extra.contacts ?? data?.contacts} hint="This project" onClick={() => go('contacts')} />
-      <Card label="Conversations" value={data?.conversations} hint="Chats so far" onClick={() => go('inbox')} />
       <Card tone={(data?.unreadConversations ?? 0) > 0 ? 'warn' : undefined} label="Unread chats" value={data?.unreadConversations} hint="Waiting for a reply" onClick={() => go('inbox')} />
       <Card label="Bookings" value={data?.bookings} hint="Appointments taken" onClick={() => go('bookings')} />
-      {isAdmin && <Card label="Wallet balance" value={walletValue}
-        hint={extra.freeServiceLeft !== null
-          ? `${extra.freeServiceLeft} free service replies left this month`
-          : extra.walletPaise !== null ? 'This project — Meta charges' : 'All projects — Meta charges'}
-        onClick={() => go('billing')} />}
-      {isAdmin && <Card label="Messages waiting" value={data?.queuedJobs} hint="Queued to send" />}
-      {isAdmin && <Card tone={(data?.failedMessages ?? 0) > 0 ? 'alert' : undefined} label="Failed messages" value={data?.failedMessages} hint="See Reports to retry" onClick={() => go('reports')} />}
-    </div>)}
-    {isAdmin && (data?.billingAlerts || []).map((a, i) => (
-      <div key={i} className={a.severity === 'critical' ? 'error error-banner' : 'panel next-step'} role={a.severity === 'critical' ? 'alert' : undefined}><span>{a.severity === 'critical' ? '⚠ ' : ''}{a.message}</span></div>
-    ))}
-    {isOwner && project && <DemoSeedPanel project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} />}
+      <Card label="Conversations" value={data?.conversations} hint="Chats so far" onClick={() => go('inbox')} />
+      {isAdmin
+        ? <Card label="Wallet balance" value={walletValue}
+            hint={extra.freeServiceLeft !== null
+              ? `${extra.freeServiceLeft} free service replies left this month`
+              : extra.walletPaise !== null ? 'This project — Meta charges' : 'All projects — Meta charges'}
+            onClick={() => go('billing')} />
+        : <Card label="Contacts" value={extra.contacts ?? data?.contacts} hint="This project" onClick={() => go('contacts')} />}
+    </div>
+    {isAdmin && (
+      <div className="panel stat-strip" aria-label="More numbers">
+        <button type="button" onClick={() => go('contacts')}>Contacts <strong>{extra.contacts ?? data?.contacts ?? '…'}</strong></button>
+        <span>Messages waiting <strong>{data?.queuedJobs ?? '…'}</strong></span>
+        <button type="button" className={(data?.failedMessages ?? 0) > 0 ? 'stat-alert' : ''}
+          onClick={() => go('reports')}>Failed messages <strong>{data?.failedMessages ?? '…'}</strong>
+          {(data?.failedMessages ?? 0) > 0 ? ' — retry in Reports' : ''}</button>
+      </div>)}
+    </>)}
+    {isAdmin && <AttentionPanel alerts={data?.billingAlerts || []} />}
+    {isOwner && project && <DemoSeedPanel compact project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} />}
     {false && isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
   </>);
 }
@@ -2887,7 +2931,7 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
     {settings && (
       <div className="panel checklist">
         <strong>Flow check — {blockers.length === 0 ? 'ready for customers ✓' : `${blockers.length} thing${blockers.length === 1 ? '' : 's'} to fix first`}</strong>
-        <ol className="checklist-grid">{checks.map((c) => (
+        <ol className="checklist-grid">{[...checks].sort((a, b) => Number(a.ok) - Number(b.ok)).map((c) => (
           <li key={c.label} className={c.ok ? 'done' : ''}>
             <span className="check" aria-hidden="true">{c.ok ? '✓' : c.warn ? '○' : '!'}</span>
             <span className="step-text"><strong>{c.label}</strong>
@@ -3802,6 +3846,7 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
   const [exportBusy, setExportBusy] = useState(false);
   const [retryTarget, setRetryTarget] = useState<FailedMessage | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
+  const [reportTab, setReportTab] = useState<'overview' | 'daily' | 'failed'>('overview');
   const [customDraft, setCustomDraft] = useState(custom);
   // IST day boundaries: from = IST midnight of start day, to = IST midnight
   // after end day (exclusive), so cards and CSV cover exactly the same days.
@@ -3868,6 +3913,14 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
         : <span className="muted">Export is owner/admin only.</span>}
       <IconBtn icon="refresh" label="Refresh reports" busy={loading} onClick={() => void load()} />
     </div>
+    <div className="tabs" role="tablist" aria-label="Report sections">
+      {([['overview', 'Overview'], ['daily', 'Daily'],
+        ['failed', `Failed messages${failed.length ? ` (${failed.length})` : ''}`]] as const).map(([v, label]) => (
+        <button key={v} type="button" role="tab" aria-selected={reportTab === v}
+          className={reportTab === v ? 'active' : ''} onClick={() => setReportTab(v)}>{label}</button>
+      ))}
+    </div>
+    {reportTab === 'overview' && (<>
     {data && !loading && (
       <div className="panel owner-summary">
         <strong>{periodLabel} — owner summary</strong>
@@ -3881,19 +3934,27 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
             ? ' Wallet kanakku sariya irukku (billing check ₹0.00).'
             : ` Billing check ${rs(data.reconciliation.differencePaise)} — Akspira support kitta kelunga.`}</p>
       </div>)}
-    {loading && !data ? <SkeletonCards count={6} /> : (
+    {loading && !data ? <SkeletonCards count={6} /> : (<>
     <div className="cards reports-cards">
       <Card label="Messages received" value={data?.messages.inbound} hint={periodLabel} />
       <Card label="Messages sent" value={data?.messages.outbound} hint="Bot + staff + campaigns" />
-      <Card label="Failed messages" value={data?.messages.failed} hint="Retry below" tone={data && data.messages.failed > 0 ? 'alert' : undefined} />
       <Card label="Bookings" value={data?.bookings.total} hint={data ? `${data.bookings.confirmed} confirmed · ${data.bookings.completed} completed · ${data.bookings.cancelled} cancelled` : undefined} />
-      <Card label="Contacts (all time)" value={data?.contacts.total} hint={data ? `${data.contacts.optedIn} opted in now` : undefined} />
-      <Card label="Opt-outs (STOP)" value={data?.contacts.optOutsInRange} hint={periodLabel} />
-      <Card label="Wallet top-ups" value={data ? rs(data.wallet.topUpsPaise) : undefined} hint="Money you added in period" />
       <Card label="Meta charges (actual)" value={data ? rs(data.wallet.actualSpendPaise) : undefined} hint="What messages cost in period" />
-      <Card label="Billing check" value={data ? rs(data.reconciliation.differencePaise) : undefined} hint="Should always be ₹0.00" tone={data && data.reconciliation.differencePaise !== 0 ? 'alert' : undefined} />
-    </div>)}
-    <p className="muted">Billing check compares wallet debits against expected Meta charges — it must stay ₹0.00. If it is not zero, contact Akspira support before topping up. {data?.reconciliation.note}</p>
+      <Card label="Failed messages" value={data?.messages.failed} hint="Open Failed tab to retry" tone={data && data.messages.failed > 0 ? 'alert' : undefined} onClick={() => setReportTab('failed')} />
+      <Card label="Opt-outs (STOP)" value={data?.contacts.optOutsInRange} hint={periodLabel} />
+    </div>
+    {data && (
+      <div className="panel stat-strip" aria-label="More report numbers">
+        <span>Contacts (all time) <strong>{data.contacts.total}</strong> · {data.contacts.optedIn} opted in now</span>
+        <span>Wallet top-ups <strong>{rs(data.wallet.topUpsPaise)}</strong> in period</span>
+        <span className={data.reconciliation.differencePaise !== 0 ? 'stat-alert' : ''}>
+          Billing check <strong>{rs(data.reconciliation.differencePaise)}</strong>
+          {data.reconciliation.differencePaise === 0 ? ' ✓' : ' — contact Akspira support before topping up'}</span>
+      </div>)}
+    </>)}
+    <p className="muted">Billing check compares wallet debits against expected Meta charges — it must stay ₹0.00. {data?.reconciliation.note}</p>
+    </>)}
+    {reportTab === 'daily' && (<>
     <h3>Daily (IST{preset === 'all' ? ', last 14 days with activity' : `, ${periodLabel.toLowerCase()}`})</h3>
     {days.length > 0 && (
     <DataTable caption="Daily message counts" columns={['Date (IST)', 'Received', 'Sent']}>
@@ -3909,6 +3970,8 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
         Try a wider period above. Once customers start messaging your number,
         daily counts appear here.
       </EmptyState>)}
+    </>)}
+    {reportTab === 'failed' && (<>
     <h3>Failed messages — retry centre</h3>
     {failed.length > 0 && (
     <DataTable caption="Failed messages" columns={['Customer', 'Message', 'Error', 'Actions']}>
@@ -3934,6 +3997,7 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
         Every message went through. If one fails (wrong number, template
         issue, low wallet), it appears here with a retry option.
       </EmptyState>)}
+    </>)}
     {customOpen && (
       <Modal icon={Calendar} size="sm" title="Custom report period"
         description="IST dates. The report cards, daily table and CSV export all use exactly this range."
@@ -4005,6 +4069,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
   const [planTarget, setPlanTarget] = useState<{ plan: string; label: string; pricePaise: number; renew: boolean } | null>(null);
   const [cancelTarget, setCancelTarget] = useState<string | null>(null);
   const [cancelBusy, setCancelBusy] = useState(false);
+  const [howOpen, setHowOpen] = useState(false);
   const load = () => {
     setLoading(true);
     api<BillingView>('/billing')
@@ -4109,18 +4174,6 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
         <div className="billing-fact"><span>Paid period ends</span>
           <strong>{data?.currentPeriodEndsAt?.slice(0, 10) || '—'}</strong>
           <small>{data?.trialEndsAt ? `Trial ends ${data.trialEndsAt.slice(0, 10)}` : ''}</small></div>
-        <div className="usage-meter">
-          <span>Contacts <strong>{data?.usage.contacts ?? 0} / {data?.quotas.contacts ?? '∞'}</strong></span>
-          <div className="progress" role="progressbar" aria-label="Contacts used"
-            aria-valuenow={usagePct(data?.usage.contacts, data?.quotas.contacts)} aria-valuemin={0} aria-valuemax={100}>
-            <span style={{ width: `${usagePct(data?.usage.contacts, data?.quotas.contacts)}%` }} /></div>
-        </div>
-        <div className="usage-meter">
-          <span>Messages this month <strong>{data?.usage.messagesThisMonth ?? 0} / {data?.quotas.messagesPerMonth ?? '∞'}</strong></span>
-          <div className="progress" role="progressbar" aria-label="Messages used this month"
-            aria-valuenow={usagePct(data?.usage.messagesThisMonth, data?.quotas.messagesPerMonth)} aria-valuemin={0} aria-valuemax={100}>
-            <span style={{ width: `${usagePct(data?.usage.messagesThisMonth, data?.quotas.messagesPerMonth)}%` }} /></div>
-        </div>
       </div>
     </section>
     <div className="tabs" role="tablist" aria-label="Billing sections">
@@ -4131,24 +4184,49 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
       ))}
     </div>
     {tab === 'overview' && <>
-    <div className="panel billing-how">
-      <strong>How payment works</strong>
-      <ol className="steps-inline">
-        <li>Choose a package or wallet top-up below — an invoice is created.</li>
-        <li>Pay that amount by UPI or bank transfer.</li>
-        <li>Enter the transaction reference (now, or later from the invoice list below).</li>
-        <li>Akspira verifies receipt and activates it. Until then the invoice shows as pending — nothing is charged twice.</li>
-      </ol>
-      <p className="muted">Only the workspace owner/admin can buy a package or top up the wallet.</p>
+    <div className="panel compact-row">
+      <div className="compact-row-text"><strong>How payment works</strong>
+        <span className="muted"> Invoice → pay by UPI/bank → submit reference → Akspira activates.</span></div>
+      <button type="button" className="ghost" onClick={() => setHowOpen(true)}>View steps</button>
     </div>
-    {(data?.alerts || []).map((a, i) => (
-      <p key={i} className={a.severity === 'critical' ? 'error' : 'muted'}>{a.message}</p>
-    ))}
+    {howOpen && (
+      <Modal icon={Info} title="How payment works"
+        description="Only the workspace owner/admin can buy a package or top up the wallet."
+        onClose={() => setHowOpen(false)}>
+        <ol className="steps-list">
+          <li>Choose a package or wallet top-up — an invoice is created.</li>
+          <li>Pay that amount by UPI or bank transfer.</li>
+          <li>Enter the transaction reference (now, or later from the Invoices tab).</li>
+          <li>Akspira verifies receipt and activates it. Until then the invoice shows as pending — nothing is charged twice.</li>
+        </ol>
+        <div className="modal-actions">
+          <button type="button" onClick={() => setHowOpen(false)}>Close</button>
+        </div>
+      </Modal>)}
+    <AttentionPanel alerts={data?.alerts || []} />
     {loading && !data && <SkeletonRows />}
-    {data && Object.keys(data.quotas).length > 2 && (
-      <p className="muted billing-limits">Other package limits: {Object.entries(data.quotas)
-        .filter(([k]) => k !== 'contacts' && k !== 'messagesPerMonth')
-        .map(([k, v]) => `${quotaLabel(k)} ${data.usage[k] ?? 0}/${v ?? '∞'}`).join(' · ')}</p>)}
+    {data && (
+      <div className="panel usage-panel">
+        <strong>Package usage</strong>
+        <div className="usage-grid">
+          <div className="usage-meter usage-meter-light">
+          <span>Contacts <strong>{data?.usage.contacts ?? 0} / {data?.quotas.contacts ?? '∞'}</strong></span>
+          <div className="progress" role="progressbar" aria-label="Contacts used"
+            aria-valuenow={usagePct(data?.usage.contacts, data?.quotas.contacts)} aria-valuemin={0} aria-valuemax={100}>
+            <span style={{ width: `${usagePct(data?.usage.contacts, data?.quotas.contacts)}%` }} /></div>
+        </div>
+          <div className="usage-meter usage-meter-light">
+          <span>Messages this month <strong>{data?.usage.messagesThisMonth ?? 0} / {data?.quotas.messagesPerMonth ?? '∞'}</strong></span>
+          <div className="progress" role="progressbar" aria-label="Messages used this month"
+            aria-valuenow={usagePct(data?.usage.messagesThisMonth, data?.quotas.messagesPerMonth)} aria-valuemin={0} aria-valuemax={100}>
+            <span style={{ width: `${usagePct(data?.usage.messagesThisMonth, data?.quotas.messagesPerMonth)}%` }} /></div>
+        </div>
+        </div>
+        {Object.keys(data.quotas).length > 2 && (
+          <p className="muted billing-limits">Other package limits: {Object.entries(data.quotas)
+            .filter(([k]) => k !== 'contacts' && k !== 'messagesPerMonth')
+            .map(([k, v]) => `${quotaLabel(k)} ${data.usage[k] ?? 0}/${v ?? '∞'}`).join(' · ')}</p>)}
+      </div>)}
     </>}
     {tab === 'wallet' && <>
     {isAdmin && projectId && <div className="panel">
@@ -5115,11 +5193,8 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
           className={settingsTab === v ? 'active' : ''} onClick={() => setSettingsTab(v)}>{label}</button>))}
     </div>
     {settingsTab === 'business' && <section id="settings-business-section" aria-label="Business">
-    <div className="facts-grid">
-      <div className="fact"><span>Business</span><strong>{data?.tenant.name || '…'}</strong></div>
-      <div className="fact"><span>Package</span><strong>{data ? humanStatus(data.tenant.plan) : '…'}</strong></div>
-      <div className="fact"><span>Signed in as</span><strong>{data ? `${data.user.email} (${humanStatus(data.user.role)})` : '…'}</strong></div>
-    </div>
+    <p className="muted settings-identity">{data?.tenant.name || '…'} · {data ? humanStatus(data.tenant.plan) : '…'} package ·
+      signed in as {data ? `${data.user.email} (${humanStatus(data.user.role)})` : '…'}</p>
     {isAdmin && project && !project.metaConnected && (
       <div className="panel next-step">
         <strong>Next step: connect your WhatsApp number</strong>
@@ -5127,7 +5202,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         <button type="button" onClick={() => setSettingsTab('connection')}>Connect WhatsApp</button>
       </div>
     )}
-    {data?.user.role === 'owner' && project && <DemoSeedPanel project={project} />}
+    {data?.user.role === 'owner' && project && <DemoSeedPanel compact project={project} />}
     {project && <BusinessSettingsForm projectId={project.id} isAdmin={isAdmin} />}
     </section>}
     {settingsTab === 'connection' && <section id="settings-connection" aria-label="WhatsApp connection">
@@ -5186,7 +5261,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
           aria-valuemax={onboarding.completeness.requiredTotal} aria-label="Setup completeness">
           <span style={{ width: `${onboarding.completeness.percentComplete}%` }} /></div>
         <ol>
-          {onboarding.completeness.steps.map((step) => (
+          {onboarding.completeness.steps.filter((step) => !step.done).map((step) => (
             <li key={step.key} className={step.done ? 'done' : ''}>
               <span className="check" aria-hidden="true">{step.done ? '✓' : '○'}</span>
               <span className="step-text"><strong>{step.label}
@@ -5195,6 +5270,9 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
             </li>
           ))}
         </ol>
+        {onboarding.completeness.steps.every((step) => step.done)
+          ? <p className="muted">✓ All setup steps done.</p>
+          : <p className="muted">✓ {onboarding.completeness.steps.filter((step) => step.done).length} steps already done — only pending steps shown above.</p>}
         <div className="actions">
           <button className="ghost mini" onClick={() => go('dashboard')}>Dashboard checklist</button>
           <button className="ghost mini" onClick={() => go('contacts')}>Contacts</button>

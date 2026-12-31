@@ -8,7 +8,7 @@ test('billing overview does not duplicate hero facts', () => {
   const billing = app.slice(app.indexOf('function BillingPage'), app.indexOf('function AuditPage'));
   assert.doesNotMatch(billing, /Card label="Current package"/);
   assert.doesNotMatch(billing, /Card label="Wallet balance"/);
-  assert.match(billing, /billing-how/);
+  assert.match(billing, /title="How payment works"/); // density UX: steps in modal, not inline panel
 });
 test('audit filter bar is one toolbar form', () => {
   assert.match(app, /className="audit-toolbar"/);
