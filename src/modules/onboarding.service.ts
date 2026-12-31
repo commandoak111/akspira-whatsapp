@@ -195,7 +195,9 @@ export class OnboardingService {
   /** Step 1: exchange the embedded-signup code for a business access token. */
   async exchangeCode(code: string): Promise<string> {
     this.requireConfig();
-    if (!code?.trim()) throw badRequest('Embedded signup code is required');
+    if (typeof code !== 'string' || !code.trim() || code.length > 2048) {
+      throw badRequest('Embedded signup code is required');
+    }
     const url = `${this.base()}/${this.version()}/oauth/access_token`
       + `?client_id=${encodeURIComponent(this.opts.appId!)}`
       + `&client_secret=${encodeURIComponent(this.opts.appSecret)}`
@@ -234,7 +236,11 @@ export class OnboardingService {
     // supplied ids are checked BEFORE the code exchange and before any
     // project field is written, so a rejected claim leaves no residue
     // (and cannot poison Postgres persists with a duplicate unique id).
-    if (!input || typeof input.code !== 'string') throw badRequest('code must be a string');
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+      || typeof input.code !== 'string') throw badRequest('code must be a string');
+    if (input.pin !== undefined && input.pin !== null && typeof input.pin !== 'string') {
+      throw badRequest('pin must be a string');
+    }
     const suppliedWabaId = validateMetaId(input.wabaId, 'wabaId');
     const suppliedPhoneNumberId = validateMetaId(input.phoneNumberId, 'phoneNumberId');
     assertMetaIdsAvailable(this.store, project.id, {
@@ -250,9 +256,29 @@ export class OnboardingService {
       const numbers = await this.graph(
         `/${encodeURIComponent(wabaId)}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating,messaging_limit_tier,status`,
         'GET', token) as { data?: Array<Record<string, unknown>> };
-      const list = numbers.data || [];
+      if (waba.id !== undefined && String(waba.id) !== wabaId) {
+        throw new AppError(422, 'meta_waba_mismatch',
+          'Meta returned a different WABA than the one from embedded signup; nothing was connected');
+      }
+      const list = Array.isArray(numbers.data) ? numbers.data : [];
       const wantedPhoneId = suppliedPhoneNumberId || project.phoneNumberId;
-      const chosen = list.find((n) => String(n.id) === wantedPhoneId) || list[0];
+      // Exact phone match only — NEVER silently take list[0]. Connecting
+      // the wrong number on a multi-number WABA routes another line's
+      // customers into this project. No wanted id + several numbers =
+      // ask the client to pick; exactly one number is unambiguous.
+      let chosen: Record<string, unknown> | undefined;
+      if (wantedPhoneId) {
+        chosen = list.find((n) => String(n.id) === wantedPhoneId);
+        if (!chosen) {
+          throw badRequest('phoneNumberId from embedded signup was not found on this WABA — '
+            + 're-run Connect WhatsApp and pick the number again; nothing was connected');
+        }
+      } else if (list.length === 1) {
+        chosen = list[0];
+      } else if (list.length > 1) {
+        throw badRequest('This WABA has multiple phone numbers — phoneNumberId (from embedded '
+          + 'signup sessionInfo) is required to choose which one to connect');
+      }
       if (!chosen) throw badRequest('No phone number found on this WABA — add a number in Meta Business settings first');
       const chosenPhoneId = validateMetaId(String(chosen.id), 'phoneNumberId');
       if (!chosenPhoneId) throw badRequest('Meta returned an invalid phone number id');
@@ -282,7 +308,11 @@ export class OnboardingService {
       this.store.auditLog(tenantId, actor, 'project.onboarded', `${project.id} waba=${project.wabaId} phone=${project.phoneNumberId}`);
       return this.status(tenantId, projectId);
     } catch (e) {
-      if (project.onboardingStatus !== 'complete' && !project.metaTokenEncrypted) {
+      // Client validation errors (400: wrong/absent phone choice, bad PIN
+      // shape) leave the project untouched — not 'failed', nothing was
+      // connected. Genuine Meta/exchange failures still mark 'failed'.
+      const isValidation = e instanceof AppError && e.status === 400;
+      if (!isValidation && project.onboardingStatus !== 'complete' && !project.metaTokenEncrypted) {
         project.onboardingStatus = 'failed';
       }
       this.store.auditLog(tenantId, actor, 'project.onboarding_failed', e instanceof Error ? e.message : 'unknown');
@@ -291,7 +321,7 @@ export class OnboardingService {
   }
 
   private async registerNumberWithToken(project: Project, token: string, pin?: string) {
-    if (!pin || !/^\d{6}$/.test(pin)) {
+    if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) {
       throw badRequest('A 6-digit PIN is required to register this number for Cloud API (client chooses it; it is never stored)');
     }
     await this.graph(`/${encodeURIComponent(project.phoneNumberId!)}/register`, 'POST', token, {

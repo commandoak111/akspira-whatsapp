@@ -10,6 +10,26 @@ import { buildCataloguePayload } from './meta-client.ts';
  * items to Meta Catalog API (batch upload) is a later step — the message
  * payload here is ready for sendCatalogue once catalogId is configured.
  */
+/** Field caps: unbounded strings / absurd prices must be a 400, never stored. */
+export const MAX_PRODUCT_PRICE_PAISE = 1_000_000_000; // Rs.1 crore
+export const MAX_PRODUCT_NAME = 200;
+export const MAX_PRODUCT_RETAILER_ID = 100;
+export const MAX_PRODUCT_DESCRIPTION = 2000;
+export const MAX_PRODUCT_IMAGE_URL = 2048;
+
+function assertPricePaise(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)
+    || value < 0 || value > MAX_PRODUCT_PRICE_PAISE) {
+    throw badRequest(`pricePaise must be an integer between 0 and ${MAX_PRODUCT_PRICE_PAISE} (Rs.1 crore)`);
+  }
+  return value;
+}
+function assertCapped(value: string, field: string, max: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length > max) throw badRequest(`${field} must be at most ${max} characters`);
+  return trimmed;
+}
+
 export class CatalogueService {
   store: Store;
   contacts: ContactsService;
@@ -35,25 +55,31 @@ export class CatalogueService {
     pricePaise?: number; currency?: string; imageUrl?: string;
     availability?: string; active?: boolean;
   }): Product {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw badRequest('product must be an object');
+    }
+    if (typeof input.projectId !== 'string' || !input.projectId.trim()) {
+      throw badRequest('projectId must be a string');
+    }
     const project = this.contacts.getProject(tenantId, input.projectId);
     if (typeof input.retailerId !== 'string' || !input.retailerId.trim()) {
       throw badRequest('retailerId (SKU) is required');
     }
-    const retailerId = input.retailerId.trim();
+    const retailerId = assertCapped(input.retailerId, 'retailerId', MAX_PRODUCT_RETAILER_ID);
     if (typeof input.name !== 'string' || !input.name.trim()) throw badRequest('Product name is required');
+    const name = assertCapped(input.name, 'name', MAX_PRODUCT_NAME);
     if (input.description !== undefined && input.description !== null
       && typeof input.description !== 'string') throw badRequest('description must be a string');
-    const pricePaise = input.pricePaise === undefined ? 0 : input.pricePaise;
-    if (typeof pricePaise !== 'number' || !Number.isInteger(pricePaise) || pricePaise < 0) {
-      throw badRequest('pricePaise must be a non-negative integer');
-    }
+    const description = assertCapped(input.description || '', 'description', MAX_PRODUCT_DESCRIPTION);
+    const pricePaise = assertPricePaise(input.pricePaise === undefined ? 0 : input.pricePaise);
     if (input.currency !== undefined && input.currency !== null
       && (typeof input.currency !== 'string' || !/^[A-Za-z]{3}$/.test(input.currency.trim()))) {
       throw badRequest('currency must be a 3-letter code like INR');
     }
     if (input.imageUrl !== undefined && input.imageUrl !== null
-      && (typeof input.imageUrl !== 'string' || !/^https:\/\//.test(input.imageUrl))) {
-      throw badRequest('imageUrl must be an https URL');
+      && (typeof input.imageUrl !== 'string' || input.imageUrl.length > MAX_PRODUCT_IMAGE_URL
+        || !/^https:\/\//.test(input.imageUrl))) {
+      throw badRequest(`imageUrl must be an https URL of at most ${MAX_PRODUCT_IMAGE_URL} characters`);
     }
     if (input.availability !== undefined
       && !['in stock', 'out of stock'].includes(input.availability)) {
@@ -70,7 +96,7 @@ export class CatalogueService {
     const now = this.store.now();
     const product: Product = {
       id: this.store.id(), tenantId, projectId: project.id, retailerId,
-      name: input.name.trim(), description: (input.description || '').trim(),
+      name, description,
       pricePaise, currency: (input.currency || 'INR').trim().toUpperCase(),
       imageUrl: input.imageUrl || null,
       availability: input.availability === 'out of stock' ? 'out of stock' : 'in stock',
@@ -97,23 +123,20 @@ export class CatalogueService {
       if (typeof patch.name !== 'string' || !patch.name.trim()) {
         throw badRequest('Product name is required');
       }
-      next.name = patch.name.trim();
+      next.name = assertCapped(patch.name, 'name', MAX_PRODUCT_NAME);
     }
     if (patch.description !== undefined) {
       if (typeof patch.description !== 'string') throw badRequest('description must be a string');
-      next.description = patch.description.trim();
+      next.description = assertCapped(patch.description, 'description', MAX_PRODUCT_DESCRIPTION);
     }
     if (patch.pricePaise !== undefined) {
-      if (typeof patch.pricePaise !== 'number'
-        || !Number.isInteger(patch.pricePaise) || patch.pricePaise < 0) {
-        throw badRequest('pricePaise must be a non-negative integer');
-      }
-      next.pricePaise = patch.pricePaise;
+      next.pricePaise = assertPricePaise(patch.pricePaise);
     }
     if (patch.imageUrl !== undefined) {
       if (patch.imageUrl !== null
-        && (typeof patch.imageUrl !== 'string' || !/^https:\/\//.test(patch.imageUrl))) {
-        throw badRequest('imageUrl must be an https URL or null');
+        && (typeof patch.imageUrl !== 'string' || patch.imageUrl.length > MAX_PRODUCT_IMAGE_URL
+          || !/^https:\/\//.test(patch.imageUrl))) {
+        throw badRequest(`imageUrl must be an https URL of at most ${MAX_PRODUCT_IMAGE_URL} characters, or null`);
       }
       next.imageUrl = patch.imageUrl;
     }
@@ -210,6 +233,13 @@ export class CatalogueService {
 
   /** Meta catalogue message payload for selected products (active only). */
   cataloguePayload(tenantId: string, projectId: string, to: string, body: string, productIds: string[] = []) {
+    if (typeof body !== 'string' || body.length > 1024) {
+      throw badRequest('body must be a string of at most 1024 characters');
+    }
+    if (!Array.isArray(productIds) || productIds.length > 30
+      || productIds.some((id) => typeof id !== 'string' || !id.trim())) {
+      throw badRequest('productIds must be an array of at most 30 product id strings');
+    }
     const project = this.contacts.getProject(tenantId, projectId);
     const selected = productIds.length
       ? productIds.map((id) => this.getProduct(tenantId, id)).filter((p) => p.projectId === project.id && p.active)

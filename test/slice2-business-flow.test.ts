@@ -405,6 +405,7 @@ test('slice2: campaign preview (recipients/params/cost) + test-send-to-self mock
     assert.deepEqual(preview.json.sample[0].params, ['Priya', 'Camp Salon', '20% off haircut this week']);
     assert.match(preview.json.sample[0].renderedBody, /Vanakkam Priya! Special offer from Camp Salon: 20% off/);
 
+    await app.call('POST', '/contacts', { projectId: biz.projectId, waId: '919123456789', name: 'Owner', optedIn: true, optInSource: 'test' }, biz.token);
     // Test-send to owner's own number: mock dispatch, flagged, params resolved.
     const walletBefore = (await app.call('GET', `/wallet?projectId=${biz.projectId}`, undefined, biz.token)).json.balancePaise;
     const testSend = await app.call('POST', `/campaigns/${campaign.json.id}/test-send`,

@@ -95,6 +95,16 @@ export class WebhookService {
     }
     const payload = JSON.parse(rawBody) as MetaWebhookPayload;
     const results: Array<Record<string, unknown>> = [];
+    // Per-message isolation: one message whose flow (or contact/message
+    // recording) throws must not starve the rest of the batch — Meta
+    // packs several customers' messages into one delivery, and the old
+    // throw-on-first-error left every later message unprocessed until a
+    // retry that a poison message could block forever. Failures are
+    // collected, the batch runs to completion, and only then is the
+    // first error rethrown so Meta still retries the delivery: the
+    // failed message was un-marked from dedupe (below) and reprocesses,
+    // while its already-answered batch-mates are duplicate-guarded.
+    let firstMessageError: unknown = null;
     for (const entry of payload.entry || []) {
       for (const change of entry.changes || []) {
         const value = change.value || {};
@@ -215,44 +225,55 @@ export class WebhookService {
             continue;
           }
           this.store.processedMetaMessageIds.add(m.id);
-          const media = m.image || m.document || m.audio || m.video;
-          const body = m.text?.body || m.button?.text
-            || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title
-            || (media as { caption?: string } | undefined)?.caption || '';
-          let contact = this.contacts.findByWaId(project.id, m.from);
-          if (!contact) {
-            contact = this.contacts.createContact(project.tenantId,
-              { projectId: project.id, waId: m.from }, { skipQuota: true });
-          }
-          contact.lastInboundAt = this.store.now();
-          const conv = this.contacts.conversationFor(contact);
-          // A retry after a flow failure re-runs the flow but must not
-          // record the same inbound message twice in the thread.
-          const alreadyRecorded = [...this.store.messages.values()].some(
-            (x) => x.direction === 'in' && x.metaMessageId === m.id && x.projectId === project.id);
-          if (!alreadyRecorded) {
-            this.contacts.recordMessage({
-              tenantId: project.tenantId, projectId: project.id, conversationId: conv.id,
-              contactId: contact.id, direction: 'in', type: m.type || 'text', body,
-              category: 'service', status: 'received', metaMessageId: m.id,
-              mediaId: media?.id || null, mediaMimeType: media?.mime_type || null,
-            });
-          }
-          let flowResult;
           try {
-            flowResult = await this.flow.handleInbound(contact, body);
+            const media = m.image || m.document || m.audio || m.video;
+            const body = m.text?.body || m.button?.text
+              || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title
+              || (media as { caption?: string } | undefined)?.caption || '';
+            let contact = this.contacts.findByWaId(project.id, m.from);
+            if (!contact) {
+              contact = this.contacts.createContact(project.tenantId,
+                { projectId: project.id, waId: m.from }, { skipQuota: true });
+            }
+            contact.lastInboundAt = this.store.now();
+            const conv = this.contacts.conversationFor(contact);
+            // A retry after a flow failure re-runs the flow but must not
+            // record the same inbound message twice in the thread.
+            const alreadyRecorded = [...this.store.messages.values()].some(
+              (x) => x.direction === 'in' && x.metaMessageId === m.id && x.projectId === project.id);
+            if (!alreadyRecorded) {
+              this.contacts.recordMessage({
+                tenantId: project.tenantId, projectId: project.id, conversationId: conv.id,
+                contactId: contact.id, direction: 'in', type: m.type || 'text', body,
+                category: 'service', status: 'received', metaMessageId: m.id,
+                mediaId: media?.id || null, mediaMimeType: media?.mime_type || null,
+              });
+            }
+            const flowResult = await this.flow.handleInbound(contact, body);
+            results.push({ type: 'message', id: m.id, replies: flowResult.replies.map((r) => r.body), bookingId: flowResult.booking?.id || null });
           } catch (e) {
-            // Un-mark so Meta's retry is processed instead of being
-            // swallowed as a duplicate with the customer never answered.
+            // Isolate this message: un-mark dedupe so Meta's retry is
+            // processed instead of being swallowed as a duplicate with
+            // the customer never answered, record the failure, and
+            // CONTINUE with the rest of the batch (see firstMessageError
+            // above; the error is rethrown after the batch completes).
             // Trade-off: if the flow sent a reply and then threw, the
             // retry may repeat that reply — preferable to silence.
             this.store.processedMetaMessageIds.delete(m.id);
-            throw e;
+            if (firstMessageError === null) firstMessageError = e;
+            logger.error('webhook.message_failed', {
+              messageId: m.id, projectId: project.id,
+              error: e instanceof Error ? e.message : String(e),
+            });
+            results.push({ type: 'message', id: m.id, error: 'message_processing_failed' });
           }
-          results.push({ type: 'message', id: m.id, replies: flowResult.replies.map((r) => r.body), bookingId: flowResult.booking?.id || null });
         }
       }
     }
+    // Batch fully processed; surface the first failure so the delivery
+    // is retried for the failed message(s) only in effect (successes
+    // are dedupe-guarded). Single-message batches keep the old contract.
+    if (firstMessageError !== null) throw firstMessageError;
     return { ok: true, results };
   }
 }

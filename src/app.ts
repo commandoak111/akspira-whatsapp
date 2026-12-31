@@ -23,7 +23,7 @@ import { logger } from './core/logger.ts';
 import { createPgPool, type PgPoolLike } from './store/pg-store.ts';
 import { createPgPersister, loadStoreFromPg, type StorePersister } from './store/pg-sync.ts';
 import { runMigrations } from './migrate.ts';
-import type { FetchLike } from './modules/meta-client.ts';
+import type { FetchLike, MediaKind } from './modules/meta-client.ts';
 import { CatalogSyncService } from './modules/catalog-sync.service.ts';
 import { MediaService } from './modules/media.service.ts';
 import { AuditService } from './modules/audit.service.ts';
@@ -43,6 +43,49 @@ import { seedDemoProject } from './modules/demo-seed.service.ts';
 export function publicProject(p: Project) {
   const { metaTokenEncrypted, ...rest } = p;
   return { ...rest, metaConnected: Boolean(metaTokenEncrypted) };
+}
+
+/**
+ * Senior-QA validation layer: type-confused JSON (numbers/objects/arrays
+ * where a string belongs) must be a clean 400 at the route, never a 500
+ * from `.trim()`/`.map()` deep in a service, and every client string/array
+ * is length-capped before it can bloat the store or a Meta payload.
+ * Services keep their own checks; these helpers sanitise route input and
+ * routes pass ONLY the sanitised fields onward.
+ */
+const MAX_NAME = 200;
+const MAX_ID = 200;
+const MAX_TEXT_BODY = 4096; // WhatsApp text message ceiling
+const MAX_TEMPLATE_BODY = 1024; // Meta template body ceiling
+const MAX_TEMPLATE_NAME = 512; // Meta template name ceiling
+/** Meta template names: lowercase letters, digits, underscores only. */
+const TEMPLATE_NAME_RE = /^[a-z0-9_]+$/;
+
+function reqString(value: unknown, field: string, max: number): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw badRequest(`${field} is required and must be a string`);
+  }
+  if (value.length > max) throw badRequest(`${field} must be at most ${max} characters`);
+  return value;
+}
+/** Optional string: undefined/null/'' -> undefined; wrong type/oversize -> 400. */
+function optString(value: unknown, field: string, max: number): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string') throw badRequest(`${field} must be a string`);
+  if (value.length > max) throw badRequest(`${field} must be at most ${max} characters`);
+  return value;
+}
+function reqId(value: unknown, field: string): string {
+  return reqString(value, field, MAX_ID).trim();
+}
+/** Optional array of strings, count + per-item capped; elements never coerced. */
+function optStringArray(value: unknown, field: string, maxItems: number, maxLen: number): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > maxItems
+    || value.some((v) => typeof v !== 'string' || v.length > maxLen)) {
+    throw badRequest(`${field} must be an array of at most ${maxItems} strings of at most ${maxLen} characters`);
+  }
+  return value as string[];
 }
 
 export interface AppContext {
@@ -578,7 +621,16 @@ export function createHandler(ctx: AppContext) {
       }
       const body = parsedBody as any; // shape validated per-route by services
 
-      if (path === '/auth/register' && method === 'POST') return json(201, ctx.auth.register(body));
+      if (path === '/auth/register' && method === 'POST') {
+        // Tenant-name/email caps (type checks live in AuthService).
+        if (typeof body.tenantName === 'string' && body.tenantName.trim().length > MAX_NAME) {
+          throw badRequest(`Business name must be at most ${MAX_NAME} characters`);
+        }
+        if (typeof body.email === 'string' && body.email.trim().length > 254) {
+          throw badRequest('Email must be at most 254 characters');
+        }
+        return json(201, ctx.auth.register(body));
+      }
       if (path === '/auth/login' && method === 'POST') return json(200, ctx.auth.login(body.email, body.password, clientIp));
       if (path === '/auth/refresh' && method === 'POST') return json(200, ctx.auth.refresh(body.refreshToken));
       if (path === '/auth/logout' && method === 'POST') return json(200, ctx.auth.logout(body.refreshToken));
@@ -764,8 +816,12 @@ export function createHandler(ctx: AppContext) {
         // Pack provisioning below creates TEMPLATE_PACK.length templates;
         // check that quota BEFORE creating the project (no half-created
         // project when the template quota is full).
+        const projectInput = {
+          name: reqString(body.name, 'name', MAX_NAME).trim(),
+          displayName: optString(body.displayName, 'displayName', MAX_NAME)?.trim() || undefined,
+        };
         ctx.billing.assertQuota(tenantId, 'templates', TEMPLATE_PACK.length);
-        const project = ctx.contacts.createProject(tenantId, body);
+        const project = ctx.contacts.createProject(tenantId, projectInput);
         // Slice 2: generic business settings + pending template pack from day one.
         ctx.settings.ensure(project);
         ctx.templatePack.provision(project);
@@ -808,7 +864,7 @@ export function createHandler(ctx: AppContext) {
         // encryption ALL before mutating, so a rejected claim leaves the
         // project untouched and can never poison Postgres persists.
         ctx.auth.requireRole(auth, ['owner', 'admin']);
-        const project = ctx.contacts.getProject(tenantId, seg[1]);
+        const project = ctx.contacts.assertCanConnectMeta(tenantId, seg[1]);
         const nextWabaId = body.wabaId !== undefined ? validateMetaId(body.wabaId, 'wabaId') : project.wabaId;
         const nextPhoneNumberId = body.phoneNumberId !== undefined
           ? validateMetaId(body.phoneNumberId, 'phoneNumberId') : project.phoneNumberId;
@@ -816,6 +872,12 @@ export function createHandler(ctx: AppContext) {
           && typeof body.displayPhone !== 'string') throw badRequest('displayPhone must be a string');
         if (body.accessToken !== undefined && body.accessToken !== null
           && typeof body.accessToken !== 'string') throw badRequest('accessToken must be a string');
+        if (typeof body.displayPhone === 'string' && body.displayPhone.length > 32) {
+          throw badRequest('displayPhone must be at most 32 characters');
+        }
+        if (typeof body.accessToken === 'string' && body.accessToken.length > 4096) {
+          throw badRequest('accessToken must be at most 4096 characters');
+        }
         assertMetaIdsAvailable(ctx.store, project.id, {
           wabaId: nextWabaId, phoneNumberId: nextPhoneNumberId,
         });
@@ -827,7 +889,7 @@ export function createHandler(ctx: AppContext) {
         project.wabaId = nextWabaId;
         project.phoneNumberId = nextPhoneNumberId;
         if (body.displayPhone !== undefined) {
-          project.displayPhone = body.displayPhone ? String(body.displayPhone).slice(0, 32) : null;
+          project.displayPhone = body.displayPhone || null;
         }
         if (nextTokenEncrypted !== undefined) project.metaTokenEncrypted = nextTokenEncrypted;
         ctx.store.auditLog(tenantId, auth.email, 'project.meta_connected', project.id);
@@ -970,11 +1032,11 @@ export function createHandler(ctx: AppContext) {
           auth.email));
       }
       if (seg[0] === 'conversations' && seg[2] === 'reply' && method === 'POST') {
+        const text = reqString(body.body, 'body', MAX_TEXT_BODY);
         return await idempotent(`conversations.reply:${seg[1]}`, 201, async () => {
           const conv = ctx.contacts.getConversation(tenantId, seg[1]);
-          if (!body.body?.trim()) throw badRequest('body is required');
           const contact = ctx.contacts.getContact(tenantId, conv.contactId);
-          const result = await ctx.sender.sendText(contact, String(body.body));
+          const result = await ctx.sender.sendText(contact, text);
           // A human reply takes over: pause bot + claim thread if unassigned.
           if (!conv.assignedTo) conv.assignedTo = auth.email;
           if (!conv.botPaused) { conv.botPaused = true; conv.botPausedBy = auth.email; }
@@ -989,11 +1051,12 @@ export function createHandler(ctx: AppContext) {
         // Owner/admin only: templates debit the wallet and can be
         // marketing — agents reply free-form inside the 24h window.
         ctx.auth.requireRole(auth, ['owner', 'admin']);
+        const templateId = reqId(body.templateId, 'templateId');
+        const params = optStringArray(body.params, 'params', 20, 500) ?? [];
         return await idempotent(`conversations.template:${seg[1]}`, 201, async () => {
           const conv = ctx.contacts.getConversation(tenantId, seg[1]);
           const contact = ctx.contacts.getContact(tenantId, conv.contactId);
-          const template = ctx.campaigns.getTemplate(tenantId, body.templateId);
-          const params = Array.isArray(body.params) ? body.params.map(String) : [];
+          const template = ctx.campaigns.getTemplate(tenantId, templateId);
           const result = await ctx.sender.sendTemplate(contact, template, undefined, params);
           if (!conv.assignedTo) conv.assignedTo = auth.email;
           if (!conv.botPaused) { conv.botPaused = true; conv.botPausedBy = auth.email; }
@@ -1019,17 +1082,18 @@ export function createHandler(ctx: AppContext) {
       }
       if (path === '/messages/send' && method === 'POST') {
         return await idempotent('messages.send', 201, async () => {
-          const contact = ctx.contacts.getContact(tenantId, body.contactId);
-          if (!body.body?.trim()) throw badRequest('body is required');
-          return ctx.sender.sendText(contact, body.body);
+          const contact = ctx.contacts.getContact(tenantId, reqId(body.contactId, 'contactId'));
+          return ctx.sender.sendText(contact, reqString(body.body, 'body', MAX_TEXT_BODY));
         });
       }
       if (path === '/messages/template' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']); // wallet-debiting send
         return await idempotent('messages.template', 201, async () => {
-          const contact = ctx.contacts.getContact(tenantId, body.contactId);
-          const template = ctx.campaigns.getTemplate(tenantId, body.templateId);
-          return ctx.sender.sendTemplate(contact, template, body.renderedBody, Array.isArray(body.params) ? body.params.map(String) : []);
+          const contact = ctx.contacts.getContact(tenantId, reqId(body.contactId, 'contactId'));
+          const template = ctx.campaigns.getTemplate(tenantId, reqId(body.templateId, 'templateId'));
+          return ctx.sender.sendTemplate(contact, template,
+            optString(body.renderedBody, 'renderedBody', MAX_TEXT_BODY),
+            optStringArray(body.params, 'params', 20, 500) ?? []);
         });
       }
       if (path === '/flows' && method === 'GET') {
@@ -1053,7 +1117,19 @@ export function createHandler(ctx: AppContext) {
       if (path === '/templates' && method === 'GET') return json(200, ctx.campaigns.listTemplates(tenantId));
       if (path === '/templates' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
-        return json(201, ctx.campaigns.createTemplate(tenantId, body));
+        const name = reqString(body.name, 'name', MAX_TEMPLATE_NAME).trim();
+        if (!TEMPLATE_NAME_RE.test(name)) {
+          throw badRequest('Template name must use only lowercase letters, digits and underscores (Meta format, e.g. order_update_1)');
+        }
+        return json(201, ctx.campaigns.createTemplate(tenantId, {
+          projectId: reqId(body.projectId, 'projectId'),
+          name,
+          category: reqString(body.category, 'category', 32),
+          language: optString(body.language, 'language', 16),
+          body: reqString(body.body, 'body', MAX_TEMPLATE_BODY),
+          purpose: body.purpose,
+          paramLabels: optStringArray(body.paramLabels, 'paramLabels', 20, 60),
+        }));
       }
       if (path === '/templates/sync' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
@@ -1069,7 +1145,15 @@ export function createHandler(ctx: AppContext) {
       }
       if (path === '/campaigns' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']); // agents: read-only campaigns
-        return await idempotent('campaigns.create', 201, () => ctx.campaigns.createCampaign(tenantId, body));
+        const campaignInput = {
+          projectId: reqId(body.projectId, 'projectId'),
+          templateId: reqId(body.templateId, 'templateId'),
+          name: optString(body.name, 'name', MAX_NAME) ?? '',
+          audienceTag: optString(body.audienceTag, 'audienceTag', 50),
+          scheduledAt: optString(body.scheduledAt, 'scheduledAt', 64),
+          params: optStringArray(body.params, 'params', 20, 500),
+        };
+        return await idempotent('campaigns.create', 201, () => ctx.campaigns.createCampaign(tenantId, campaignInput));
       }
       if (seg[0] === 'campaigns' && seg[2] === 'send' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
@@ -1095,8 +1179,13 @@ export function createHandler(ctx: AppContext) {
       }
       if (seg[0] === 'campaigns' && seg[2] === 'test-send' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
+        const testSendInput = {
+          contactId: optString(body.contactId, 'contactId', MAX_ID),
+          waId: optString(body.waId, 'waId', 32),
+          name: optString(body.name, 'name', MAX_NAME),
+        };
         return await idempotent(`campaigns.test-send:${seg[1]}`, 200,
-          () => ctx.campaigns.testSendToSelf(tenantId, seg[1], body));
+          () => ctx.campaigns.testSendToSelf(tenantId, seg[1], testSendInput));
       }
       if (seg[0] === 'campaigns' && seg[2] === 'recipients' && seg.length === 3 && method === 'GET') {
         ctx.auth.requireRole(auth, ['owner', 'admin']); // recipient PII: not for agents
@@ -1238,25 +1327,44 @@ export function createHandler(ctx: AppContext) {
         return json(200, { tenantId: t.id, plan: t.plan, subscriptionStatus: t.subscriptionStatus, currentPeriodEndsAt: t.currentPeriodEndsAt });
       }
       if (path === '/messages/media' && method === 'POST') {
+        const mediaInput = {
+          contactId: reqId(body.contactId, 'contactId'),
+          kind: reqString(body.kind, 'kind', 16),
+          link: optString(body.link, 'link', 2048),
+          id: optString(body.mediaId, 'mediaId', MAX_ID),
+          caption: optString(body.caption, 'caption', 1024),
+          filename: optString(body.filename, 'filename', 255),
+        };
         return await idempotent('messages.media', 201, async () => {
-          const contact = ctx.contacts.getContact(tenantId, body.contactId);
-          return ctx.sender.sendMedia(contact, body.kind, {
-            link: body.link, id: body.mediaId, caption: body.caption, filename: body.filename,
+          const contact = ctx.contacts.getContact(tenantId, mediaInput.contactId);
+          return ctx.sender.sendMedia(contact, mediaInput.kind as MediaKind, {
+            link: mediaInput.link, id: mediaInput.id,
+            caption: mediaInput.caption, filename: mediaInput.filename,
           });
         });
       }
       if (path === '/messages/interactive' && method === 'POST') {
+        const interactiveInput = {
+          contactId: reqId(body.contactId, 'contactId'),
+          body: reqString(body.body, 'body', 1024),
+          options: optStringArray(body.options, 'options', 10, 64) ?? [],
+        };
         return await idempotent('messages.interactive', 201, async () => {
-          const contact = ctx.contacts.getContact(tenantId, body.contactId);
-          return ctx.sender.sendInteractive(contact, body.body, body.options || []);
+          const contact = ctx.contacts.getContact(tenantId, interactiveInput.contactId);
+          return ctx.sender.sendInteractive(contact, interactiveInput.body, interactiveInput.options);
         });
       }
       if (path === '/messages/catalogue' && method === 'POST') {
+        const catalogueInput = {
+          contactId: reqId(body.contactId, 'contactId'),
+          body: optString(body.body, 'body', 1024) || 'Browse our catalogue',
+          productIds: optStringArray(body.productIds, 'productIds', 30, MAX_ID) ?? [],
+        };
         return await idempotent('messages.catalogue', 201, async () => {
-          const contact = ctx.contacts.getContact(tenantId, body.contactId);
+          const contact = ctx.contacts.getContact(tenantId, catalogueInput.contactId);
           const sel = ctx.catalogue.cataloguePayload(tenantId, contact.projectId, contact.waId,
-            body.body || 'Browse our catalogue', Array.isArray(body.productIds) ? body.productIds : []);
-          return ctx.sender.sendCatalogue(contact, body.body || 'Browse our catalogue', sel.retailerIds);
+            catalogueInput.body, catalogueInput.productIds);
+          return ctx.sender.sendCatalogue(contact, catalogueInput.body, sel.retailerIds);
         });
       }
       if (path === '/products' && method === 'GET') {
@@ -1309,6 +1417,7 @@ export function createHandler(ctx: AppContext) {
       }
       if (seg[0] === 'projects' && seg[2] === 'onboarding' && seg[3] === 'complete' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
+        ctx.contacts.assertCanConnectMeta(tenantId, seg[1]);
         return json(200, await ctx.onboarding.completeEmbeddedSignup(tenantId, seg[1], body, auth.email));
       }
       if (seg[0] === 'projects' && seg[2] === 'onboarding' && seg[3] === 'register' && method === 'POST') {
@@ -1347,14 +1456,23 @@ export function createHandler(ctx: AppContext) {
       }
       if (seg[0] === 'projects' && seg[2] === 'media' && seg[3] === 'upload' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin', 'agent']);
-        return json(201, await ctx.media.uploadOutbound(tenantId, seg[1], body, auth.email));
+        return json(201, await ctx.media.uploadOutbound(tenantId, seg[1], {
+          filename: reqString(body.filename, 'filename', 255),
+          mimeType: reqString(body.mimeType, 'mimeType', 100),
+          base64: reqString(body.base64, 'base64', ctx.config.mediaMaxBodyBytes),
+        }, auth.email));
       }
       if (seg[0] === 'projects' && seg[2] === 'media' && seg[3] === 'resumable-upload' && method === 'POST') {
         ctx.auth.requireRole(auth, ['owner', 'admin']);
-        return json(201, await ctx.media.uploadResumable(tenantId, seg[1], body, auth.email));
+        return json(201, await ctx.media.uploadResumable(tenantId, seg[1], {
+          filename: reqString(body.filename, 'filename', 255),
+          mimeType: reqString(body.mimeType, 'mimeType', 100),
+          base64: reqString(body.base64, 'base64', ctx.config.mediaMaxBodyBytes),
+        }, auth.email));
       }
       if (seg[0] === 'projects' && seg[2] === 'media' && seg[3] === 'download' && method === 'POST') {
-        return json(200, await ctx.media.downloadInbound(tenantId, seg[1], body.mediaId, auth.email));
+        return json(200, await ctx.media.downloadInbound(
+          tenantId, seg[1], reqId(body.mediaId, 'mediaId'), auth.email));
       }
       if (path === '/media/assets' && method === 'GET') {
         return json(200, ctx.media.listAssets(tenantId, url.searchParams.get('projectId') || undefined));

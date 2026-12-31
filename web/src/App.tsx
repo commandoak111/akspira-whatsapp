@@ -144,13 +144,15 @@ function Pagination({ total, page, size, pages, start, end, setPage, setSize, si
 }
 
 function useHashRoute(): [Route, (r: Route) => void] {
-  const read = (): Route => {
-    const h = window.location.hash.replace('#/', '') as Route;
-    return ROUTES.includes(h) ? h : 'dashboard';
+  // Only '#/<route>' is routing. In-page hashes (skip link target,
+  // invite/reset tokens) must never bounce the user to the dashboard.
+  const read = (): Route | null => {
+    const h = window.location.hash.replace(/^#\//, '') as Route;
+    return ROUTES.includes(h) ? h : null;
   };
-  const [route, setRoute] = useState<Route>(read);
+  const [route, setRoute] = useState<Route>(() => read() ?? 'dashboard');
   useEffect(() => {
-    const on = () => setRoute(read());
+    const on = () => { const next = read(); if (next) setRoute(next); };
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);
   }, []);
@@ -368,6 +370,15 @@ function useErrorToast(): [string, (m: string) => void] {
   const [err, setErrState] = useState('');
   const setErr = (m: string) => { setErrState(m); if (m) toast.error(m, { title: 'Please check' }); };
   return [err, setErr];
+}
+/** Toast-only validation: explain in a toaster AND focus the field.
+ *  Submit buttons stay enabled while invalid so this can fire —
+ *  a silently disabled button explains nothing. */
+function validationToast(message: string, fieldId: string) {
+  toast.error(message, { title: 'Please check' });
+  const el = document.getElementById(fieldId);
+  el?.focus();
+  el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 function useMsgToast(): [string, (m: string) => void] {
   const [msg, setMsgState] = useState('');
@@ -594,7 +605,9 @@ export default function App() {
         // Network/server blip: keep the session, offer a retry.
         const message = e instanceof Error ? e.message : '';
         const m = message || 'Could not load your workspace. Check your connection and try again.';
-        setShellError(m); toast.error(m, { action: { label: 'Try again', onClick: () => void loadShell() } });
+        // One toast only: <ErrorBanner message={shellError} onRetry> below
+        // emits it (with Try again). Toasting here too showed it twice.
+        setShellError(m);
       }
     } finally { setShellLoading(false); }
   }
@@ -722,7 +735,7 @@ export default function App() {
       toast.success(`Project “${created.name}” created. Configure services and timings in Settings.`);
       void refreshWallet(created.id);
     } catch (e) {
-      const m = e instanceof Error ? e.message : 'Create project failed. Please try again.'; setProjectError(m); toast.error(m);
+      const m = e instanceof Error ? e.message : 'Create project failed. Please try again.'; setProjectError(m); // toasts once
     } finally { setProjectBusy(false); }
   }
 
@@ -739,7 +752,8 @@ export default function App() {
     <WakingBanner />
     <ToastViewport />
     <div className="shell">
-      <a className="skip-link" href="#main-content">Skip to content</a>
+      <a className="skip-link" href={`#/${effectiveRoute}`}
+        onClick={(e) => { e.preventDefault(); document.getElementById('main-content')?.focus(); }}>Skip to content</a>
       <aside>
         <div className="brand">
           <span className="brand-mark"><img src="/favicon.svg" alt="" width="30" height="30" /></span>
@@ -1188,6 +1202,33 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
   );
 }
 
+/** Keep server-changing lists fresh: poll while `active` (campaign
+ *  sending, template pending Meta approval) and refresh on return to
+ *  the tab/window. Throttled, hidden/offline tabs never poll. */
+function useAutoRefresh(refresh: () => void, intervalMs: number, active: boolean) {
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const lastRef = useRef(0);
+  useEffect(() => {
+    const run = () => {
+      if (document.hidden || !navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastRef.current < 4000) return;
+      lastRef.current = now;
+      refreshRef.current();
+    };
+    const onVisible = () => { if (!document.hidden) run(); };
+    window.addEventListener('focus', run);
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = active ? setInterval(run, intervalMs) : undefined;
+    return () => {
+      window.removeEventListener('focus', run);
+      document.removeEventListener('visibilitychange', onVisible);
+      if (timer) clearInterval(timer);
+    };
+  }, [intervalMs, active]);
+}
+
 function useData<T>(path: string | null, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
@@ -1226,13 +1267,13 @@ function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () 
         { method: 'POST', body: { reset: confirming === 'reset' } });
       setMsg(`${r.note} Contacts ${r.totals.contacts} · Conversations ${r.totals.conversations} · `
         + `Bookings ${r.totals.bookings} · Products ${r.totals.products} · Campaigns ${r.totals.campaigns}.`);
-      toast.success(`Demo data loaded — contacts ${r.totals.contacts}, conversations ${r.totals.conversations}, bookings ${r.totals.bookings}, wallet updated.`);
+      // No success toast: the modal itself shows the result + counts
+      // until dismissed — a toast on top was a duplicate.
       notifyWalletChanged();
       onLoaded?.();
     } catch (e) {
       const m = e instanceof Error ? e.message : 'Demo data load failed. Please try again.';
-      setErr(m);
-      toast.error(m, { title: 'Demo data failed', action: { label: 'Try again', onClick: () => void run() } });
+      setErr(m); // <ErrorBanner onRetry> in the modal toasts it once, with Try again
     } finally { setBusy(false); }
   }
   const done = Boolean(msg || err);
@@ -1261,7 +1302,7 @@ function DemoSeedPanel({ project, onLoaded }: { project: Project; onLoaded?: () 
               : `Sample dental demo data will be added to “${project.name}” (mock only, clearly labelled Demo). No WhatsApp messages are sent.`}
           </p>}
           {msg && <p className="modal-desc" role="status">{msg}</p>}
-          <ErrorBanner message={err} />
+          <ErrorBanner message={err} onRetry={() => void run()} />
           <div className="modal-actions">
             {done ? <>
               {err && <button type="button" disabled={busy} onClick={() => void run()}>Try again</button>}
@@ -1454,6 +1495,10 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   const [editingReply, setEditingReply] = useState<SavedReply | null>(null);
   const [deleteReplyTarget, setDeleteReplyTarget] = useState<SavedReply | null>(null);
   const [replyBusy, setReplyBusy] = useState(false);
+  // Thread race guard: every thread fetch takes a sequence number and
+  // only the newest fetch for the still-selected chat may paint/mark.
+  const threadSeq = useRef(0);
+  const selectedRef = useRef<string | null>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const chatRef = useRef<HTMLDivElement>(null);
   const autoOpenedRef = useRef('');
@@ -1564,33 +1609,53 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
       polling = true;
       const jobs: Array<Promise<unknown>> = [loadList().catch(() => {})];
       if (selected) {
-        jobs.push(api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${selected}`)
-          .then(setThread).catch(() => {}));
+        const pollId = selected;
+        const seq = threadSeq.current; // capture, don't invalidate open()
+        jobs.push(api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${pollId}`)
+          .then((t) => {
+            if (seq === threadSeq.current && selectedRef.current === pollId) setThread(t);
+          }).catch(() => {}));
       }
       void Promise.allSettled(jobs).finally(() => { polling = false; });
     }, 5000);
     return () => clearInterval(timer);
   }, [live, selected, projectId, filter, debouncedSearch, triage]); // eslint-disable-line
 
-  async function open(id: string) {
+  async function open(id: string, opts?: { markRead?: boolean }) {
+    // Only an explicit tap marks read. Desktop auto-open (first chat,
+    // incl. after a filter/search change) is a preview: unread badge
+    // and count stay until the user actually taps the chat.
+    const markRead = opts?.markRead !== false;
+    selectedRef.current = id;
     setSelected(id);
+    const seq = ++threadSeq.current;
+    const isCurrent = () => seq === threadSeq.current && selectedRef.current === id;
     try {
       const t = await api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${id}`);
+      if (!isCurrent()) return; // a newer tap won — never paint/mark stale
       setThread(t);
-      if (t.conversation.unreadCount > 0) {
+      if (markRead && t.conversation.unreadCount > 0) {
         await api(`/conversations/${id}/read`, { method: 'POST', body: {} });
-        await loadList();
+        if (isCurrent()) await loadList();
       }
-    } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not open that conversation.'); }
+    } catch (e) {
+      if (isCurrent()) setMsg(e instanceof Error ? e.message : 'Could not open that conversation.');
+    }
   }
-  async function refreshThread() {
-    if (selected) setThread(await api(`/conversations/${selected}`));
+  async function refreshThread(id?: string | null) {
+    const target = id ?? selectedRef.current;
+    if (target && selectedRef.current === target) {
+      const seq = threadSeq.current; // capture, don't invalidate open()
+      const t = await api<{ conversation: Conversation; messages: Message[] }>(`/conversations/${target}`);
+      if (seq === threadSeq.current && selectedRef.current === target) setThread(t);
+    }
     await loadList();
   }
   async function act(fn: () => Promise<unknown>, ok: string) {
     if (busy) return;
     setBusy(true);
-    try { await fn(); setMsg(ok); await refreshThread(); }
+    const actedOn = selectedRef.current;
+    try { await fn(); setMsg(ok); await refreshThread(actedOn); }
     catch (e) { setMsg(e instanceof Error ? e.message : 'Action failed'); }
     finally { setBusy(false); }
   }
@@ -1747,7 +1812,10 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not send that template.'); }
     finally { setNcBusy(false); }
   }
-  const backToList = () => { setSelected(null); setThread(null); };
+  const backToList = () => {
+    threadSeq.current += 1; selectedRef.current = null;
+    setSelected(null); setThread(null);
+  };
   // Desktop master/detail: open first chat so detail pane is never a
   // wasted empty half. Mobile stays list-first (tap to open, back to list).
   const [, setViewportTick] = useState(0);
@@ -1761,7 +1829,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     if (selected || listLoading || !visibleConvs.length) return;
     if (window.innerWidth <= 900 || autoOpenedRef.current === key) return;
     autoOpenedRef.current = key;
-    void open(visibleConvs[0].id);
+    void open(visibleConvs[0].id, { markRead: false });
   }, [visibleConvs, selected, listLoading, projectId, filter, triage, debouncedSearch]); // eslint-disable-line
   useEffect(() => {
     // Thread pane is the scroller (chat flows inside it); land on the
@@ -2407,8 +2475,8 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
     </DataTable>)}
     {!loading && data && data.length === 0 && (
       <EmptyState title="No contacts yet">
-        Add one above, import your customer list, or wait — anyone who
-        messages your WhatsApp number is saved here automatically.
+        Open “Add one contact” or “Import contacts (CSV)” below, or wait —
+        anyone who messages your WhatsApp number is saved here automatically.
       </EmptyState>)}
     <Pagination total={rowsAll.length} {...pg} sizes={[10, 25, 50]} label="contacts" />
     {!loading && data && data.length > 0 && rowsAll.length === 0 && (
@@ -2687,6 +2755,9 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
 
 function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Template[]>('/templates');
+  // Meta approval lands server-side: poll while anything is pending,
+  // refresh on tab/window return — never a stale "pending" forever.
+  useAutoRefresh(reload, 20000, (data || []).some((t) => t.status === 'pending'));
   const rows = (data || []).filter((t) => !projectId || t.projectId === projectId);
   const [form, setForm] = useState({ name: '', category: 'utility', body: '', language: 'en' });
   const [labelText, setLabelText] = useState('');
@@ -2720,7 +2791,11 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     finally { setBusy(''); }
   }
   async function create() {
-    if (!canCreate) return;
+    if (busy) return;
+    if (!form.name.trim()) { validationToast('Enter a template name (small letters, numbers and _ only, e.g. festive_offer).', 'tpl-name'); return; }
+    if (nameError) { validationToast(nameError, 'tpl-name'); return; }
+    if (!form.body.trim()) { validationToast('Enter the message body — use {{1}}, {{2}} for fill-in values.', 'tpl-body'); return; }
+    if (bodyError) { validationToast(bodyError, 'tpl-body'); return; }
     setBusy('create');
     try {
       await api('/templates', { method: 'POST', body: {
@@ -2778,7 +2853,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
         <p className="muted">{formLabels.map((l, i) => `{{${i + 1}}} = ${labelText.split('|')[i]?.trim() || l}`).join(' · ')}</p>
       </>}
       <TemplateBubble body={form.body} labels={formLabels} />
-      <div className="actions"><button onClick={create} disabled={!canCreate}>
+      <div className="actions"><button onClick={create} disabled={!!busy} aria-disabled={!canCreate}>
         {busy === 'create' ? 'Creating…' : 'Create template'}</button></div>
     </details>}
     <div className="toolbar">
@@ -2820,7 +2895,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No templates yet for this project">
         {isAdmin
-          ? 'Use “Add ready-made templates” for ready-made confirmation, reminder, review and offer templates, then submit each to Meta for approval.'
+          ? 'Open “New template” below to write one, or use “Add ready-made templates” above for confirmation, reminder, review and offer templates — then submit each to Meta for approval.'
           : 'Ask your workspace owner/admin to set up the template pack.'}
       </EmptyState>)}
   </>);
@@ -2828,7 +2903,12 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
 
 function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string | null; projectName?: string | null; isAdmin: boolean }) {
   const { data, error, loading, reload } = useData<Campaign[]>('/campaigns');
-  const { data: templates } = useData<Template[]>('/templates');
+  const { data: templates, reload: reloadTemplates } = useData<Template[]>('/templates');
+  // Sending/scheduled counts and template approval change server-side:
+  // poll while active, refresh on tab/window return.
+  useAutoRefresh(() => { reload(); reloadTemplates(); }, 10000,
+    (data || []).some((c) => c.status === 'sending' || c.status === 'scheduled')
+    || (templates || []).some((t) => t.status === 'pending'));
   const { data: contacts } = useData<Contact[]>(projectId ? `/contacts?projectId=${projectId}` : '/contacts', [projectId]);
   const { data: billing } = useData<BillingView>(isAdmin ? '/billing' : null, [isAdmin]);
   const { data: wallet } = useData<WalletView>(
@@ -3092,8 +3172,9 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
       <EmptyState title="No campaigns match your search">Clear the search or status filter to see all campaigns.</EmptyState>)}
     {!loading && data && rows.length === 0 && (
       <EmptyState title="No campaigns yet for this project">
-        Campaigns send an approved template to opted-in contacts only, and
-        the wallet balance is checked before anything goes out.
+        {isAdmin
+          ? 'Open “New campaign” below to create your first draft. Campaigns send an approved template to opted-in contacts only, and the wallet balance is checked before anything goes out.'
+          : 'Campaigns send an approved template to opted-in contacts only. Ask your workspace owner/admin to create the first one.'}
       </EmptyState>)}
     {confirming && (
       <Modal busy={confirmBusy} size="lg" onClose={() => setConfirming(null)}
@@ -3168,6 +3249,10 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   }
   async function create() {
     if (busy) return;
+    if (!form.retailerId.trim()) { validationToast('Enter a SKU (retailer id), e.g. dental-cleaning.', 'product-sku'); return; }
+    if (!form.name.trim()) { validationToast('Enter the product name customers will see.', 'product-name'); return; }
+    if (form.price === '' || !(Number(form.price) >= 0)) { validationToast('Enter a valid price in ₹ (0 is allowed for a free item).', 'product-price'); return; }
+    if (imageInvalid) { validationToast('Image URL must start with https:// — or leave it blank.', 'product-image'); return; }
     setBusy(true);
     try {
       await api('/products', { method: 'POST', body: {
@@ -3184,6 +3269,9 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   }
   async function saveEdit() {
     if (!editing || busy) return;
+    if (!editing.name.trim()) { validationToast('Enter the product name customers will see.', 'edit-product-name'); return; }
+    if (editPriceInvalid) { validationToast('Enter a valid price in ₹ (0 is allowed for a free item).', 'edit-product-price'); return; }
+    if (editImageInvalid) { validationToast('Image URL must start with https:// — or leave it blank.', 'edit-product-image'); return; }
     setBusy(true);
     try {
       await api(`/products/${editing.product.id}`, { method: 'PATCH', body: {
@@ -3256,8 +3344,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
           aria-invalid={imageInvalid} onChange={(e) => setForm({ ...form, imageUrl: e.target.value })} /></div>
       </div>
       <div className="actions">
-        <button onClick={() => void create()}
-          disabled={busy || !form.retailerId.trim() || !form.name.trim() || form.price === '' || !(Number(form.price) >= 0) || imageInvalid}>
+        <button onClick={() => void create()} disabled={busy}>
           {busy ? 'Working…' : 'Add product'}</button>
       </div>
       {report && <p className="muted">Sync: {Object.entries(report.byStatus).map(([k, v]) => `${k}=${v}`).join(' · ')}
@@ -3306,7 +3393,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
     {!loading && data && data.length === 0 && (
       <EmptyState title="No products yet">
         {isAdmin
-          ? 'Add your first product above (SKU, name, price), then "Sync to Meta" so customers can see it in WhatsApp.'
+          ? 'Open “Add product” below for your first product (SKU, name, price), then "Sync to Meta" above so customers can see it in WhatsApp.'
           : 'Your owner/admin has not added products yet. Once added and synced, customers can browse them in WhatsApp.'}
       </EmptyState>)}
     {editing && (
@@ -3337,7 +3424,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
             {' '}Active (inactive items are removed from Meta on sync)</label>
           <div className="modal-actions">
             <button type="button" className="ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
-            <button type="submit" disabled={busy || !editing.name.trim() || editPriceInvalid || editImageInvalid}>
+            <button type="submit" disabled={busy}>
               {busy ? 'Saving…' : 'Save product'}</button>
           </div>
         </form>
@@ -3545,7 +3632,7 @@ function BillingPage({ projectId, projectName, isAdmin }: {
       setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber, label });
       toast.success(`Invoice ${o.invoiceNumber} created for ${label}. Pay by UPI/bank, then submit the reference.`);
       load();
-    } catch (e) { const m = e instanceof Error ? e.message : 'Order failed'; setError(m); toast.error(m); }
+    } catch (e) { setError(e instanceof Error ? e.message : 'Order failed'); } // ErrorBanner toasts once
     finally { setOrderBusy(''); }
   }
   async function submitReference() {
@@ -3875,8 +3962,8 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
     <DataTable caption="Audit log" className="audit-table" columns={['When', 'Person', 'Action', 'Detail']}>
     {entries.map((e) => <tr key={e.id}>
       <td data-label="When" className="cell-nowrap">{fmtWhen(e.createdAt)}</td>
-      <td data-label="Person" className="cell-wrap">{e.actor}</td>
-      <td data-label="Action">{humanStatus(e.action)}</td>
+      <td data-label="Person" className="cell-wrap" title={e.actor}>{e.actor}</td>
+      <td data-label="Action" title={humanStatus(e.action)}>{humanStatus(e.action)}</td>
       <td data-label="Detail" className="cell-detail" title={e.detail}><span className="cell-truncate">{auditDetail(e.detail)}</span></td></tr>)}
     </DataTable>)}
     <Pagination total={total} page={page} size={pageSize} pages={auditPages}
@@ -4196,7 +4283,14 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
   })();
   const reviewLinkInvalid = !!form.reviewLink && !/^https:\/\//.test(form.reviewLink);
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const current = form;
   async function save() {
+    if (saving) return;
+    if (!current.businessName.trim()) { validationToast('Enter your business name — customers see it in the greeting.', 'settings-business'); return; }
+    if (servicesError) { validationToast(servicesError, 'settings-services'); return; }
+    if (reviewLinkInvalid) { validationToast('Google review link must start with https:// — or leave it blank.', 'settings-review'); return; }
+    if (!(current.slotDurationMinutes >= 5 && current.slotDurationMinutes <= 480)) { validationToast('Slot minutes must be between 5 and 480.', 'settings-slot-mins'); return; }
+    if (!(current.slotCapacity >= 1 && current.slotCapacity <= 100)) { validationToast('Capacity must be between 1 and 100 per slot.', 'settings-capacity'); return; }
     setSaving(true);
     try {
       const services = servicesText.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
@@ -4249,6 +4343,7 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
         value={form.greeting} disabled={!isAdmin} onChange={(e) => set({ greeting: e.target.value })} /></div>
       <div className="field field-wide"><label htmlFor="settings-services">Services &amp; prices (one per line: Name | Price ₹)</label>
       <textarea id="settings-services" placeholder={'Haircut | 300\nBeard Trim | 150'} rows={5}
+        aria-invalid={!!servicesError}
         value={servicesText} disabled={!isAdmin} onChange={(e) => setServicesText(e.target.value)} /></div>
       <div className="field field-8"><label htmlFor="settings-location">Location / address</label>
       <input id="settings-location" placeholder="Street, area, city" value={form.location} disabled={!isAdmin}
@@ -4257,7 +4352,7 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
       <input id="settings-timings" placeholder="Open Mon–Sat 10 AM–8 PM" value={form.timingsText} disabled={!isAdmin}
         onChange={(e) => set({ timingsText: e.target.value })} /></div>
       <div className="field field-8"><label htmlFor="settings-review">Google review link</label>
-      <input id="settings-review" placeholder="https://…" value={form.reviewLink || ''} disabled={!isAdmin}
+      <input id="settings-review" placeholder="https://…" value={form.reviewLink || ''} disabled={!isAdmin} aria-invalid={reviewLinkInvalid}
         onChange={(e) => set({ reviewLink: e.target.value || null })} /></div>
     </div>
     <div className="hours-grid">
@@ -4287,13 +4382,13 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
       <label><input type="checkbox" checked={form.reviewEnabled}
         disabled={!isAdmin || !form.planAllowsBooking}
         onChange={(e) => set({ reviewEnabled: e.target.checked })} /> Review request</label>
-      <label>Slot mins <input type="number" min={5} max={480} value={form.slotDurationMinutes} disabled={!isAdmin}
+      <label>Slot mins <input id="settings-slot-mins" type="number" min={5} max={480} value={form.slotDurationMinutes} disabled={!isAdmin}
         onChange={(e) => set({ slotDurationMinutes: Number(e.target.value) })} /></label>
-      <label>Capacity <input type="number" min={1} max={100} value={form.slotCapacity} disabled={!isAdmin}
+      <label>Capacity <input id="settings-capacity" type="number" min={1} max={100} value={form.slotCapacity} disabled={!isAdmin}
         onChange={(e) => set({ slotCapacity: Number(e.target.value) })} /></label>
     </div>
     {isAdmin && <div className="actions">
-      <button onClick={save} disabled={saving || !!servicesError || reviewLinkInvalid}>{saving ? 'Saving…' : 'Save business settings'}</button>
+      <button onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save business settings'}</button>
       <button className="ghost" onClick={provisionPack}>Add ready-made templates</button>
     </div>}
     {!isAdmin && <p className="muted">Only the workspace owner/admin can change these settings.</p>}
@@ -4316,6 +4411,9 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
   }
   useEffect(() => { void load(); }, [isAdmin]); // eslint-disable-line
   async function invite() {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      validationToast('Enter a valid teammate email address.', 'team-email'); return;
+    }
     try {
       const r = await api<{ invite: UserInvite; inviteToken: string; note: string }>(
         '/users/invites', { method: 'POST', body: { email, role } });
@@ -4348,7 +4446,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
         <option value="agent">Agent</option>
         <option value="admin">Admin</option>
       </select></div>
-      <button disabled={!email.includes('@')} onClick={invite}>Invite teammate</button>
+      <button onClick={invite}>Invite teammate</button>
     </div>}
     {lastToken && <div className="muted"><p>Invite link (copy now, shown once):</p>
       <code>{`${window.location.origin}/#invite?token=${lastToken}`}</code>
@@ -4374,7 +4472,8 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
   // Onboarding status/completeness + connect are owner/admin only (403 agents).
   const { data: onboarding } = useData<OnboardingStatus>(
     isAdmin && project ? `/projects/${project.id}/onboarding/status` : null, [project?.id, isAdmin]);
-  const { data: signup } = useData<SignupConfig>('/onboarding/config');
+  const { data: signup, error: signupError, reload: reloadSignup } =
+    useData<SignupConfig>('/onboarding/config');
   const [state, dispatch] = useReducer(signupReducer, initialSignupState);
   const [pin, setPin] = useState('');
   const exchanging = useRef(false);
@@ -4403,6 +4502,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
           body: { code: state.code, wabaId: state.session.wabaId,
             phoneNumberId: state.session.phoneNumberId, pin: pin || undefined },
         });
+        setPin(''); // PIN is one-time registration input — never keep it around
         dispatch({ type: 'exchange_done' });
       } catch (e) {
         dispatch({ type: 'failed', message: e instanceof Error ? e.message : 'Onboarding exchange failed' });
@@ -4424,6 +4524,10 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
   }, [state.phase, state.pollAttempt, project]);
 
   async function connect() {
+    if (pinInvalid) {
+      validationToast('Enter exactly 6 digits for the number-registration PIN, or clear it to let Meta assign one.', 'connect-pin');
+      return;
+    }
     if (!signup?.configured || !signup.appId || !signup.configId) {
       dispatch({ type: 'failed', message: 'Embedded signup is not configured yet (META_APP_ID / config id env on the server).' });
       return;
@@ -4443,6 +4547,11 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
   const busy = ['loading_sdk', 'awaiting_login', 'exchanging', 'polling'].includes(state.phase);
   const pinInvalid = pin.length > 0 && pin.length !== 6;
   return (<><PageHead route="settings" projectName={project?.name || null} />
+    {/* Connection failures are visible toasts with a retry, never silent
+        state. Toast-only: no duplicate inline error box. */}
+    <ErrorBanner message={signupError} onRetry={reloadSignup} />
+    <ErrorBanner message={state.phase === 'error' ? (state.error || 'WhatsApp connection failed. Please try again.') : ''}
+      onRetry={() => void connect()} />
     <div className="tabs" role="tablist" aria-label="Settings sections">
       {([['business', 'Business'], ['connection', 'WhatsApp connection'], ['team', 'Team']] as const).map(([v, label]) => (
         <button key={v} type="button" role="tab" aria-selected={settingsTab === v}
@@ -4480,11 +4589,14 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         Set a 6-digit PIN for number registration (never stored by Akspira).</p>
       <div className="composer pin-row">
         <div className="field"><label htmlFor="connect-pin">6-digit PIN for number registration</label>
-        <input id="connect-pin" placeholder="6 digits" inputMode="numeric" autoComplete="off" maxLength={6} value={pin}
+        <input id="connect-pin" type="password" placeholder="6 digits" inputMode="numeric"
+          autoComplete="off" pattern="[0-9]*" maxLength={6} value={pin}
           aria-invalid={pinInvalid}
           onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} /></div>
-        <button onClick={connect} disabled={busy || !signup?.configured || pinInvalid}>
-          {busy ? `Connecting… (${humanStatus(state.phase)})` : 'Connect WhatsApp'}
+        <button onClick={connect} disabled={busy}>
+          {busy ? `Connecting… (${humanStatus(state.phase)})`
+            : state.phase === 'error' || state.phase === 'cancelled' ? 'Try connecting again'
+            : 'Connect WhatsApp'}
         </button>
         {(state.phase === 'error' || state.phase === 'cancelled') &&
           <button onClick={() => dispatch({ type: 'reset' })}>Reset</button>}

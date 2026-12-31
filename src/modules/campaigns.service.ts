@@ -1,6 +1,7 @@
 import type { Store } from '../store/store.ts';
-import type { Campaign, CampaignRecipient, Template } from '../store/types.ts';
-import { AppError, badRequest, notFound } from '../core/errors.ts';
+import type { Campaign, CampaignRecipient, Project, Template } from '../store/types.ts';
+import { AppError, badRequest, conflict, notFound } from '../core/errors.ts';
+import { DEMO_SEEDED_CONNECT_MESSAGE } from './contacts.service.ts';
 import type { ContactsService } from './contacts.service.ts';
 import type { MetaSendService } from './meta-send.service.ts';
 import type { WalletService } from './wallet.service.ts';
@@ -75,6 +76,24 @@ export class CampaignsService {
     this.bucket = new TokenBucket({ capacity: rate, refillPerMinute: rate, nowFn: this.nowFn });
   }
 
+  /**
+   * Demo credit is non-spendable on real sends. A demo-seeded project
+   * in mock mode may still mock-send (that is the demo), but the moment
+   * it looks Meta-connected — stored token, or a non-demo phoneNumberId
+   * (env platform token path) — campaign/test sends refuse with 409
+   * instead of debiting mock credit for real WhatsApp messages. This
+   * is defence-in-depth behind the connect-time refusal
+   * (contacts.assertCanConnectMeta): a project connected before that
+   * guard existed, or by direct DB edit, still cannot spend demo money.
+   */
+  private assertDemoCreditNotSpendable(project: Project): void {
+    const looksLive = Boolean(project.metaTokenEncrypted)
+      || Boolean(project.phoneNumberId && !project.phoneNumberId.startsWith('demo-'));
+    if (looksLive && this.contacts.isDemoSeeded(project)) {
+      throw new AppError(409, 'demo_seeded_project', DEMO_SEEDED_CONNECT_MESSAGE);
+    }
+  }
+
   createTemplate(tenantId: string, input: { projectId: string; name: string; category: string; language?: string; body: string; status?: string; purpose?: Template['purpose']; paramLabels?: string[] },
     opts: { initialStatus?: Template['status'] } = {}): Template {
     // Server controls template status: a client can never self-approve.
@@ -119,6 +138,19 @@ export class CampaignsService {
         throw badRequest(`paramLabels has ${input.paramLabels.length} label(s) but the body uses ${paramCount} variable(s)`);
       }
       paramLabels = input.paramLabels.map((l) => l.trim().slice(0, 60));
+    }
+    // Duplicate name+language in the same project is a clean 409 here,
+    // not a Postgres unique(project_id, name, language) violation at
+    // persist time — that used to roll back the whole write batch and
+    // surface as a 503 for an ordinary "already exists" mistake (and
+    // leave the duplicate row in memory poisoning later persists).
+    // Checked before quota so a duplicate never consumes a template slot.
+    const duplicate = [...this.store.templates.values()].some((t) =>
+      t.projectId === project.id && t.name === input.name.trim() && t.language === language);
+    if (duplicate) {
+      throw conflict(
+        `Template "${input.name.trim()}" (${language}) already exists in this project. `
+        + 'Use the existing template, or create it with a different name or language.');
     }
     this.billing?.assertQuota(tenantId, 'templates');
     const template: Template = {
@@ -318,6 +350,14 @@ export class CampaignsService {
    * the result is flagged mock — no real WhatsApp message leaves the system.
    * Still requires an approved template + wallet balance, exactly like a
    * real send, so a successful test proves the real path is ready.
+   *
+   * Consent is never manufactured here: the target must ALREADY exist in
+   * this project as an opted-in contact. The old waId path auto-created
+   * the contact with optedIn=true / optInSource 'test-send-to-self', so
+   * typing any arbitrary number fabricated consent for it and made it a
+   * permanent campaign-eligible contact. To test on your own number,
+   * add it as a contact first (that records the opt-in assertion), then
+   * test-send to it.
    */
   async testSendToSelf(tenantId: string, campaignId: string, input: { contactId?: string; waId?: string; name?: string }) {
     const campaign = this.getCampaign(tenantId, campaignId);
@@ -329,13 +369,23 @@ export class CampaignsService {
       contact = this.contacts.getContact(tenantId, input.contactId);
       if (contact.projectId !== campaign.projectId) throw badRequest('Test contact does not belong to this project');
     } else if (input.waId) {
-      contact = this.contacts.createContact(tenantId, {
-        projectId: campaign.projectId, waId: input.waId,
-        name: input.name || 'Test (self)', tags: ['test-self'], optInSource: 'test-send-to-self',
-      });
+      const waId = this.contacts.normalizeWaId(input.waId);
+      contact = this.contacts.findByWaId(campaign.projectId, waId);
+      if (!contact || contact.tenantId !== tenantId) {
+        throw badRequest(
+          'Test-send needs an existing opted-in contact in this project. '
+          + 'Add your own number as a contact first (with opt-in), then test-send to it — '
+          + 'a test-send cannot create consent for a new number.');
+      }
     } else {
       throw badRequest('contactId or waId (your own test number) is required');
     }
+    if (!contact.optedIn) {
+      throw badRequest(
+        'Test contact has not opted in (or has opted out with STOP), so no test message can be sent. '
+        + 'Use an existing opted-in contact.');
+    }
+    this.assertDemoCreditNotSpendable(project);
     const params = resolveCampaignParams(template, campaign.params, contact, settings);
     const result = await this.sender.sendTemplate(contact, template, undefined, params);
     this.store.auditLog(tenantId, 'system', 'campaign.test_send',
@@ -364,6 +414,7 @@ export class CampaignsService {
     if (template.status !== 'approved') {
       throw new AppError(422, 'template_not_approved', `Template ${template.name} is ${template.status}, not approved`);
     }
+    this.assertDemoCreditNotSpendable(this.contacts.getProject(tenantId, campaign.projectId));
     const existingRecipients = this.recipients(tenantId, campaignId);
     const alreadyQueued = new Set(existingRecipients
       .filter((r) => ['queued', 'sending', 'sent', 'delivered', 'read'].includes(r.status))
@@ -394,14 +445,38 @@ export class CampaignsService {
 
     const project = this.contacts.getProject(tenantId, campaign.projectId);
     const settings = this.settings?.forProject(project) || null;
+    // Resend (paused -> send, or a draft that already has recipient rows
+    // from a previous attempt) REUSES the existing recipient row for a
+    // contact whose last attempt failed / was skipped / was cancelled.
+    // Creating a second row for the same campaign+contact violates the
+    // DB unique(campaign_id, contact_id) at persist time and rolls back
+    // the whole write batch as a 503, after jobs were already queued.
+    // The reused row is reset to queued with fresh params; its id (and
+    // therefore any queued job / status webhook pointing at it) is stable.
+    const reusableByContact = new Map(existingRecipients
+      .filter((r) => ['failed', 'skipped', 'cancelled'].includes(r.status))
+      .map((r) => [r.contactId, r]));
     for (const contact of audience) {
-      const recipient: CampaignRecipient = {
-        id: this.store.id(), tenantId, campaignId, contactId: contact.id,
-        messageId: null, status: 'queued', costPaise: 0, error: null,
-        params: resolveCampaignParams(template, campaign.params, contact, settings),
-        createdAt: this.store.now(), updatedAt: this.store.now(),
-      };
-      this.store.campaignRecipients.set(recipient.id, recipient);
+      const params = resolveCampaignParams(template, campaign.params, contact, settings);
+      const existing = reusableByContact.get(contact.id);
+      let recipient: CampaignRecipient;
+      if (existing) {
+        existing.status = 'queued';
+        existing.messageId = null;
+        existing.costPaise = 0;
+        existing.error = null;
+        existing.params = params;
+        existing.updatedAt = this.store.now();
+        recipient = existing;
+      } else {
+        recipient = {
+          id: this.store.id(), tenantId, campaignId, contactId: contact.id,
+          messageId: null, status: 'queued', costPaise: 0, error: null,
+          params,
+          createdAt: this.store.now(), updatedAt: this.store.now(),
+        };
+        this.store.campaignRecipients.set(recipient.id, recipient);
+      }
       const pacingDelay = this.bucket.reserve(tenantId);
       await this.queue.add('campaign.send',
         { tenantId, campaignId, recipientId: recipient.id, contactId: contact.id, templateId: template.id },
@@ -494,6 +569,17 @@ export class CampaignsService {
       recipient.status = 'skipped'; recipient.error = 'Opted out before send';
       recipient.updatedAt = this.store.now(); this.refreshCampaignStatus(campaign.id); return;
     }
+    // Worker-side demo-credit guard: a job queued while mock must not
+    // spend demo credit if the project was connected in the meantime.
+    // Terminal failure (not a queue retry): retrying cannot fix this.
+    const project = this.store.projects.get(campaign.projectId);
+    try {
+      if (project) this.assertDemoCreditNotSpendable(project);
+    } catch (e) {
+      recipient.status = 'failed';
+      recipient.error = e instanceof Error ? e.message : String(e);
+      recipient.updatedAt = this.store.now(); this.refreshCampaignStatus(campaign.id); return;
+    }
     recipient.status = 'sending'; recipient.updatedAt = this.store.now();
     try {
       const params = recipient.params?.length
@@ -523,6 +609,7 @@ export class CampaignsService {
   async retryRecipient(tenantId: string, campaignId: string, recipientId: string, actor: string) {
     this.billing?.assertCanSend(tenantId);
     const campaign = this.getCampaign(tenantId, campaignId);
+    this.assertDemoCreditNotSpendable(this.contacts.getProject(tenantId, campaign.projectId));
     const recipient = this.store.campaignRecipients.get(recipientId);
     if (!recipient || recipient.tenantId !== tenantId || recipient.campaignId !== campaignId) {
       throw notFound('Campaign recipient not found');
@@ -567,6 +654,7 @@ export class CampaignsService {
     this.billing?.assertCanSend(tenantId);
     const campaign = this.getCampaign(tenantId, campaignId);
     if (campaign.status !== 'paused') throw badRequest(`Campaign is ${campaign.status}; only paused can resume`);
+    this.assertDemoCreditNotSpendable(this.contacts.getProject(tenantId, campaign.projectId));
     // A scheduled campaign paused before its time resumes AS scheduled:
     // recipients re-queue with the remaining schedule delay, never
     // immediately (previously resume sent a future campaign at once).

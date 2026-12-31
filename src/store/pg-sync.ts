@@ -30,13 +30,20 @@ interface EntityDef {
   keyBy?: string; // map key field if not id (refresh/password tokens key by tokenHash)
   jsonFields?: string[];
   arrayFields?: string[]; // postgres text[]
+  /** In-memory-only fields with no DB column; never sent to Postgres
+   *  (an unknown column would poison every persist batch). Durable
+   *  evidence for the flag lives in other rows and re-derives it. */
+  transientFields?: string[];
   orderBy?: string;
 }
 
 export const ENTITY_DEFS: EntityDef[] = [
   { table: 'tenants', collection: 'tenants', kind: 'map' },
   { table: 'users', collection: 'users', kind: 'map' },
-  { table: 'projects', collection: 'projects', kind: 'map' },
+  // demoSeededAt: in-memory marker only (no projects column / migration).
+  // Demo-seed detection re-derives it after reload from the demo wallet
+  // ledger entry, demo contacts and the project.demo_seeded audit row.
+  { table: 'projects', collection: 'projects', kind: 'map', transientFields: ['demoSeededAt'] },
   { table: 'contacts', collection: 'contacts', kind: 'map', jsonFields: ['attributes', 'flowState'], arrayFields: ['tags'] },
   { table: 'conversations', collection: 'conversations', kind: 'map' },
   { table: 'messages', collection: 'messages', kind: 'map', jsonFields: ['templateParams'] },
@@ -65,7 +72,7 @@ const snakeToCamel = (s: string) => s.replace(/_([a-z])/g, (_m, c: string) => c.
 export function rowToColumns(def: EntityDef, row: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(row)) {
-    if (v === undefined) continue;
+    if (v === undefined || def.transientFields?.includes(k)) continue;
     out[camelToSnake(k)] = def.jsonFields?.includes(k) && v !== null ? JSON.stringify(v) : v;
   }
   return out;
@@ -146,22 +153,40 @@ export async function persistStoreToPg(
   if (!total) return 0; // never mark unwritten concurrent rows clean
 
   const runBatch = async (q: PgPoolLike['query']) => {
-    for (const { def, rows } of batches) {
-      for (const row of rows) {
-        const upsert = buildUpsert(def.table, rowToColumns(def, row));
-        try {
-          await q(upsert.text, upsert.params);
-        } catch (e) {
-          // Tag table + Postgres SQLSTATE so a 503 is diagnosable from
-          // logs/response detail without leaking row values.
-          const code = (e as { code?: string })?.code || 'unknown';
-          const msg = e instanceof Error ? e.message : 'unknown';
-          const err = new Error(`persist ${def.table} failed [${code}]: ${msg}`);
-          (err as { code?: string }).code = code;
-          (err as { table?: string }).table = def.table;
-          throw err;
-        }
+    const writeRow = async (def: EntityDef, row: Record<string, unknown>) => {
+      const upsert = buildUpsert(def.table, rowToColumns(def, row));
+      try {
+        await q(upsert.text, upsert.params);
+      } catch (e) {
+        // Tag table + Postgres SQLSTATE so a 503 is diagnosable from
+        // logs/response detail without leaking row values.
+        const code = (e as { code?: string })?.code || 'unknown';
+        const msg = e instanceof Error ? e.message : 'unknown';
+        const err = new Error(`persist ${def.table} failed [${code}]: ${msg}`);
+        (err as { code?: string }).code = code;
+        (err as { table?: string }).table = def.table;
+        throw err;
       }
+    };
+    for (const { def, rows } of batches) {
+      if (def.table === 'refresh_tokens') {
+        // Self-referencing FK: replaced_by_id -> refresh_tokens(id).
+        // Rotation mutates the OLD row (revoked + replacedById = new id)
+        // and the old row precedes its successor in map/dirty order, so
+        // a plain in-order upsert points at a row Postgres has not seen
+        // yet and the whole persist batch rolls back (23503). Two-pass:
+        // insert/update every dirty token with replaced_by_id nulled
+        // first (successors now exist), then re-upsert only the rows
+        // that carry a replacedById to set the link. Chains of any
+        // length resolve; a genuinely dangling replacedById still fails
+        // loudly on pass two instead of being silently dropped.
+        for (const row of rows) await writeRow(def, { ...row, replacedById: null });
+        for (const row of rows) {
+          if (row.replacedById != null) await writeRow(def, row);
+        }
+        continue;
+      }
+      for (const row of rows) await writeRow(def, row);
     }
   };
 
@@ -211,10 +236,21 @@ export async function loadStoreFromPg(pool: PgPoolLike, store: Store): Promise<n
     }
     count += mapped.length;
   }
-  // Derived state: wallet balances from latest ledger entry per project,
-  // webhook dedupe set from stored inbound meta message ids.
+  // Derived state: wallet balances are the LEDGER SUM per project, never
+  // the last row's balanceAfterPaise snapshot. Rows reload ordered by
+  // created_at, and same-instant entries (bulk campaign debits, a credit
+  // racing a debit, demo top-up + spend) have no stable order between
+  // them, so "last snapshot wins" could resurrect a stale balance and
+  // let a client spend money already debited (or lose a real top-up).
+  // amountPaise is the signed truth (credit +, debit -); balanceAfter is
+  // display/audit metadata only. Same derivation as the app.ts reload.
+  // Webhook dedupe set comes from stored inbound meta message ids.
   store.walletBalances.clear();
-  for (const e of store.walletLedger) store.walletBalances.set(e.projectId, e.balanceAfterPaise);
+  for (const e of store.walletLedger) {
+    const amount = Number(e.amountPaise);
+    if (!Number.isFinite(amount)) continue;
+    store.walletBalances.set(e.projectId, (store.walletBalances.get(e.projectId) ?? 0) + amount);
+  }
   store.processedMetaMessageIds.clear();
   for (const m of store.messages.values()) {
     if (m.direction === 'in' && m.metaMessageId) store.processedMetaMessageIds.add(m.metaMessageId);

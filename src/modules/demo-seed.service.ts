@@ -1,7 +1,9 @@
 import { forbidden } from '../core/errors.ts';
 import type { Store } from '../store/store.ts';
 import type { Booking, Campaign, Contact, Project } from '../store/types.ts';
-import type { ContactsService } from './contacts.service.ts';
+import {
+  isDemoSeededProject, markDemoSeededProject, type ContactsService,
+} from './contacts.service.ts';
 import { importDay1Pack, type Day1PackDeps } from './day1-packs.ts';
 import type { WalletService } from './wallet.service.ts';
 
@@ -25,6 +27,14 @@ import type { WalletService } from './wallet.service.ts';
  * non-demo WABA/phone ids is refused — demo data must never pollute
  * a live client project. Demo/test-named tenants may seed a project
  * that merely has ids recorded, but a stored token always blocks.
+ *
+ * The reverse direction is guarded too: seeding marks the project
+ * demo-seeded (in-memory flag + durable ledger/contact/audit evidence,
+ * see contacts.service isDemoSeededProject) BEFORE any row is written,
+ * so even a half-finished seed can never afterwards be connected to a
+ * real WhatsApp number and spend the mock Rs.1,000 credit on real
+ * sends. Connect paths must refuse via assertCanConnectMeta; campaign
+ * sends additionally refuse when a demo project somehow looks live.
  */
 
 export interface DemoSeedDeps extends Day1PackDeps {
@@ -34,6 +44,8 @@ export interface DemoSeedDeps extends Day1PackDeps {
 
 export interface DemoSeedResult {
   mock: true;
+  /** Always true: this project is now demo-only and cannot connect Meta. */
+  demoSeeded: true;
   note: string;
   created: Record<string, number>;
   totals: Record<string, number>;
@@ -107,6 +119,18 @@ export function seedDemoProject(
   const { store } = deps;
   assertDemoSeedAllowed(store, project);
   const tenantId = project.tenantId;
+  // Mark FIRST, before the pack/contacts/wallet writes: if seeding
+  // throws halfway, the project still holds demo rows (and possibly
+  // demo credit) and must stay barred from connecting a real number.
+  // The audit row carries the project id so detection survives a
+  // Postgres reload (the flag itself has no DB column; pg-sync strips
+  // it) and a later project rename.
+  const alreadyDemoSeeded = isDemoSeededProject(store, project);
+  markDemoSeededProject(project, store.now());
+  if (!alreadyDemoSeeded) {
+    store.auditLog(tenantId, opts.actorEmail, 'project.demo_seeded',
+      `${project.id} ${project.name}: demo seed started [mock demo, no sends, cannot connect Meta]`);
+  }
   const created: Record<string, number> = {
     contacts: 0, conversations: 0, messages: 0, bookings: 0,
     products: 0, campaigns: 0, savedReplies: 0, templates: 0,
@@ -231,14 +255,17 @@ export function seedDemoProject(
     tenantId, project.id, 100_000, `demo-seed-topup-${project.id}`, 'demo-seed');
 
   store.auditLog(tenantId, opts.actorEmail, 'project.demo_seeded',
-    `${project.name}: contacts +${created.contacts}, messages +${created.messages}, `
+    `${project.id} ${project.name}: contacts +${created.contacts}, messages +${created.messages}, `
     + `bookings +${created.bookings}, campaigns +${created.campaigns} [mock demo, no sends]`);
 
   const inProject = <T extends { projectId: string }>(rows: Iterable<T>) =>
     [...rows].filter((r) => r.projectId === project.id).length;
   return {
     mock: true,
+    demoSeeded: true,
     note: 'Demo data loaded (mock only — no WhatsApp messages were sent). '
+      + 'This project is demo-only now: it cannot be connected to a real WhatsApp number, '
+      + 'so create a fresh project when you connect your real number. '
       + 'Contacts, inbox, bookings, products, campaigns and reports now show sample dental data.'
       + (project.package === 'starter'
         ? ' Starter package note: booking/reminder toggles stay off (reply-only plan); the bookings shown are samples.'

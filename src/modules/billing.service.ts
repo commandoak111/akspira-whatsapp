@@ -43,7 +43,22 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * The stored reference keeps the client's trimmed original for display.
  */
 export function normalizePaymentReference(reference: string): string {
-  return reference.trim().toUpperCase().replace(/[\s\-_]/g, '');
+  // Strip EVERY non-alphanumeric, not just space/-/_: a symbol-only
+  // reference ('!!!', '---', '₹₹₹') normalises to '' and is rejected by
+  // callers, and 'UTR.123'/'UTR/123' cannot evade the one-payment-one-
+  // order rule either.
+  return reference.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+/** Validate a client payment reference; returns the trimmed original. */
+function assertPaymentReference(reference: unknown): string {
+  if (typeof reference !== 'string' || !reference.trim()
+    || !normalizePaymentReference(reference)) {
+    throw badRequest('reference (UPI/bank transaction id) must contain letters or digits');
+  }
+  const ref = reference.trim();
+  if (ref.length > 200) throw badRequest('reference must be at most 200 characters');
+  return ref;
 }
 
 export interface BillingOptions {
@@ -336,6 +351,15 @@ export class BillingService {
     reference?: string; method?: string; provider?: string; providerOrderId?: string;
   }, actor: string) {
     this.tenant(tenantId);
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw badRequest('order must be an object');
+    }
+    // Client-supplied provider/method/providerOrderId are IGNORED (never
+    // validated, never stored): those fields are server-set only, by the
+    // verified payment webhook. Letting a client bind its own
+    // providerOrderId/method='provider' would squat another payment's id
+    // and skip the manual-reference requirement on approval.
+    void input.provider; void input.providerOrderId; void input.method;
     if (!['subscription', 'wallet_topup'].includes(input.kind)) {
       throw badRequest('kind must be subscription or wallet_topup');
     }
@@ -347,7 +371,9 @@ export class BillingService {
       plan = input.plan as Plan;
       amountPaise = PLAN_CATALOG[plan].pricePaise; // server-priced, client amount ignored
     } else {
-      if (!input.projectId) throw badRequest('projectId is required for wallet_topup');
+      if (typeof input.projectId !== 'string' || !input.projectId.trim()) {
+        throw badRequest('projectId is required for wallet_topup');
+      }
       const project = this.store.projects.get(input.projectId);
       if (!project || project.tenantId !== tenantId) throw notFound('Project not found');
       projectId = project.id;
@@ -357,15 +383,9 @@ export class BillingService {
         throw badRequest('amountPaise must be an integer between 100 (Rs.1) and 10000000 (Rs.1,00,000)');
       }
     }
-    for (const field of ['reference', 'provider', 'providerOrderId', 'method'] as const) {
-      if (input[field] !== undefined && input[field] !== null && typeof input[field] !== 'string') {
-        throw badRequest(`${field} must be a string`);
-      }
-    }
-    const reference = input.reference?.trim() ? input.reference.trim().slice(0, 200) : null;
-    if (reference && !normalizePaymentReference(reference)) {
-      throw badRequest('reference must contain letters or digits');
-    }
+    const reference = input.reference === undefined || input.reference === null
+      || (typeof input.reference === 'string' && !input.reference.trim())
+      ? null : assertPaymentReference(input.reference);
     if (reference) {
       // One payment reference funds exactly one order GLOBALLY (normalised
       // comparison). Same tenant + same kind = double-submit of the same
@@ -387,11 +407,11 @@ export class BillingService {
       id: this.store.id(), tenantId, projectId,
       kind: input.kind as BillingOrder['kind'], plan,
       amountPaise, currency: 'INR', status: 'pending',
-      method: input.method === 'provider' ? 'provider' : 'manual',
+      method: 'manual', // server-set; webhook flips to 'provider' on verified payment
       invoiceNumber: this.invoiceNumber(),
       reference,
-      provider: input.provider?.trim() || null,
-      providerOrderId: input.providerOrderId?.trim() || null,
+      provider: null, // server-set by verified webhook only
+      providerOrderId: null,
       periodDays: 30, createdBy: actor,
       approvedBy: null, approvedAt: null, rejectedBy: null, rejectionReason: null,
       createdAt: this.store.now(), updatedAt: this.store.now(),
@@ -483,11 +503,7 @@ export class BillingService {
   submitReference(tenantId: string, orderId: string, reference: string, actor: string) {
     const order = this.getOrder(tenantId, orderId);
     if (order.status !== 'pending') throw badRequest(`Order is ${order.status}; reference cannot change`);
-    if (typeof reference !== 'string' || !reference.trim()
-      || !normalizePaymentReference(reference)) {
-      throw badRequest('reference (UPI/bank transaction id) is required');
-    }
-    const ref = reference.trim().slice(0, 200);
+    const ref = assertPaymentReference(reference);
     // One UPI/bank transaction funds exactly one order — globally, across
     // tenants and kinds, on the normalised reference.
     const norm = normalizePaymentReference(ref);
@@ -524,7 +540,8 @@ export class BillingService {
     this.requirePlatformAdmin(actor);
     const order = this.store.billingOrders.get(orderId);
     if (!order) throw notFound('Billing order not found');
-    if (order.method === 'manual' && !order.reference) {
+    if (order.method === 'manual'
+      && (!order.reference || !normalizePaymentReference(order.reference))) {
       throw badRequest('Manual order has no payment reference yet; ask the client to submit the UPI/bank reference first');
     }
     // Defence in depth for legacy duplicate rows: never approve a second
@@ -578,8 +595,26 @@ export class BillingService {
     }
     let body: Record<string, unknown>;
     try { body = JSON.parse(rawBody); } catch { throw badRequest('Webhook body is not valid JSON'); }
-    const eventId = String(body.eventId || '');
-    if (!eventId) throw badRequest('eventId is required');
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw badRequest('Webhook body must be a JSON object');
+    }
+    if (typeof body.eventId !== 'string' || !body.eventId.trim() || body.eventId.length > 200) {
+      throw badRequest('eventId (string) is required');
+    }
+    const eventId = body.eventId;
+    // amountPaise is REQUIRED on every provider event: a 'paid' event
+    // without an amount previously settled the order at whatever amount
+    // the order carried, with no proof the provider collected it.
+    // 400 (not dedupe-recorded) so a corrected redelivery can still apply.
+    if (typeof body.amountPaise !== 'number' || !Number.isInteger(body.amountPaise)
+      || body.amountPaise < 0) {
+      throw badRequest('amountPaise (integer) is required on payment webhook events');
+    }
+    for (const field of ['orderId', 'providerOrderId', 'invoiceNumber', 'status'] as const) {
+      if (body[field] !== undefined && body[field] !== null && typeof body[field] !== 'string') {
+        throw badRequest(`${field} must be a string`);
+      }
+    }
     const key = `${provider}|${eventId}`;
     const prior = this.store.paymentWebhookEvents.get(key);
     if (prior) return { ok: true, duplicate: true, result: prior.result, orderId: prior.orderId };
@@ -605,7 +640,7 @@ export class BillingService {
       // the provider's retry of this same event must still be applied.
       return { ok: true, duplicate: false, result: 'order_not_found', orderId: null };
     }
-    if (body.amountPaise !== undefined && Number(body.amountPaise) !== order.amountPaise) {
+    if (body.amountPaise !== order.amountPaise) {
       return record('amount_mismatch', order.id); // never credit a mismatched amount
     }
     if (String(body.status) === 'paid') {

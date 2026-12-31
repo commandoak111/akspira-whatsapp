@@ -2950,3 +2950,44 @@ details:not([open])>*:not(summary){display:none!important}
 .row{padding:10px 14px}
 .empty-state{padding:16px}
 .panel{padding:14px}
+
+/* ==== Senior frontend QA 2026-12-31 (P0/P1) ====
+   Final layer with winning specificity — earlier layers conflict. */
+/* Table actions: one horizontal row, never stacked/wrapped.
+   `.data-table .table-actions{flex-wrap:wrap}` above out-specifies the
+   plain `.table-actions{flex-wrap:nowrap}` rule, so restate at higher
+   specificity (incl. mobile card layout). */
+.data-table td[data-label="Actions"] .table-actions,
+.data-table td .table-actions,
+.row .table-actions{
+  display:inline-flex;flex-direction:row;flex-wrap:nowrap;
+  justify-content:flex-end;align-items:center;gap:4px;white-space:nowrap}
+.data-table td[data-label="Actions"] .table-actions>*,
+.data-table td .table-actions>*{flex:none;white-space:nowrap}
+@media (max-width:760px){
+  .data-table td[data-label="Actions"] .table-actions,
+  .data-table td .table-actions{flex-direction:row;flex-wrap:nowrap;justify-content:flex-end}
+}
+/* Create-panel disclosure: visible chevron affordance (summary marker
+   is hidden above, so panels looked like plain headings). Rotates open. */
+details.create-panel>summary,details.panel>summary{position:relative}
+details.create-panel>summary::after,details.panel>summary::after{
+  content:"";flex:none;margin-left:auto;width:8px;height:8px;
+  border-right:2px solid var(--ink-2);border-bottom:2px solid var(--ink-2);
+  transform:rotate(-45deg);transition:transform .15s ease}
+details.create-panel[open]>summary::after,details.panel[open]>summary::after{
+  transform:rotate(45deg)}
+/* Contrast (WCAG AA for small text): badges + message ticks.
+   Was: nav-badge white/#EF4444 3.76:1, bell white/#F59E0B 2.15:1,
+   read ticks #53BDEB on white 2.13:1, badge #DC2626/#FEF2F2 4.41:1. */
+.nav-badge{background:#B91C1C;color:#fff;font-weight:800}
+.bell-badge{background:#92400E;color:#fff;font-weight:800}
+.badge,.pill-danger{background:var(--danger-soft);color:#B91C1C;border-color:var(--danger-border)}
+.badge.unread-badge{background:#4338CA;color:#fff;font-weight:800;border-color:#4338CA}
+.pill-warn,.status-pill.mock,.badge-draft{color:#92400E}
+.meta-warn{color:#92400E}
+.meta-danger{color:#B91C1C}
+.preview-ticks{color:#0369A1;font-weight:800}
+.msg-ticks{color:#475569;font-weight:700}
+.msg-ticks.read{color:#0369A1}
+.msg-ticks.failed{color:#B91C1C}

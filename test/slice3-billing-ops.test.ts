@@ -90,7 +90,7 @@ test('slice3: duplicate provider webhook credits once; bad signature + amount mi
     const proj = await app.call('POST', '/projects', { name: 'Shop' }, token);
     const order = await app.call('POST', '/billing/orders', {
       kind: 'wallet_topup', projectId: proj.json.id, amountPaise: 30_000,
-      method: 'provider', provider: 'testpay', providerOrderId: 'pay_123',
+      method: 'provider', provider: 'testpay',
     }, token);
     assert.equal(order.status, 201);
     const send = (payload: Record<string, unknown>, secret = 'test-payment-secret') => {
@@ -99,20 +99,20 @@ test('slice3: duplicate provider webhook credits once; bad signature + amount mi
       return app.call('POST', '/payments/webhook/testpay', raw, undefined, { 'x-payment-signature': sig });
     };
     // amount mismatch: recorded, no credit
-    const mismatch = await send({ eventId: 'evt_bad_amt', providerOrderId: 'pay_123', status: 'paid', amountPaise: 1 });
+    const mismatch = await send({ eventId: 'evt_bad_amt', orderId: order.json.id, status: 'paid', amountPaise: 1 });
     assert.equal(mismatch.json.result, 'amount_mismatch');
     assert.equal(app.ctx.wallet.balancePaise(proj.json.id), 0);
     // bad signature: 401
-    assert.equal((await send({ eventId: 'evt_x', providerOrderId: 'pay_123', status: 'paid', amountPaise: 30_000 }, 'wrong')).status, 401);
+    assert.equal((await send({ eventId: 'evt_x', orderId: order.json.id, status: 'paid', amountPaise: 30_000 }, 'wrong')).status, 401);
     // good payment, then exact duplicate delivery
-    const first = await send({ eventId: 'evt_1', providerOrderId: 'pay_123', status: 'paid', amountPaise: 30_000 });
+    const first = await send({ eventId: 'evt_1', orderId: order.json.id, status: 'paid', amountPaise: 30_000 });
     assert.equal(first.json.result, 'paid_applied');
     assert.equal(app.ctx.wallet.balancePaise(proj.json.id), 30_000);
-    const dup = await send({ eventId: 'evt_1', providerOrderId: 'pay_123', status: 'paid', amountPaise: 30_000 });
+    const dup = await send({ eventId: 'evt_1', orderId: order.json.id, status: 'paid', amountPaise: 30_000 });
     assert.equal(dup.json.duplicate, true);
     assert.equal(app.ctx.wallet.balancePaise(proj.json.id), 30_000);
     // different event, same order: already paid, still once
-    const dup2 = await send({ eventId: 'evt_2', providerOrderId: 'pay_123', status: 'paid', amountPaise: 30_000 });
+    const dup2 = await send({ eventId: 'evt_2', orderId: order.json.id, status: 'paid', amountPaise: 30_000 });
     assert.equal(dup2.json.result, 'already_paid');
     assert.equal(app.ctx.wallet.balancePaise(proj.json.id), 30_000);
   } finally { app.close(); }

@@ -127,10 +127,34 @@ export const DEFAULT_RATES_MILLI_PAISE = {
   service: 11_500, utility: 11_500, marketing: 86_310, authentication: 11_500,
 } as const;
 
+/** NODE_ENV is case/space-insensitive: 'Production' must never bypass prod guards. */
+export function normalizeNodeEnv(raw: string | undefined): string {
+  return (raw || '').trim().toLowerCase() || 'development';
+}
+export function isProductionEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return normalizeNodeEnv(env.NODE_ENV) === 'production';
+}
+
+/** Parse a bounded numeric env var; invalid/NaN/Infinity fall back, never NaN. */
+export function numEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
 function loadRates(env: NodeJS.ProcessEnv) {
   const milli = (name: string, paiseName: string, fallback: number): number => {
-    if (env[name] !== undefined) return Math.max(0, Number(env[name]));
-    if (env[paiseName] !== undefined) return Math.max(0, Number(env[paiseName])) * 1000;
+    // NaN guard: 'banana'/'' rates previously propagated NaN into wallet
+    // debits and billing maths. Invalid values fall back to the researched
+    // default (and fail the production guard — see below); valid values are
+    // clamped to a sane per-message ceiling (Rs.100/message in milli-paise).
+    if (env[name] !== undefined && env[name]!.trim() !== '') {
+      return numEnv(env[name], fallback, 0, 10_000_000);
+    }
+    if (env[paiseName] !== undefined && env[paiseName]!.trim() !== '') {
+      return numEnv(env[paiseName], fallback / 1000, 0, 10_000) * 1000;
+    }
     return fallback;
   };
   const messageRatesMilliPaise = {
@@ -148,8 +172,8 @@ function loadRates(env: NodeJS.ProcessEnv) {
       marketing: roundPaise(messageRatesMilliPaise.marketing),
       authentication: roundPaise(messageRatesMilliPaise.authentication),
     },
-    metaGstRatePercent: Math.max(0, Number(env.META_GST_RATE_PERCENT ?? 18)),
-    freeServiceMessagesPerMonth: Math.max(0, Math.floor(Number(env.META_FREE_SERVICE_PER_MONTH ?? 1000))),
+    metaGstRatePercent: numEnv(env.META_GST_RATE_PERCENT, 18, 0, 100),
+    freeServiceMessagesPerMonth: intEnv(env.META_FREE_SERVICE_PER_MONTH, 1000, 0, 1_000_000),
   };
 }
 
@@ -206,10 +230,12 @@ export function normalizeSecret(raw: string | undefined): string {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const nodeEnv = normalizeNodeEnv(env.NODE_ENV);
+  const rates = loadRates(env);
   return {
-    port: Number(env.PORT || 4174),
-    nodeEnv: (env.NODE_ENV || 'development').toLowerCase(),
-    allowFlowSimulate: env.NODE_ENV !== 'production' && env.ALLOW_FLOW_SIMULATE !== 'false',
+    port: intEnv(env.PORT, 4174, 1, 65_535),
+    nodeEnv,
+    allowFlowSimulate: nodeEnv !== 'production' && env.ALLOW_FLOW_SIMULATE !== 'false',
     jwtSecret: normalizeSecret(env.JWT_SECRET) || 'dev-only-change-me',
     webhookVerifyToken: normalizeSecret(env.WEBHOOK_VERIFY_TOKEN) || 'dev-only-verify-token',
     metaAppSecret: normalizeSecret(env.META_APP_SECRET) || 'dev-only-app-secret',
@@ -229,7 +255,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     metaApiBaseUrl: env.META_API_BASE_URL || 'https://graph.facebook.com',
     tokenEncryptionKey: normalizeSecret(env.TOKEN_ENCRYPTION_KEY) || null,
     devMode: env.DEV_MODE === 'true',
-    broadcastRatePerMinute: Math.max(1, Number(env.BROADCAST_RATE_PER_MINUTE || 60)),
+    broadcastRatePerMinute: intEnv(env.BROADCAST_RATE_PER_MINUTE, 60, 1, 100_000),
     metaAppId: env.META_APP_ID || null,
     metaEmbeddedSignupConfigId: env.META_EMBEDDED_SIGNUP_CONFIG_ID || null,
     publicBaseUrl: env.PUBLIC_BASE_URL || null,
@@ -237,23 +263,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     appBaseUrl: env.APP_BASE_URL || (env.CORS_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean)[0] || null,
     corsOrigins: (env.CORS_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean),
     maxBodyBytes: intEnv(env.MAX_BODY_BYTES, 1_000_000, 1024, 16 * 1024 * 1024),
-    webhookMaxEventAgeSeconds: Math.max(0, Number(env.WEBHOOK_MAX_EVENT_AGE_SECONDS ?? 7 * 24 * 3600)),
+    webhookMaxEventAgeSeconds: intEnv(env.WEBHOOK_MAX_EVENT_AGE_SECONDS, 7 * 24 * 3600, 0, 365 * 24 * 3600),
     emailProvider: (env.EMAIL_PROVIDER || 'console').toLowerCase(),
     emailFrom: env.EMAIL_FROM || null,
-    ...loadRates(env),
+    ...rates,
     metaRatesVerified: env.META_RATES_VERIFIED === 'true',
     gstMode: parseGstMode(env.BILLING_GST_MODE),
     walletDebitRatesPaise: walletDebitRates(
-      loadRates(env).messageRatesPaise, parseGstMode(env.BILLING_GST_MODE),
-      Math.max(0, Number(env.META_GST_RATE_PERCENT ?? 18))),
+      rates.messageRatesPaise, parseGstMode(env.BILLING_GST_MODE), rates.metaGstRatePercent),
     invoiceSellerName: (env.INVOICE_SELLER_NAME || 'Akspira').trim() || 'Akspira',
     invoiceSellerGstin: (env.INVOICE_SELLER_GSTIN || '').trim().toUpperCase() || null,
     invoiceSellerStateCode: (env.INVOICE_SELLER_STATE_CODE || '').trim() || null,
     invoiceGstSplit: (['cgst_sgst', 'igst'].includes((env.INVOICE_GST_SPLIT || '').trim().toLowerCase())
       ? (env.INVOICE_GST_SPLIT as string).trim().toLowerCase()
       : 'undetermined') as AppConfig['invoiceGstSplit'],
-    trialDays: Math.max(0, Number(env.TRIAL_DAYS ?? 14)),
-    lowBalanceThresholdPaise: Math.max(0, Number(env.LOW_BALANCE_THRESHOLD_PAISE ?? 20_000)),
+    trialDays: intEnv(env.TRIAL_DAYS, 14, 0, 3650),
+    lowBalanceThresholdPaise: intEnv(env.LOW_BALANCE_THRESHOLD_PAISE, 20_000, 0, 1_000_000_000),
     platformAdminEmails: (env.PLATFORM_ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
     platformOwnerClaimCode: normalizeSecret(env.PLATFORM_OWNER_CLAIM_CODE) || null,
     paymentWebhookSecret: normalizeSecret(env.PAYMENT_WEBHOOK_SECRET) || null,
@@ -293,7 +318,7 @@ const DEV_DEFAULTS = new Set(['dev-only-change-me', 'dev-only-verify-token', 'de
  * Returns a list of problems (empty = safe to boot). Pure + unit-tested.
  */
 export function productionConfigProblems(env: NodeJS.ProcessEnv = process.env): string[] {
-  if (env.NODE_ENV !== 'production') return [];
+  if (!isProductionEnv(env)) return [];
   const problems: string[] = [];
   const need = (name: string, minLen = 1) => {
     const v = normalizeSecret(env[name]);
@@ -317,6 +342,29 @@ export function productionConfigProblems(env: NodeJS.ProcessEnv = process.env): 
   if (env.AUTH_RATE_LIMIT_PER_MINUTE !== undefined && intEnv(env.AUTH_RATE_LIMIT_PER_MINUTE, 120, 0, 100_000) === 0) problems.push('AUTH_RATE_LIMIT_PER_MINUTE must not be 0 (disabled) in production');
   if (env.TRUST_PROXY !== undefined && env.TRUST_PROXY.trim() !== '' && parseTrustProxyHops(env.TRUST_PROXY) === 0
     && !['false', '0'].includes(env.TRUST_PROXY.trim().toLowerCase())) problems.push('TRUST_PROXY must be true, false, or a positive hop count (1 = Caddy only, 2 = Cloudflare + Caddy)');
+  // Numeric envs: loadConfig falls back/clamps so nothing is ever NaN at
+  // runtime, but in production a typo'd number must FAIL boot loudly
+  // instead of silently running on a default rate/limit/port.
+  const numericEnvs: Array<[string, number, number]> = [
+    ['PORT', 1, 65_535], ['RATE_LIMIT_PER_MINUTE', 0, 1_000_000],
+    ['AUTH_RATE_LIMIT_PER_MINUTE', 0, 100_000], ['MEDIA_MAX_BODY_BYTES', 1024, 64 * 1024 * 1024],
+    ['MAX_BODY_BYTES', 1024, 16 * 1024 * 1024], ['IDEMPOTENCY_TTL_HOURS', 1, 24 * 30],
+    ['IDEMPOTENCY_MAX_RECORDS', 10, 1_000_000], ['BROADCAST_RATE_PER_MINUTE', 1, 100_000],
+    ['WEBHOOK_MAX_EVENT_AGE_SECONDS', 0, 365 * 24 * 3600], ['TRIAL_DAYS', 0, 3650],
+    ['LOW_BALANCE_THRESHOLD_PAISE', 0, 1_000_000_000], ['META_GST_RATE_PERCENT', 0, 100],
+    ['META_FREE_SERVICE_PER_MONTH', 0, 1_000_000], ['SMTP_PORT', 1, 65_535],
+    ['SMTP_TIMEOUT_MS', 1000, 120_000],
+    ...(['SERVICE', 'UTILITY', 'MARKETING', 'AUTHENTICATION'] as const).flatMap((c): Array<[string, number, number]> => [
+      [`META_RATE_${c}_MILLI_PAISE`, 0, 10_000_000], [`META_RATE_${c}_PAISE`, 0, 10_000],
+    ]),
+  ];
+  for (const [name, min, max] of numericEnvs) {
+    const raw = env[name];
+    if (raw === undefined || raw.trim() === '') continue;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) problems.push(`${name} must be a number (got a non-numeric value; refusing to silently use the default in production)`);
+    else if (n < min || n > max) problems.push(`${name} must be between ${min} and ${max}`);
+  }
   if (env.META_ACCESS_TOKEN && !env.META_PLATFORM_PHONE_NUMBER_ID) problems.push('META_ACCESS_TOKEN is set without META_PLATFORM_PHONE_NUMBER_ID: the env token must be bound to the platform-owned number, never usable for tenant-typed phoneNumberIds');
   if (env.EMAIL_PROVIDER && !['console','none','http','resend','ses','smtp'].includes(env.EMAIL_PROVIDER.toLowerCase())) problems.push('EMAIL_PROVIDER must be console|none|http|resend|ses|smtp');
   const emailKind = (env.EMAIL_PROVIDER || 'console').toLowerCase();

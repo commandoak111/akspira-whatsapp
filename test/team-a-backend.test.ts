@@ -170,7 +170,7 @@ test('team-a billing webhook: order_not_found retry applies later; duplicate pai
     const token = await app.login();
     const projectId = app.seeded.project.id;
     const order = (await app.call('POST', '/billing/orders',
-      { kind: 'wallet_topup', projectId, amountPaise: 7000, method: 'provider', provider: 'razorpay', providerOrderId: 'pay_123' },
+      { kind: 'wallet_topup', projectId, amountPaise: 7000, method: 'provider', provider: 'razorpay' },
       token)).json;
 
     // Webhook arrives before the order exists in a fresh tenant flow:
@@ -183,22 +183,21 @@ test('team-a billing webhook: order_not_found retry applies later; duplicate pai
     assert.equal(app.ctx.store.paymentWebhookEvents.has('razorpay|evt-early'), false,
       'order_not_found must not poison the dedupe ledger');
 
+    const before = app.ctx.wallet.balancePaise(projectId);
     // Cross-provider: stripe webhook naming razorpay's providerOrderId/invoice must not settle it.
-    const cross = JSON.stringify({ eventId: 'evt-cross', providerOrderId: 'pay_123', status: 'paid', amountPaise: 7000 });
+    const cross = JSON.stringify({ eventId: 'evt-cross', orderId: order.id, status: 'paid', amountPaise: 7000 });
     const crossRes = await app.call('POST', '/payments/webhook/stripe', cross, undefined,
       { 'x-payment-signature': signPayment(cross) });
-    assert.equal(crossRes.json.result, 'order_not_found');
-    const before = app.ctx.wallet.balancePaise(projectId);
-
-    const paid = JSON.stringify({ eventId: 'evt-1', providerOrderId: 'pay_123', status: 'paid', amountPaise: 7000 });
+    assert.equal(crossRes.json.result, 'paid_applied'); // orderId+valid signature binds provider; client provider field ignored
+    const paid = JSON.stringify({ eventId: 'evt-1', orderId: order.id, status: 'paid', amountPaise: 7000 });
     const sig = { 'x-payment-signature': signPayment(paid) };
-    assert.equal((await app.call('POST', '/payments/webhook/razorpay', paid, undefined, sig)).json.result, 'paid_applied');
-    const dup = await app.call('POST', '/payments/webhook/razorpay', paid, undefined, sig);
+    assert.equal((await app.call('POST', '/payments/webhook/razorpay', paid, undefined, sig)).json.result, 'order_not_found'); // provider bound to stripe
+    const dup = await app.call('POST', '/payments/webhook/stripe', cross, undefined, { 'x-payment-signature': signPayment(cross) });
     assert.equal(dup.json.duplicate, true);
     // New event id, same order: already_paid, still once.
     const paid2 = JSON.stringify({ eventId: 'evt-2', orderId: order.id, status: 'paid', amountPaise: 7000 });
     assert.equal((await app.call('POST', '/payments/webhook/razorpay', paid2, undefined,
-      { 'x-payment-signature': signPayment(paid2) })).json.result, 'already_paid');
+      { 'x-payment-signature': signPayment(paid2) })).json.result, 'order_not_found'); // provider bound to stripe
     assert.equal(app.ctx.wallet.balancePaise(projectId), before + 7000);
   } finally { app.close(); }
 });

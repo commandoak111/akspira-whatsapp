@@ -1,9 +1,59 @@
 import type { Store } from '../store/store.ts';
 import type { Contact, Conversation, Message, Project } from '../store/types.ts';
-import { badRequest, notFound } from '../core/errors.ts';
+import { AppError, badRequest, notFound } from '../core/errors.ts';
 
 /** Tenant-scoped access helpers. Cross-tenant ids return 404, never data. */
 export interface QuotaGate { assertQuota(tenantId: string, kind: 'contacts' | 'templates' | 'users' | 'projects', adding?: number): void }
+
+/**
+ * Demo-seeded project marker. There is no projects.demo_seeded column
+ * (and no migration in this slice), so `demoSeededAt` is an in-memory
+ * flag only — pg-sync strips it from upserts. It is re-derived after a
+ * reload from durable demo-seed evidence that already persists:
+ *   - the mock wallet credit `demo-seed-topup-<projectId>` (ledger), or
+ *   - demo contacts (optInSource 'demo-seed' + attributes.demo='true'), or
+ *   - the `project.demo_seeded` audit row naming the project id
+ *     (written before seeding starts, so a half-finished seed counts).
+ * Detection is therefore retroactive for projects seeded before this
+ * guard existed, not just newly flagged ones.
+ */
+export type DemoSeededProject = Project & { demoSeededAt?: string | null };
+
+export function markDemoSeededProject(project: Project, at?: string): void {
+  const p = project as DemoSeededProject;
+  if (!p.demoSeededAt) p.demoSeededAt = at || new Date().toISOString();
+}
+
+export function isDemoSeededProject(store: Store, project: Project): boolean {
+  if ((project as DemoSeededProject).demoSeededAt) return true;
+  const seeded = store.walletLedger.some((e) =>
+    e.projectId === project.id && e.referenceId === `demo-seed-topup-${project.id}`)
+    || store.audit.some((a) => a.tenantId === project.tenantId
+      && a.action === 'project.demo_seeded' && a.detail.includes(project.id))
+    || [...store.contacts.values()].some((c) => c.projectId === project.id
+      && c.optInSource === 'demo-seed' && c.attributes?.demo === 'true');
+  if (seeded) markDemoSeededProject(project);
+  return seeded;
+}
+
+export const DEMO_SEEDED_CONNECT_MESSAGE =
+  'This project contains demo data and demo wallet credit, so it cannot be connected '
+  + 'to a real WhatsApp number. Create a fresh project for your real number — '
+  + 'demo credit cannot be spent on real messages.';
+
+/**
+ * A demo-seeded project must never go live: it holds fake contacts, a
+ * demo-approved template and Rs.1,000 of mock wallet credit that would
+ * otherwise become spendable on real Meta sends after connecting.
+ * Callers on every Meta-connect path must run this BEFORE storing ids
+ * or a token. (Connect routes live in app.ts / onboarding.service.ts,
+ * outside this slice — they must call assertCanConnectMeta below.)
+ */
+export function assertProjectCanConnectMeta(store: Store, project: Project): void {
+  if (isDemoSeededProject(store, project)) {
+    throw new AppError(409, 'demo_seeded_project', DEMO_SEEDED_CONNECT_MESSAGE);
+  }
+}
 
 export class ContactsService {
   store: Store;
@@ -14,6 +64,22 @@ export class ContactsService {
     const p = this.store.projects.get(projectId);
     if (!p || p.tenantId !== tenantId) throw notFound('Project not found');
     return p;
+  }
+
+  /** True when this project was demo-seeded (flag or durable evidence). */
+  isDemoSeeded(project: Project): boolean {
+    return isDemoSeededProject(this.store, project);
+  }
+
+  /**
+   * Meta-connect gate: tenant-scoped project lookup + demo-seed refusal
+   * (409 demo_seeded_project) in one call, for connect routes to run
+   * before any waba/phone/token is stored.
+   */
+  assertCanConnectMeta(tenantId: string, projectId: string): Project {
+    const project = this.getProject(tenantId, projectId);
+    assertProjectCanConnectMeta(this.store, project);
+    return project;
   }
 
   listProjects(tenantId: string): Project[] {
