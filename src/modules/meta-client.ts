@@ -15,6 +15,7 @@ export type FetchLike = (url: string, init: {
   method: string;
   headers: Record<string, string>;
   body?: string | Uint8Array;
+  redirect?: 'manual' | 'follow' | 'error';
 }) => Promise<{ status: number; json: () => Promise<unknown>; arrayBuffer?: () => Promise<ArrayBuffer>; headers?: { get?: (n: string) => string | null } }>;
 
 export interface MetaClientOptions {
@@ -36,13 +37,22 @@ export class MetaApiError extends Error {
   subcode: number | null;
   kind: MetaErrorKind;
   retryable: boolean;
-  constructor(message: string, opts: { httpStatus: number; code?: number | null; subcode?: number | null; kind: MetaErrorKind; retryable: boolean }) {
+  /**
+   * WA-A6: true when Meta may have accepted the message but we never
+   * learned the outcome (network timeout/reset, HTTP 5xx, 200 with no
+   * message id). Such sends must NOT be refunded or auto-retried —
+   * either would risk a duplicate customer message / unbilled send.
+   * Definite rejections (4xx incl. 429 rate-limit) are not unknown.
+   */
+  unknownOutcome: boolean;
+  constructor(message: string, opts: { httpStatus: number; code?: number | null; subcode?: number | null; kind: MetaErrorKind; retryable: boolean; unknownOutcome?: boolean }) {
     super(message);
     this.httpStatus = opts.httpStatus;
     this.code = opts.code ?? null;
     this.subcode = opts.subcode ?? null;
     this.kind = opts.kind;
     this.retryable = opts.retryable;
+    this.unknownOutcome = Boolean(opts.unknownOutcome);
   }
 }
 
@@ -71,11 +81,16 @@ export function classifyMetaError(httpStatus: number, payload: unknown): MetaApi
   } else if (httpStatus === 401 || httpStatus === 403 || [190, 102, 10, 200].includes(code ?? -1)) {
     kind = 'auth';
   } else if (httpStatus >= 500) {
-    kind = 'server'; retryable = true;
+    // 5xx after the request reached Meta: acceptance is unknown (WA-A6),
+    // so this is NOT auto-retryable for message sends.
+    kind = 'server'; retryable = false;
   } else if (httpStatus >= 400) {
     kind = 'bad_request';
   }
-  return new MetaApiError(message, { httpStatus, code, subcode, kind, retryable });
+  return new MetaApiError(message, {
+    httpStatus, code, subcode, kind, retryable,
+    unknownOutcome: httpStatus >= 500,
+  });
 }
 
 export interface MetaSendResult { metaMessageId: string; raw: unknown }
@@ -261,7 +276,7 @@ export class MetaClient {
       });
     } catch (e) {
       throw new MetaApiError(e instanceof Error ? e.message : 'Network error calling Meta', {
-        httpStatus: 0, kind: 'network', retryable: true,
+        httpStatus: 0, kind: 'network', retryable: false, unknownOutcome: true,
       });
     }
     const json = await res.json().catch(() => null);
@@ -273,7 +288,7 @@ export class MetaClient {
     const json = await this.request(`/${encodeURIComponent(this.opts.phoneNumberId)}/messages`, 'POST', buildTextPayload(to, body)) as
       { messages?: Array<{ id: string }> };
     const id = json?.messages?.[0]?.id;
-    if (!id) throw new MetaApiError('Meta response missing message id', { httpStatus: 200, kind: 'unknown', retryable: true });
+    if (!id) throw new MetaApiError('Meta response missing message id', { httpStatus: 200, kind: 'unknown', retryable: false, unknownOutcome: true });
     return { metaMessageId: id, raw: json };
   }
 
@@ -283,7 +298,7 @@ export class MetaClient {
       buildTemplatePayload(to, templateName, language, params),
     ) as { messages?: Array<{ id: string }> };
     const id = json?.messages?.[0]?.id;
-    if (!id) throw new MetaApiError('Meta response missing message id', { httpStatus: 200, kind: 'unknown', retryable: true });
+    if (!id) throw new MetaApiError('Meta response missing message id', { httpStatus: 200, kind: 'unknown', retryable: false, unknownOutcome: true });
     return { metaMessageId: id, raw: json };
   }
 
@@ -292,7 +307,7 @@ export class MetaClient {
     const json = await this.request(`/${encodeURIComponent(this.opts.phoneNumberId)}/messages`, 'POST', payload) as
       { messages?: Array<{ id: string }> };
     const id = json?.messages?.[0]?.id;
-    if (!id) throw new MetaApiError('Meta response missing message id', { httpStatus: 200, kind: 'unknown', retryable: true });
+    if (!id) throw new MetaApiError('Meta response missing message id', { httpStatus: 200, kind: 'unknown', retryable: false, unknownOutcome: true });
     return { metaMessageId: id, raw: json };
   }
 
@@ -334,13 +349,36 @@ export class MetaClient {
       });
     }
     const maxBytes = opts.maxBytes ?? 32 * 1024 * 1024;
-    let res: { status: number; json: () => Promise<unknown>; arrayBuffer?: () => Promise<ArrayBuffer>; headers?: { get?: (n: string) => string | null } };
-    try {
-      res = await this.fetchFn(url, { method: 'GET', headers: { authorization: `Bearer ${this.opts.accessToken}` } }) as typeof res;
-    } catch (e) {
-      throw new MetaApiError(e instanceof Error ? e.message : 'Network error downloading media', {
-        httpStatus: 0, kind: 'network', retryable: true,
-      });
+    type MediaRes = { status: number; json: () => Promise<unknown>; arrayBuffer?: () => Promise<ArrayBuffer>; headers?: { get?: (n: string) => string | null } };
+    let res: MediaRes;
+    // WA-Q7: never let fetch follow redirects blindly with the Bearer
+    // token attached. Follow manually (max 5), re-validating every hop
+    // against the same host allowlist before the token is sent again.
+    let currentUrl = url;
+    for (let hop = 0; ; hop++) {
+      if (!isAllowedMediaDownloadUrl(currentUrl, this.opts.baseUrl)) {
+        throw new MetaApiError('Refusing to download media from a non-Meta host', {
+          httpStatus: 0, kind: 'bad_request', retryable: false,
+        });
+      }
+      try {
+        res = await this.fetchFn(currentUrl, {
+          method: 'GET', redirect: 'manual',
+          headers: { authorization: `Bearer ${this.opts.accessToken}` },
+        }) as MediaRes;
+      } catch (e) {
+        throw new MetaApiError(e instanceof Error ? e.message : 'Network error downloading media', {
+          httpStatus: 0, kind: 'network', retryable: true,
+        });
+      }
+      if (![301, 302, 303, 307, 308].includes(res.status)) break;
+      const location = res.headers?.get?.('location');
+      if (!location || hop >= 5) {
+        throw new MetaApiError('Media download redirect loop or missing Location', {
+          httpStatus: res.status, kind: 'bad_request', retryable: false,
+        });
+      }
+      currentUrl = new URL(location, currentUrl).toString();
     }
     if (res.status < 200 || res.status >= 300) throw classifyMetaError(res.status, await res.json().catch(() => null));
     const declaredLength = Number(res.headers?.get?.('content-length'));
@@ -408,6 +446,12 @@ export class MetaClient {
 
   /** POST /{upload-session-id} with file_offset header + raw bytes. Returns next offset or final handle. */
   async uploadChunk(sessionId: string, offset: number, bytes: Uint8Array): Promise<{ fileOffset: number | null; handle: string | null }> {
+    // WA-A21: session ids are Meta-issued 'upload:<id>'; validate the
+    // shape instead of interpolating an arbitrary string into the path
+    // (encoding the colon breaks the Graph upload protocol).
+    if (!/^[A-Za-z0-9:_-]{3,200}$/.test(sessionId)) {
+      throw new MetaApiError('Invalid upload session id', { httpStatus: 400, kind: 'bad_request', retryable: false });
+    }
     let res: { status: number; json: () => Promise<unknown> };
     try {
       res = await this.fetchFn(`${this.opts.baseUrl}/${this.opts.graphVersion}/${sessionId}`, {
@@ -470,7 +514,7 @@ Content-Disposition: form-data; name="type"
 ${mimeType}
 `
       + `--${boundary}
-Content-Disposition: form-data; name="file"; filename="${fileName.replace(/"/g, '')}"
+Content-Disposition: form-data; name="file"; filename="${fileName.replace(/["\r\n]/g, '')}"
 `
       + `Content-Type: ${mimeType}
 
@@ -508,9 +552,22 @@ Content-Disposition: form-data; name="file"; filename="${fileName.replace(/"/g, 
 
   async listTemplates(limit = 100): Promise<MetaTemplate[]> {
     const wabaId = this.requireWaba();
-    const json = await this.request(`/${encodeURIComponent(wabaId)}/message_templates?limit=${limit}`, 'GET') as
-      { data?: Array<Record<string, unknown>> };
-    return (json?.data || []).map((t) => mapMetaTemplate(t));
+    // WA-A21: page through Meta's cursor instead of silently capping
+    // sync at the first page (templates beyond page 1 never synced).
+    const out: MetaTemplate[] = [];
+    let after: string | null = null;
+    for (let page = 0; page < 20; page++) {
+      const json = await this.request(
+        `/${encodeURIComponent(wabaId)}/message_templates?limit=${limit}`
+        + (after ? `&after=${encodeURIComponent(after)}` : ''), 'GET') as
+        { data?: Array<Record<string, unknown>>;
+          paging?: { cursors?: { after?: string }; next?: string } };
+      const data = json?.data || [];
+      out.push(...data.map((t) => mapMetaTemplate(t)));
+      after = json?.paging?.next ? (json.paging.cursors?.after || null) : null;
+      if (!after || data.length === 0) break;
+    }
+    return out;
   }
 
   async createTemplate(input: { name: string; category: string; language: string; body: string }): Promise<{ id: string | null; status: string }> {
@@ -553,14 +610,16 @@ export function mapTemplateStatus(metaStatus: string): 'approved' | 'pending' | 
  * Meta statuses: sent | delivered | read | failed. Never downgrade read/delivered
  * on out-of-order callbacks. Returns true if changed. Pure + tested.
  */
-const STATUS_RANK: Record<string, number> = { queued: 0, sent: 1, delivered: 2, read: 3, failed: 4 };
+// 'unknown' (WA-A6) ranks below sent so a later delivered/read/failed
+// callback reconciles it; 'mock' (WA-A2) never transitions via webhook.
+const STATUS_RANK: Record<string, number> = { mock: -1, unknown: 0, queued: 0, sent: 1, delivered: 2, read: 3, failed: 4 };
 export function applyMessageStatus(
   msg: { status: string; errorCode?: string | null; errorMessage?: string | null },
   status: string,
   errors?: Array<{ code?: number; title?: string; message?: string }>,
 ): boolean {
   const next = (status || '').toLowerCase();
-  if (!(next in STATUS_RANK)) return false;
+  if (!(next in STATUS_RANK) || msg.status === 'mock') return false;
   if (msg.status === 'failed' && next !== 'failed') return false;
   // A delivered/read message cannot later become failed: that callback is
   // out-of-order or a replay and must not downgrade a proven delivery.

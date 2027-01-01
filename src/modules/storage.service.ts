@@ -13,8 +13,11 @@ import type { AppConfig } from '../config.ts';
  * Fetch is injectable so tests stay mock-safe with zero real calls.
  */
 export type StorageFetchLike = (url: string, init: {
-  method: string; headers: Record<string, string>; body?: Uint8Array;
+  method: string; headers: Record<string, string>; body?: Uint8Array; signal?: AbortSignal;
 }) => Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer>; text(): Promise<string> }>;
+
+/** WA-A17: every external storage fetch is time-bounded (30s; media bodies). */
+export const STORAGE_FETCH_TIMEOUT_MS = 30_000;
 
 export interface S3StorageOptions {
   bucket: string; region: string; endpoint?: string | null;
@@ -32,7 +35,9 @@ export class S3MediaStorage implements MediaStorage {
       throw new Error('S3 storage requires bucket, accessKeyId and secretAccessKey');
     }
     this.opts = opts;
-    this.fetchFn = opts.fetchFn || (globalThis.fetch as unknown as StorageFetchLike);
+    const rawFetch = opts.fetchFn || (globalThis.fetch as unknown as StorageFetchLike);
+    this.fetchFn = (url, init) => rawFetch(url,
+      { ...init, signal: AbortSignal.timeout(STORAGE_FETCH_TIMEOUT_MS) });
   }
 
   /** 'r2' when the endpoint is Cloudflare R2, 'custom' for other endpoints, else 'aws'. */

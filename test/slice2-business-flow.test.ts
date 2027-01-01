@@ -415,7 +415,7 @@ test('slice2: campaign preview (recipients/params/cost) + test-send-to-self mock
     assert.match(testSend.json.renderedBody, /Vanakkam Owner!/);
     assert.match(testSend.json.note, /Mock dispatch/);
     const walletAfter = (await app.call('GET', `/wallet?projectId=${biz.projectId}`, undefined, biz.token)).json.balancePaise;
-    assert.equal(walletBefore - walletAfter, 86);
+    assert.equal(walletBefore - walletAfter, 0); // WA-A2: mock test-send debits nothing
 
     // Real campaign send stores resolved params per recipient.
     const sent = await app.call('POST', `/campaigns/${campaign.json.id}/send`, {}, biz.token);
@@ -423,7 +423,7 @@ test('slice2: campaign preview (recipients/params/cost) + test-send-to-self mock
     const recips = await app.call('GET', `/campaigns/${campaign.json.id}/recipients`, undefined, biz.token);
     assert.equal(recips.json.recipients.length, 1);
     assert.deepEqual(recips.json.recipients[0].params, ['Priya', 'Camp Salon', '20% off haircut this week']);
-    assert.equal(recips.json.recipients[0].status, 'sent');
+    assert.equal(recips.json.recipients[0].status, 'mock'); // WA-A2
   } finally { app.close(); }
 });
 

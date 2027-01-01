@@ -103,6 +103,23 @@ Worker: `REDIS_URL=redis://localhost:6379 npm run worker` or
 `docker compose --profile worker up`. Migrations: `DATABASE_URL=... npm run migrate`.
 Full shared-store swap (API + worker on Postgres) is Stage 3 — until then run one process.
 
+## Deployment constraint — single API + single worker (WA-A1 interim)
+
+Each process holds a full in-memory copy of the store, write-through to
+Postgres (row-level last-writer-wins). Until the store becomes a row
+repository, deploy **exactly one API instance and one worker**:
+
+- `PROCESS_ROLE=api` (default for `src/main.ts`): with `REDIS_URL` set the
+  API is producer-only and does **not** register BullMQ workers.
+- `PROCESS_ROLE=worker` (default for `src/worker.ts`): the single queue
+  consumer. Jobs serialise in-process; the store reloads before each job,
+  never while another job/request is in flight.
+- `PROCESS_ROLE=all` is single-process dev/test only and is refused by the
+  production boot guard when `REDIS_URL` is set.
+- Do not scale the API or worker horizontally. Compose Postgres/Redis are
+  not published on host ports; Redis requires `REDIS_PASSWORD` and
+  Postgres requires `POSTGRES_PASSWORD` in `.env`.
+
 ## What's real (Stage 1 + 2 + 3 + 4, tested)
 
 - JWT auth (HS256, expiry, scrypt password hashing), roles owner/admin/agent, role-gated routes

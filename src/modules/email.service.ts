@@ -37,8 +37,14 @@ export class NoopEmailProvider implements EmailProvider {
 }
 
 export type EmailFetchLike = (url: string, init: {
-  method: string; headers: Record<string, string>; body: string;
+  method: string; headers: Record<string, string>; body: string; signal?: AbortSignal;
 }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+
+/** WA-A17: every external email fetch is time-bounded (10s). */
+export const EMAIL_FETCH_TIMEOUT_MS = 10_000;
+export function emailFetchWithTimeout(fetchFn: EmailFetchLike): EmailFetchLike {
+  return (url, init) => fetchFn(url, { ...init, signal: AbortSignal.timeout(EMAIL_FETCH_TIMEOUT_MS) });
+}
 
 /** Generic HTTP email API adapter (Resend-style JSON). Mock-safe: fetch injectable. */
 export class HttpEmailProvider implements EmailProvider {
@@ -48,7 +54,7 @@ export class HttpEmailProvider implements EmailProvider {
     this.name = opts.name || 'http';
     this.apiKey = opts.apiKey; this.from = opts.from;
     this.baseUrl = (opts.baseUrl || 'https://api.resend.com').replace(/\/$/, '');
-    this.fetchFn = opts.fetchFn || (globalThis.fetch as unknown as EmailFetchLike);
+    this.fetchFn = emailFetchWithTimeout(opts.fetchFn || (globalThis.fetch as unknown as EmailFetchLike));
   }
   async send(msg: EmailMessage) {
     const res = await this.fetchFn(`${this.baseUrl}/emails`, {
@@ -72,7 +78,7 @@ export class SesEmailProvider implements EmailProvider {
   constructor(opts: { region: string; from: string; accessKeyId: string; secretAccessKey: string; fetchFn?: EmailFetchLike }) {
     this.region = opts.region; this.from = opts.from;
     this.accessKeyId = opts.accessKeyId; this.secretAccessKey = opts.secretAccessKey;
-    this.fetchFn = opts.fetchFn || (globalThis.fetch as unknown as EmailFetchLike);
+    this.fetchFn = emailFetchWithTimeout(opts.fetchFn || (globalThis.fetch as unknown as EmailFetchLike));
   }
   async send(msg: EmailMessage) {
     const url = `https://email.${this.region}.amazonaws.com/v2/email/outbound-emails`;

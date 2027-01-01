@@ -61,7 +61,7 @@ test('meta errors: classification retryable vs permanent', () => {
     [400, { error: { code: 131026, message: 'undeliverable' } }, 'invalid_number', false],
     [400, { error: { code: 132001, message: 'template not exist' } }, 'template_not_approved', false],
     [401, { error: { code: 190, message: 'token expired' } }, 'auth', false],
-    [500, { error: { message: 'oops' } }, 'server', true],
+    [500, { error: { message: 'oops' } }, 'server', false], // WA-A6: unknown outcome, not auto-retryable
   ];
   for (const [status, payload, kind, retryable] of cases) {
     const e = classifyMetaError(status, payload);

@@ -160,7 +160,7 @@ test('qa4 campaigns: resend reuses failed/skipped recipient rows (unique campaig
     assert.equal(recips.length, 2, 'no second row per campaign+contact');
     assert.deepEqual(recips.map((r) => r.id).sort(), [failedId, skippedId].sort(),
       'existing recipient rows are reused, ids stable');
-    assert.ok(recips.every((r) => r.status === 'sent' && r.messageId && r.error === null),
+    assert.ok(recips.every((r) => r.status === 'mock' && r.messageId && r.error === null), // WA-A2 mock
       JSON.stringify(recips));
     assert.equal(sent.recipientCount, 2);
   } finally { app.close(); }
@@ -273,7 +273,7 @@ test('qa6 test-send: arbitrary number cannot manufacture consent; existing opted
       { waId: '+91 99999 90003' });
     assert.equal(ok.contactId, owner.id);
     assert.equal(ok.mock, true);
-    assert.ok(app.ctx.wallet.balancePaise(project.id) < balanceBefore, 'real path debits');
+    assert.equal(app.ctx.wallet.balancePaise(project.id), balanceBefore, 'WA-A2: mock test-send debits nothing');
   } finally { app.close(); }
 });
 

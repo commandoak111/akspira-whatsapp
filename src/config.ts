@@ -16,6 +16,14 @@ export interface AppConfig {
   metaAppSecret: string;
   databaseUrl: string | null;
   redisUrl: string | null;
+  /**
+   * WA-A1 interim single-consumer constraint: 'api' processes must NOT
+   * register BullMQ workers when REDIS_URL is set (the separate 'worker'
+   * process is the only queue consumer); 'all' is single-process dev/test
+   * only. Deploy exactly ONE api instance + ONE worker until the store
+   * is a row repository — each process holds a full in-memory copy.
+   */
+  processRole: 'api' | 'worker' | 'all';
   /** Stage 2 Meta Cloud API. Null token => mock send (default, safe). */
   metaAccessToken: string | null;
   /**
@@ -110,6 +118,8 @@ export interface AppConfig {
   platformAdminEmails: string[];
   /** One-time owner claim code (env) to register a platform-admin email. Null = claim disabled. */
   platformOwnerClaimCode: string | null;
+  /** WA-A11: claim-code expiry (epoch ms). Null = no expiry configured (boot warning in prod). */
+  platformOwnerClaimExpiresAt: number | null;
   /** HMAC secret for payment-provider webhooks. Null = webhook endpoint disabled. */
   paymentWebhookSecret: string | null;
   /** Slice 3 storage/email adapters (mock-safe defaults). */
@@ -244,6 +254,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     metaAppSecret: normalizeSecret(env.META_APP_SECRET) || 'dev-only-app-secret',
     databaseUrl: env.DATABASE_URL || null,
     redisUrl: env.REDIS_URL || null,
+    processRole: (['api', 'worker'].includes((env.PROCESS_ROLE || '').trim().toLowerCase())
+      ? (env.PROCESS_ROLE as string).trim().toLowerCase() : 'all') as AppConfig['processRole'],
     metaAccessToken: env.META_ACCESS_TOKEN || null,
     metaPlatformPhoneNumberId: env.META_PLATFORM_PHONE_NUMBER_ID || null,
     metaPlatformWabaId: env.META_PLATFORM_WABA_ID || null,
@@ -284,6 +296,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     lowBalanceThresholdPaise: intEnv(env.LOW_BALANCE_THRESHOLD_PAISE, 20_000, 0, 1_000_000_000),
     platformAdminEmails: (env.PLATFORM_ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean),
     platformOwnerClaimCode: normalizeSecret(env.PLATFORM_OWNER_CLAIM_CODE) || null,
+    platformOwnerClaimExpiresAt: (() => {
+      const raw = (env.PLATFORM_OWNER_CLAIM_EXPIRES_AT || '').trim();
+      if (!raw) return null;
+      const t = Date.parse(raw);
+      return Number.isFinite(t) ? t : null;
+    })(),
     paymentWebhookSecret: normalizeSecret(env.PAYMENT_WEBHOOK_SECRET) || null,
     storageProvider: (env.STORAGE_PROVIDER || 'memory').toLowerCase(),
     s3Bucket: env.S3_BUCKET || null,
@@ -341,6 +359,21 @@ export function productionConfigProblems(env: NodeJS.ProcessEnv = process.env): 
   if (env.SEED_DEMO !== 'false') problems.push('SEED_DEMO must be explicitly "false" in production');
   if (env.DEV_MODE === 'true') problems.push('DEV_MODE must not be true in production');
   if (!(env.PLATFORM_ADMIN_EMAILS || '').trim()) problems.push('PLATFORM_ADMIN_EMAILS must list the Akspira owner email (manual payment approval)');
+  // WA-A1 interim: with Redis, exactly one queue consumer. Entrypoints
+  // default main->api / worker->worker; an explicit PROCESS_ROLE=all in
+  // production would make API + worker both consume BullMQ jobs against
+  // separate in-memory store copies (double debit/send risk).
+  const role = (env.PROCESS_ROLE || '').trim().toLowerCase();
+  if (role && !['api', 'worker', 'all'].includes(role)) problems.push('PROCESS_ROLE must be api, worker or all');
+  if (role === 'all' && env.REDIS_URL) problems.push('PROCESS_ROLE=all must not be used in production with REDIS_URL: run one api (PROCESS_ROLE=api) + one worker (PROCESS_ROLE=worker) so only the worker consumes queues');
+  // WA-A11: a claim code left set forever is a standing root-registration
+  // credential. Expiry is enforced when configured (missing expiry only
+  // warns at boot via AuthService, so an existing deployment is not
+  // bricked); a malformed expiry must fail loudly, never silently never-expire.
+  const claimExp = (env.PLATFORM_OWNER_CLAIM_EXPIRES_AT || '').trim();
+  if (claimExp && !Number.isFinite(Date.parse(claimExp))) {
+    problems.push('PLATFORM_OWNER_CLAIM_EXPIRES_AT must be an ISO date/time');
+  }
   if (env.RATE_LIMIT_PER_MINUTE !== undefined && intEnv(env.RATE_LIMIT_PER_MINUTE, 3000, 0, 1_000_000) === 0) problems.push('RATE_LIMIT_PER_MINUTE must not be 0 (disabled) in production');
   if (env.AUTH_RATE_LIMIT_PER_MINUTE !== undefined && intEnv(env.AUTH_RATE_LIMIT_PER_MINUTE, 120, 0, 100_000) === 0) problems.push('AUTH_RATE_LIMIT_PER_MINUTE must not be 0 (disabled) in production');
   if (env.TRUST_PROXY !== undefined && env.TRUST_PROXY.trim() !== '' && parseTrustProxyHops(env.TRUST_PROXY) === 0

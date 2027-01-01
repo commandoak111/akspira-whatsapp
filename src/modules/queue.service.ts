@@ -1,11 +1,17 @@
 export interface Job { id: string; name: string; data: Record<string, unknown>; runAt: string; status: 'scheduled' | 'done' | 'failed' | 'retrying'; error?: string; attempts?: number }
-export interface JobOptions { delayMs?: number; attempts?: number; backoffBaseMs?: number }
+export interface JobOptions {
+  delayMs?: number; attempts?: number; backoffBaseMs?: number;
+  /** WA-A16 deterministic id (e.g. campaign recipientId): duplicate adds while pending dedupe. */
+  jobId?: string;
+}
 export interface JobQueue {
   add(name: string, data: Record<string, unknown>, opts?: JobOptions): Promise<Job>;
   process(name: string, handler: (data: Record<string, unknown>) => Promise<void>): void;
   list(): Job[];
   /** Dead-letter view: jobs that exhausted retries. Must never silently drop. */
   deadLetters?(): Promise<Job[]>;
+  /** WA-A16: jobs visible in the backing store (waiting/delayed/active), incl. other processes'. */
+  remoteJobs?(): Promise<Job[]>;
   ping?(): Promise<boolean>;
   close?(): Promise<void>;
 }
@@ -74,8 +80,13 @@ export class InMemoryQueue implements JobQueue {
   async add(name: string, data: Record<string, unknown>, opts: JobOptions = {}): Promise<Job> {
     const delay = Math.max(0, opts.delayMs ?? 0);
     const maxAttempts = Math.max(1, opts.attempts ?? 3);
+    if (opts.jobId) {
+      const existing = this.jobs.find((j) => j.id === opts.jobId && j.name === name
+        && ['scheduled', 'retrying'].includes(j.status));
+      if (existing) return existing; // deterministic-id dedupe (WA-A16)
+    }
     const job: Job = {
-      id: `job_${++this.seq}`, name, data,
+      id: opts.jobId || `job_${++this.seq}`, name, data,
       runAt: new Date(Date.now() + delay).toISOString(), status: 'scheduled', attempts: 0,
     };
     this.jobs.push(job);
@@ -142,7 +153,9 @@ export class BullMqQueue implements JobQueue {
   private workers: unknown[] = [];
   private jobs: Job[] = [];
   private seq = 0;
-  private knownNames = new Set<string>();
+  // Seeded with the app's job names so an API process that never
+  // consumed (WA-A1) can still list worker-queued jobs after restart.
+  private knownNames = new Set<string>(['appointment.reminder', 'appointment.review-request', 'campaign.send']);
   private bullmq: { Queue: new (name: string, opts: unknown) => any; Worker: new (name: string, fn: unknown, opts: unknown) => any } | null = null;
   private connection: unknown = null;
 
@@ -181,9 +194,13 @@ export class BullMqQueue implements JobQueue {
     const delay = Math.max(0, opts.delayMs ?? 0);
     const added = await queue.add(name, data, {
       delay,
+      ...(opts.jobId ? { jobId: opts.jobId } : {}),
       attempts: Math.max(1, opts.attempts ?? 3),
       backoff: { type: 'exponential', delay: opts.backoffBaseMs ?? 1000 },
-      removeOnComplete: 1000, removeOnFail: 5000,
+      // Completed jobs are removed so a deterministic jobId (recipientId)
+      // can be re-used by a later resume/retry; failed jobs are kept as
+      // dead letters. Cross-process visibility: remoteJobs()/deadLetters().
+      removeOnComplete: true, removeOnFail: 5000,
     });
     const job: Job = {
       id: String(added.id ?? `job_${++this.seq}`), name, data,
@@ -246,6 +263,28 @@ export class BullMqQueue implements JobQueue {
     return out;
   }
 
+  /** WA-A16: waiting/delayed/active/paused jobs from Redis (any process). */
+  async remoteJobs(): Promise<Job[]> {
+    const out: Job[] = [];
+    for (const name of this.knownNames) {
+      const queue = await this.queueFor(name) as unknown as {
+        getJobs: (types: string[], start: number, end: number) => Promise<Array<{
+          id?: string; name: string; data: Record<string, unknown>;
+          attemptsMade?: number; timestamp?: number; delay?: number;
+        }>>;
+      };
+      const pending = await queue.getJobs(['waiting', 'delayed', 'active', 'paused', 'prioritized'], 0, 499);
+      for (const j of pending) {
+        out.push({
+          id: String(j.id ?? ''), name: j.name || name, data: j.data || {},
+          runAt: new Date((j.timestamp || Date.now()) + (j.delay || 0)).toISOString(),
+          status: 'scheduled', attempts: j.attemptsMade ?? 0,
+        });
+      }
+    }
+    return out;
+  }
+
   async ping(): Promise<boolean> {
     await this.load();
     const conn = this.connection as { ping?: () => Promise<string> } | null;
@@ -256,8 +295,17 @@ export class BullMqQueue implements JobQueue {
   async close(): Promise<void> {
     for (const w of this.workers as Array<{ close?: () => Promise<void> }>) await w.close?.();
     for (const q of this.queues.values() as Iterable<{ close?: () => Promise<void> }>) await q.close?.();
-    const conn = this.connection as { quit?: () => Promise<void> } | null;
-    await conn?.quit?.();
+    this.workers = [];
+    this.queues.clear();
+    // BullMQ duplicates the shared ioredis connection per Queue/Worker;
+    // quit() alone leaves those sockets open and the process never
+    // exits gracefully (found by integration suite). disconnect() is
+    // the hard close for every duplicated socket.
+    const conn = this.connection as { quit?: () => Promise<void>; disconnect?: () => void } | null;
+    try { await conn?.quit?.(); } catch { /* already closed */ }
+    conn?.disconnect?.();
+    this.connection = null;
+    this.bullmq = null;
   }
 }
 

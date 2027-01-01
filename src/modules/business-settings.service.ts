@@ -143,13 +143,10 @@ export class BusinessSettingsService {
     this.store = store; this.contacts = contacts;
   }
 
-  /** Existing settings or a fresh generic default row (persisted). */
-  ensure(project: Project): ProjectSettings {
-    const existing = [...this.store.projectSettings.values()]
-      .find((s) => s.projectId === project.id && s.tenantId === project.tenantId);
-    if (existing) return existing;
+  /** Generic defaults for a project (not persisted). */
+  private defaults(project: Project): ProjectSettings {
     const canBook = planAllowsBooking(project.package);
-    const settings: ProjectSettings = {
+    return {
       id: this.store.id(), tenantId: project.tenantId, projectId: project.id,
       businessName: project.displayName || project.name,
       greeting: '',
@@ -168,8 +165,23 @@ export class BusinessSettingsService {
       reviewLink: null,
       createdAt: this.store.now(), updatedAt: this.store.now(),
     };
+  }
+
+  /** Existing settings or a fresh generic default row (persisted). */
+  ensure(project: Project): ProjectSettings {
+    const existing = [...this.store.projectSettings.values()]
+      .find((s) => s.projectId === project.id && s.tenantId === project.tenantId);
+    if (existing) return existing;
+    const settings = this.defaults(project);
     this.store.projectSettings.set(settings.id, settings);
     return settings;
+  }
+
+  /** WA-A21: read-only settings (defaults when absent); GET creates nothing. */
+  peek(project: Project): ProjectSettings {
+    return [...this.store.projectSettings.values()]
+      .find((s) => s.projectId === project.id && s.tenantId === project.tenantId)
+      || this.defaults(project);
   }
 
   get(tenantId: string, projectId: string): ProjectSettings {
@@ -270,7 +282,7 @@ export class BusinessSettingsService {
   /** API view: settings + package + what the package allows (UI disables gated toggles). */
   view(tenantId: string, projectId: string) {
     const project = this.contacts.getProject(tenantId, projectId);
-    const settings = this.ensure(project);
+    const settings = this.peek(project); // GET must not create a row (WA-A21)
     const allows = planAllowsBooking(project.package);
     return {
       ...settings,

@@ -2,7 +2,7 @@ import type { Store } from '../store/store.ts';
 import type { Contact, MessageCategory, Project, Template } from '../store/types.ts';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../core/errors.ts';
 import { decryptSecret, isEncryptedSecret } from '../core/crypto-box.ts';
-import type { ContactsService } from './contacts.service.ts';
+import { DEMO_SEEDED_CONNECT_MESSAGE, isDemoSeededProject, type ContactsService } from './contacts.service.ts';
 import type { WalletService } from './wallet.service.ts';
 import { MetaApiError, MetaClient, renderTemplateBody, type FetchLike, type MediaKind } from './meta-client.ts';
 
@@ -10,7 +10,10 @@ export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export function isWithinServiceWindow(contact: Contact, now = new Date()): boolean {
   if (!contact.lastInboundAt) return false;
-  return now.getTime() - new Date(contact.lastInboundAt).getTime() < SERVICE_WINDOW_MS;
+  const ageMs = now.getTime() - new Date(contact.lastInboundAt).getTime();
+  // WA-A4: a future-dated lastInboundAt (replay/clock skew beyond 5 min)
+  // must not hold the window open indefinitely.
+  return ageMs < SERVICE_WINDOW_MS && ageMs > -5 * 60 * 1000;
 }
 
 export interface MetaSendOptions {
@@ -79,22 +82,43 @@ export class MetaSendService {
       || (this.opts.accessToken && this.opts.platformPhoneNumberId));
   }
 
+  /** True when this project would dispatch live (not mock). May throw on misconfigured token key. */
+  isLiveForProject(project: Project | undefined): boolean {
+    return this.clientFor(project) !== null;
+  }
+
+  /**
+   * Resolve the dispatch client + WA-A3 demo-credit guard: a live client
+   * on a demo-seeded project is refused 409 on EVERY send path (inbox,
+   * flow, booking, campaign), not just campaigns. Mock dispatch on a
+   * demo project stays allowed (that is the demo).
+   */
+  private resolveClient(contact: Contact): MetaClient | null {
+    const project = this.store.projects.get(contact.projectId);
+    const client = this.clientFor(project);
+    if (client && project && isDemoSeededProject(this.store, project)) {
+      throw new AppError(409, 'demo_seeded_project', DEMO_SEEDED_CONNECT_MESSAGE);
+    }
+    return client;
+  }
+
   private async dispatch(
     contact: Contact, body: string, category: MessageCategory, type: string,
+    client: MetaClient | null,
     template?: Template, params: string[] = [],
     payloadFn?: (client: MetaClient) => Promise<{ metaMessageId: string }>,
     media?: { mediaId?: string | null; mediaUrl?: string | null; mediaMimeType?: string | null },
     meta?: { templateId?: string | null; templateParams?: string[]; retryOfId?: string | null },
   ) {
     const conv = this.contacts.conversationFor(contact);
-    const project = this.store.projects.get(contact.projectId);
-    const client = this.clientFor(project);
     if (!client) {
+      // WA-A2: mock dispatch is recorded honestly as 'mock' — never
+      // 'sent' — and execute() debits nothing for it.
       const metaMessageId = `mock_${this.store.id()}`;
       const message = this.contacts.recordMessage({
         tenantId: contact.tenantId, projectId: contact.projectId, conversationId: conv.id,
         contactId: contact.id, direction: 'out', type, body, category,
-        status: 'sent', metaMessageId, ...(media || {}), ...(meta || {}),
+        status: 'mock', metaMessageId, ...(media || {}), ...(meta || {}),
       });
       return { mock: true, metaMessageId, message };
     }
@@ -112,15 +136,19 @@ export class MetaSendService {
       return { mock: false, metaMessageId: result.metaMessageId, message };
     } catch (e) {
       if (e instanceof MetaApiError) {
+        // WA-A6: unknown outcome (timeout/5xx/no id) records 'unknown',
+        // keeps the debit and is not retryable; definite rejections
+        // record 'failed' and refund (see execute()).
         const message = this.contacts.recordMessage({
           tenantId: contact.tenantId, projectId: contact.projectId, conversationId: conv.id,
           contactId: contact.id, direction: 'out', type, body, category,
-          status: 'failed', metaMessageId: null,
+          status: e.unknownOutcome ? 'unknown' : 'failed', metaMessageId: null,
           errorCode: e.code != null ? String(e.code) : e.kind, errorMessage: e.message,
           ...(meta || {}),
         });
-        const status = e.kind === 'window_closed' ? 422 : e.retryable ? 502 : 422;
-        const err = new AppError(status, e.retryable ? 'meta_retryable' : `meta_${e.kind}`, e.message);
+        const status = e.kind === 'window_closed' ? 422 : (e.retryable || e.unknownOutcome) ? 502 : 422;
+        const code = e.unknownOutcome ? 'meta_unknown' : e.retryable ? 'meta_retryable' : `meta_${e.kind}`;
+        const err = new AppError(status, code, e.message);
         (err as AppError & { metaError?: MetaApiError; messageRecord?: unknown }).metaError = e;
         (err as AppError & { messageRecord?: unknown }).messageRecord = message;
         throw err;
@@ -129,25 +157,58 @@ export class MetaSendService {
     }
   }
 
+  /**
+   * Money wrapper for every send (WA-A2/A5/A6):
+   * - mock: affordability is checked (would-be cost) but NOTHING is
+   *   debited and no free-service slot is consumed; costPaise = 0.
+   * - live: debit first; definite failure refunds; unknown outcome
+   *   keeps the debit. Prepaid (campaign reservation) skips the debit
+   *   and the refund — the campaign layer releases/keeps the hold.
+   */
+  private async execute(
+    contact: Contact, category: MessageCategory, reason: string,
+    run: (client: MetaClient | null) => Promise<{ mock: boolean; metaMessageId: string; message: ReturnType<ContactsService['recordMessage']> }>,
+    opts: { prepaidPaise?: number } = {},
+  ) {
+    const client = this.resolveClient(contact);
+    this.assertBillingAllows(contact, client !== null);
+    if (!client) {
+      this.wallet.assertCanAffordMessage(contact.projectId, category);
+      const result = await run(null);
+      return { ...result, costPaise: 0 };
+    }
+    if (opts.prepaidPaise !== undefined) {
+      const result = await run(client);
+      return { ...result, costPaise: opts.prepaidPaise };
+    }
+    const attemptId = `send:${this.store.id()}`;
+    const costPaise = this.wallet.debitMessage(
+      contact.tenantId, contact.projectId, category, reason, attemptId);
+    try {
+      const result = await run(client);
+      return { ...result, costPaise };
+    } catch (e) {
+      if (!(e instanceof AppError && e.code === 'meta_unknown')) {
+        this.wallet.refundMessage(contact.tenantId, contact.projectId, category,
+          costPaise, 'Meta dispatch failed', `refund:${attemptId}`);
+      }
+      throw e;
+    }
+  }
+
   async sendText(contact: Contact, body: string, opts: { retryOfId?: string } = {}) {
-    this.assertBillingAllows(contact);
     if (!contact.optedIn) throw forbidden('Contact has opted out (STOP). No messages may be sent.');
     if (!isWithinServiceWindow(contact)) {
       throw new AppError(422, 'template_required',
         'Outside the 24-hour service window: free-form text is blocked, send an approved template instead');
     }
-    const attemptId = `send:${this.store.id()}`;
-    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Service reply to ${contact.waId}`, attemptId);
-    try {
-      return await this.dispatch(contact, body, 'service', 'text', undefined, [], undefined, undefined, { retryOfId: opts.retryOfId || null });
-    } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed', `refund:${attemptId}`);
-      throw e;
-    }
+    return this.execute(contact, 'service', `Service reply to ${contact.waId}`,
+      (client) => this.dispatch(contact, body, 'service', 'text', client,
+        undefined, [], undefined, undefined, { retryOfId: opts.retryOfId || null }));
   }
 
-  async sendTemplate(contact: Contact, template: Template, renderedBody?: string, params: string[] = [], opts: { retryOfId?: string } = {}) {
-    this.assertBillingAllows(contact);
+  async sendTemplate(contact: Contact, template: Template, renderedBody?: string, params: string[] = [],
+    opts: { retryOfId?: string; prepaidPaise?: number } = {}) {
     if (template.tenantId !== contact.tenantId || template.projectId !== contact.projectId) {
       throw forbidden('Template does not belong to this project');
     }
@@ -155,21 +216,13 @@ export class MetaSendService {
     if (template.status !== 'approved') {
       throw new AppError(422, 'template_not_approved', `Template ${template.name} is ${template.status}, not approved`);
     }
-    // Debit first: insufficient balance must block before any send attempt.
-    const attemptId = `send:${this.store.id()}`;
-    const costPaise = this.wallet.debitMessage(
-      contact.tenantId, contact.projectId, template.category,
-      `Template ${template.name} to ${contact.waId}`, attemptId);
-    try {
-      const body = renderedBody || (params.length ? renderTemplateBody(template.body, params) : template.body);
-      const result = await this.dispatch(contact, body, template.category, 'template', template, params, undefined, undefined, { templateId: template.id, templateParams: params, retryOfId: opts.retryOfId || null });
-      return { ...result, costPaise };
-    } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, template.category, costPaise, `Template ${template.name} dispatch failed`, `refund:${attemptId}`);
-      throw e;
-    }
+    const body = renderedBody || (params.length ? renderTemplateBody(template.body, params) : template.body);
+    return this.execute(contact, template.category, `Template ${template.name} to ${contact.waId}`,
+      (client) => this.dispatch(contact, body, template.category, 'template', client,
+        template, params, undefined, undefined,
+        { templateId: template.id, templateParams: params, retryOfId: opts.retryOfId || null }),
+      { prepaidPaise: opts.prepaidPaise });
   }
-
 
   /** Failed-message retry centre: tenant-scoped failed outbound list. */
   listFailed(tenantId: string, opts: { projectId?: string; limit?: number } = {}) {
@@ -236,13 +289,13 @@ export class MetaSendService {
     }
   }
 
-  private assertBillingAllows(contact: Contact) {
+  private assertBillingAllows(contact: Contact, live: boolean) {
     this.opts.billing?.assertCanSend(contact.tenantId);
-    this.opts.billing?.assertMessageQuota(contact.tenantId, 1);
+    // WA-A2: mock sends never consume plan message quota.
+    if (live) this.opts.billing?.assertMessageQuota(contact.tenantId, 1);
   }
 
   private assertServiceSendable(contact: Contact) {
-    this.assertBillingAllows(contact);
     if (!contact.optedIn) throw forbidden('Contact has opted out (STOP). No messages may be sent.');
     if (!isWithinServiceWindow(contact)) {
       throw new AppError(422, 'template_required',
@@ -256,16 +309,10 @@ export class MetaSendService {
     if (!['image', 'document', 'audio', 'video'].includes(kind)) throw badRequest('kind must be image, document, audio or video');
     if (!media.link && !media.id) throw badRequest('Media link or id is required');
     if (media.link && !/^https:\/\//.test(media.link)) throw badRequest('Media link must be an https URL');
-    const attemptId = `send:${this.store.id()}`;
-    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `${kind} to ${contact.waId}`, attemptId);
-    try {
-      return await this.dispatch(contact, media.caption || `[${kind}]`, 'service', kind, undefined, [],
-        (client) => client.sendMedia(contact.waId, kind, media),
-        { mediaId: media.id || null, mediaUrl: media.link || null });
-    } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed', `refund:${attemptId}`);
-      throw e;
-    }
+    return this.execute(contact, 'service', `${kind} to ${contact.waId}`,
+      (client) => this.dispatch(contact, media.caption || `[${kind}]`, 'service', kind, client,
+        undefined, [], (c) => c.sendMedia(contact.waId, kind, media),
+        { mediaId: media.id || null, mediaUrl: media.link || null }));
   }
 
   /** Interactive reply buttons (<=3) or list (>3 rows) inside the 24h window. */
@@ -274,17 +321,11 @@ export class MetaSendService {
     const opts = [...new Set((options || []).map((o) => String(o).trim()).filter(Boolean))].slice(0, 10);
     if (!body?.trim()) throw badRequest('body is required');
     if (!opts.length) throw badRequest('At least one button/list option is required');
-    const attemptId = `send:${this.store.id()}`;
-    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Interactive to ${contact.waId}`, attemptId);
-    try {
-      return await this.dispatch(contact, body, 'service', 'interactive', undefined, [],
-        (client) => opts.length <= 3
-          ? client.sendButtons(contact.waId, body, opts)
-          : client.sendList(contact.waId, body, 'Choose', opts.map((title, i) => ({ id: `opt_${i}`, title }))));
-    } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed', `refund:${attemptId}`);
-      throw e;
-    }
+    return this.execute(contact, 'service', `Interactive to ${contact.waId}`,
+      (client) => this.dispatch(contact, body, 'service', 'interactive', client,
+        undefined, [], (c) => opts.length <= 3
+          ? c.sendButtons(contact.waId, body, opts)
+          : c.sendList(contact.waId, body, 'Choose', opts.map((title, i) => ({ id: `opt_${i}`, title })))));
   }
 
   /** Catalogue / product message inside the 24h window. Needs project catalogId. */
@@ -294,14 +335,8 @@ export class MetaSendService {
     if (!project?.catalogId && productRetailerIds.length) {
       throw badRequest('Project has no catalogId configured (set it in onboarding/settings first)');
     }
-    const attemptId = `send:${this.store.id()}`;
-    const cost = this.wallet.debitMessage(contact.tenantId, contact.projectId, 'service', `Catalogue to ${contact.waId}`, attemptId);
-    try {
-      return await this.dispatch(contact, body, 'service', 'catalogue', undefined, [],
-        (client) => client.sendCatalogue(contact.waId, body, project?.catalogId || '', productRetailerIds));
-    } catch (e) {
-      this.wallet.refundMessage(contact.tenantId, contact.projectId, 'service', cost, 'Meta dispatch failed', `refund:${attemptId}`);
-      throw e;
-    }
+    return this.execute(contact, 'service', `Catalogue to ${contact.waId}`,
+      (client) => this.dispatch(contact, body, 'service', 'catalogue', client,
+        undefined, [], (c) => c.sendCatalogue(contact.waId, body, project?.catalogId || '', productRetailerIds)));
   }
 }

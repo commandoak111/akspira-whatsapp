@@ -180,7 +180,10 @@ export interface AuditEntry { id: string; tenantId: string; actor: string; actio
 export interface CampaignRecipient {
   id: string; tenantId: string; campaignId: string; contactId: string;
   messageId: string | null;
-  status: 'queued' | 'sending' | 'sent' | 'delivered' | 'read' | 'failed' | 'skipped' | 'cancelled';
+  // 'mock' = simulated dispatch, never sent/debited (WA-A2).
+  // 'unknown' = Meta outcome unknown (timeout/5xx), debit kept, manual
+  // reconcile, never auto-retried (WA-A6).
+  status: 'queued' | 'sending' | 'sent' | 'delivered' | 'read' | 'failed' | 'skipped' | 'cancelled' | 'mock' | 'unknown';
   costPaise: number; error: string | null; createdAt: string; updatedAt: string;
   /** Slice 2: resolved template params for this recipient. */
   params?: string[];

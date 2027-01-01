@@ -33,7 +33,14 @@ export async function createPgPool(databaseUrl: string): Promise<PgPoolLike> {
     const Pool = (pg as { Pool?: unknown; default?: { Pool: unknown } }).Pool
       || (pg as { default?: { Pool: unknown } }).default?.Pool;
     if (!Pool) throw new Error('pg module has no Pool export');
-    return new (Pool as new (opts: unknown) => PgPoolLike)({ connectionString: databaseUrl, max: 10 });
+    return new (Pool as new (opts: unknown) => PgPoolLike)({
+      connectionString: databaseUrl, max: 10,
+      // WA-A17: bounded connect/statement/idle so a hung DB fails fast
+      // instead of wedging requests and queue jobs indefinitely.
+      connectionTimeoutMillis: 10_000,
+      statement_timeout: 30_000,
+      idleTimeoutMillis: 60_000,
+    });
   } catch (e) {
     throw new Error(
       'DATABASE_URL is set but the pg package is not installed. Run: npm install pg  ' +

@@ -133,22 +133,64 @@ export class WalletService {
     return { balancePaise: balance, credited: true };
   }
 
+  /** Would-be cost of one message (free-service allowance applied). No writes. */
+  quoteMessageCostPaise(projectId: string, category: MessageCategory): number {
+    let cost = this.rates[category];
+    if (category === 'service'
+      && this.serviceUsedThisMonth(projectId) < this.freeServicePerMonth) cost = 0;
+    if (!Number.isInteger(cost) || cost < 0) {
+      throw new AppError(500, 'rate_not_configured', `Message rate for ${category} is not configured`);
+    }
+    return cost;
+  }
+
+  /** Affordability check for a would-be message cost, without debiting (mock sends, WA-A2). */
+  assertCanAffordMessage(projectId: string, category: MessageCategory): number {
+    const cost = this.quoteMessageCostPaise(projectId, category);
+    this.assertCanAfford(projectId, cost);
+    return cost;
+  }
+
+  /**
+   * Debit a fixed amount up-front (campaign reservation, WA-A5).
+   * Idempotent by referenceId: replaying the same reservation reference
+   * never debits twice. Release via refundMessage with its own reference.
+   */
+  debitAmount(tenantId: string, projectId: string, category: MessageCategory,
+    amountPaise: number, reason: string, referenceId: string): number {
+    if (!Number.isInteger(amountPaise) || amountPaise < 0) {
+      throw new AppError(500, 'rate_not_configured', 'Debit amount must be a non-negative integer (paise)');
+    }
+    if (amountPaise === 0) return 0;
+    const existing = this.store.walletLedger.find(
+      (e) => e.referenceId === referenceId && e.category === category && e.amountPaise < 0);
+    if (existing) {
+      if (existing.tenantId !== tenantId || existing.projectId !== projectId) {
+        throw conflict('Debit reference was already used for a different project');
+      }
+      return -existing.amountPaise;
+    }
+    this.assertCanAfford(projectId, amountPaise);
+    const after = this.balancePaise(projectId) - amountPaise;
+    this.store.walletBalances.set(projectId, after);
+    this.store.walletLedger.push({
+      id: this.store.id(), tenantId, projectId, amountPaise: -amountPaise, category,
+      reason, balanceAfterPaise: after, createdAt: new Date(this.nowFn()).toISOString(),
+      referenceId,
+    });
+    return amountPaise;
+  }
+
   /** Debit one message. Throws BEFORE any send if balance is insufficient. */
   debitMessage(tenantId: string, projectId: string, category: MessageCategory, reason: string,
     referenceId?: string): number {
-    let cost = this.rates[category];
     // Wave2: first N service replies/month/project are free (Meta rule).
     // A Rs.0 ledger entry is still written so the count is durable and
     // auditable; a failed dispatch refunds via a service adjustment entry
     // (see refundMessage) which restores the free slot.
     const freeService = category === 'service'
       && this.serviceUsedThisMonth(projectId) < this.freeServicePerMonth;
-    if (freeService) cost = 0;
-    if (!Number.isInteger(cost) || cost < 0) {
-      // Misconfigured/missing rate must fail loudly BEFORE touching the
-      // balance: undefined/NaN here previously poisoned the wallet to NaN.
-      throw new AppError(500, 'rate_not_configured', `Message rate for ${category} is not configured`);
-    }
+    const cost = this.quoteMessageCostPaise(projectId, category);
     const balance = this.balancePaise(projectId);
     if (cost > balance) {
       throw new AppError(402, 'insufficient_wallet_balance',
@@ -170,7 +212,12 @@ export class WalletService {
   /** Credit back a debit when Meta dispatch fails, so clients never pay for unsent messages. */
   refundMessage(tenantId: string, projectId: string, category: MessageCategory, costPaise: number, reason: string,
     referenceId?: string): number {
-    if (!Number.isFinite(costPaise) || costPaise < 0) return this.balancePaise(projectId);
+    // WA-A21: non-integer/NaN/negative refunds are rejected, never
+    // silently credited (a fractional refund would drift the ledger
+    // from integer paise). NaN previously no-opped via isFinite check.
+    if (!Number.isInteger(costPaise) || costPaise < 0) {
+      throw badRequest('Refund amount must be a non-negative integer (paise)');
+    }
     if (costPaise === 0) {
       // Free service message that failed to dispatch: record a Rs.0
       // service refund so the free slot is restored (idempotent by ref).
@@ -191,6 +238,19 @@ export class WalletService {
         (e) => e.referenceId === referenceId && e.category === 'adjustment');
       if (existing) return this.balancePaise(projectId);
     }
+    // WA-QA wallet invariant: a refund can never exceed the debit it
+    // reverses (refund:<debitRef> / campaign-release: -> campaign-reserve:),
+    // otherwise a buggy caller mints wallet money.
+    if (referenceId) {
+      const debitRef = referenceId.startsWith('refund:') ? referenceId.slice('refund:'.length)
+        : referenceId.startsWith('campaign-release:')
+          ? `campaign-reserve:${referenceId.slice('campaign-release:'.length)}` : null;
+      if (debitRef) {
+        const debit = this.store.walletLedger.find(
+          (e) => e.referenceId === debitRef && e.amountPaise < 0 && e.projectId === projectId);
+        if (debit) costPaise = Math.min(costPaise, -debit.amountPaise);
+      }
+    }
     const after = this.balancePaise(projectId) + costPaise;
     this.store.walletBalances.set(projectId, after);
     this.store.walletLedger.push({
@@ -202,7 +262,7 @@ export class WalletService {
   }
 
   assertCanAfford(projectId: string, totalPaise: number): void {
-    if (!Number.isFinite(totalPaise) || totalPaise < 0) {
+    if (!Number.isInteger(totalPaise) || totalPaise < 0) {
       throw new AppError(500, 'rate_not_configured', 'Message rates are not configured');
     }
     if (totalPaise > this.balancePaise(projectId)) {

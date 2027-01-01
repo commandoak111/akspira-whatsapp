@@ -4,6 +4,8 @@ import { seedDemo } from './seed.ts';
 import { assertProductionConfig } from './config.ts';
 import { logger } from './core/logger.ts';
 
+// WA-A1: API is producer-only when Redis is set; the worker consumes.
+if (!process.env.PROCESS_ROLE) process.env.PROCESS_ROLE = 'api';
 assertProductionConfig();
 const ctx = await createContextAsync();
 if (process.env.SEED_DEMO !== 'false') {

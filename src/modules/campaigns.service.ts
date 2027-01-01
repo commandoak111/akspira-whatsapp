@@ -94,6 +94,50 @@ export class CampaignsService {
     }
   }
 
+  // ---- WA-A5 wallet reservation (debit-upfront + release) ----
+  // At queue time a LIVE campaign debits each recipient's unit cost
+  // up-front (ledger category = template category, reference
+  // campaign-reserve:<recipientId>:<attempt>), so concurrent campaigns
+  // / inbox sends cannot drain the balance and strand queued
+  // recipients. The hold is released (adjustment refund, reference
+  // campaign-release:<recipientId>:<attempt>) on cancel/skip/definite
+  // failure/mock completion, kept as the final debit on sent/unknown.
+  // Mock campaigns reserve nothing (WA-A2). Ledger references make the
+  // hold durable across API/worker reload with no schema change.
+  private reserveEntries(recipientId: string) {
+    return this.store.walletLedger.filter((e) =>
+      e.referenceId?.startsWith(`campaign-reserve:${recipientId}:`) && e.amountPaise < 0);
+  }
+  /** Held amount for a recipient, or null when no live hold exists. */
+  private reservationPaise(recipientId: string): number | null {
+    const entries = this.reserveEntries(recipientId);
+    if (!entries.length) return null;
+    const latest = entries[entries.length - 1];
+    const attempt = latest.referenceId!.split(':').pop();
+    const released = this.store.walletLedger.some(
+      (e) => e.referenceId === `campaign-release:${recipientId}:${attempt}`);
+    return released ? null : -latest.amountPaise;
+  }
+  private reserveRecipient(campaign: Campaign, recipient: CampaignRecipient,
+    unitCost: number, category: Template['category']): void {
+    if (unitCost === 0 || this.reservationPaise(recipient.id) !== null) return;
+    const attempt = this.reserveEntries(recipient.id).length + 1;
+    this.wallet.debitAmount(campaign.tenantId, campaign.projectId, category, unitCost,
+      `Campaign ${campaign.name} reservation for recipient ${recipient.id}`,
+      `campaign-reserve:${recipient.id}:${attempt}`);
+  }
+  private releaseReservation(campaign: Campaign, recipient: CampaignRecipient): void {
+    const held = this.reservationPaise(recipient.id);
+    if (held === null || held === 0) return;
+    const entries = this.reserveEntries(recipient.id);
+    const attempt = entries[entries.length - 1].referenceId!.split(':').pop();
+    const template = this.store.templates.get(campaign.templateId);
+    this.wallet.refundMessage(campaign.tenantId, campaign.projectId,
+      template?.category || 'marketing', held,
+      `Campaign ${campaign.name} reservation released`,
+      `campaign-release:${recipient.id}:${attempt}`);
+  }
+
   createTemplate(tenantId: string, input: { projectId: string; name: string; category: string; language?: string; body: string; status?: string; purpose?: Template['purpose']; paramLabels?: string[] },
     opts: { initialStatus?: Template['status'] } = {}): Template {
     // Server controls template status: a client can never self-approve.
@@ -287,7 +331,7 @@ export class CampaignsService {
     // Paused/partially-sent campaigns: preview counts only contacts who
     // would still receive on (re)send, matching sendCampaign's audience.
     const alreadyQueued = new Set(this.recipients(tenantId, campaignId)
-      .filter((r) => ['queued', 'sending', 'sent', 'delivered', 'read'].includes(r.status))
+      .filter((r) => ['queued', 'sending', 'sent', 'delivered', 'read', 'mock', 'unknown'].includes(r.status))
       .map((r) => r.contactId));
     const optedIn = all.filter((c) => c.optedIn && !alreadyQueued.has(c.id));
     const unitCostPaise = this.rates[template.category] ?? 0;
@@ -417,7 +461,7 @@ export class CampaignsService {
     this.assertDemoCreditNotSpendable(this.contacts.getProject(tenantId, campaign.projectId));
     const existingRecipients = this.recipients(tenantId, campaignId);
     const alreadyQueued = new Set(existingRecipients
-      .filter((r) => ['queued', 'sending', 'sent', 'delivered', 'read'].includes(r.status))
+      .filter((r) => ['queued', 'sending', 'sent', 'delivered', 'read', 'mock', 'unknown'].includes(r.status))
       .map((r) => r.contactId));
     const queuedRecipients = existingRecipients.filter((r) => r.status === 'queued');
     const audience = this.contacts.listContacts(tenantId, { projectId: campaign.projectId, tag: campaign.audienceTag || undefined })
@@ -429,21 +473,36 @@ export class CampaignsService {
       throw badRequest('Campaign audience is empty: no opted-in contacts match. Add contacts or change the audience tag before sending.');
     }
     const unitCost = this.rates[template.category] ?? 0;
+    if (!Number.isInteger(unitCost) || unitCost < 0) {
+      throw new AppError(500, 'rate_not_configured', `Message rate for ${template.category} is not configured`);
+    }
+    const project = this.contacts.getProject(tenantId, campaign.projectId);
+    const live = this.sender.isLiveForProject(project);
+    const queuedNeedingReserve = live
+      ? queuedRecipients.filter((r) => this.reservationPaise(r.id) === null) : [];
     const totalCost = audience.length * unitCost;
+    // WA-A5: a live campaign must afford the full reservation (new
+    // audience + queued recipients without a hold) before queueing.
+    // Mock campaigns keep the would-be-cost affordability check but
+    // debit nothing (WA-A2).
+    const reserveTotal = live ? (audience.length + queuedNeedingReserve.length) * unitCost : 0;
     // Slice 3: suspended/unpaid cannot campaign; plan quotas checked pre-queue.
     this.billing?.assertCanSend(tenantId);
     if (campaign.status !== 'paused') this.billing?.assertCampaignQuota(tenantId);
-    this.billing?.assertMessageQuota(tenantId, audience.length);
-    this.wallet.assertCanAfford(campaign.projectId, totalCost);
+    if (live) this.billing?.assertMessageQuota(tenantId, audience.length);
+    this.wallet.assertCanAfford(campaign.projectId, live ? reserveTotal : totalCost);
 
     const now = this.nowFn();
     const scheduleDelay = campaign.scheduledAt
       ? Math.max(0, new Date(campaign.scheduledAt).getTime() - now) : 0;
     campaign.status = scheduleDelay > 0 ? 'scheduled' : 'sending';
     campaign.recipientCount = alreadyQueued.size + audience.length;
-    campaign.costPaise = campaign.recipientCount * unitCost;
+    // Honest cost: actual recipient costs so far + live reservation.
+    // A mock campaign therefore reports 0, never a fictional spend.
+    campaign.costPaise = existingRecipients
+      .filter((r) => !queuedRecipients.includes(r))
+      .reduce((sum, r) => sum + r.costPaise, 0) + reserveTotal;
 
-    const project = this.contacts.getProject(tenantId, campaign.projectId);
     const settings = this.settings?.forProject(project) || null;
     // Resend (paused -> send, or a draft that already has recipient rows
     // from a previous attempt) REUSES the existing recipient row for a
@@ -456,10 +515,10 @@ export class CampaignsService {
     const reusableByContact = new Map(existingRecipients
       .filter((r) => ['failed', 'skipped', 'cancelled'].includes(r.status))
       .map((r) => [r.contactId, r]));
+    const newRecipients: CampaignRecipient[] = [];
     for (const contact of audience) {
       const params = resolveCampaignParams(template, campaign.params, contact, settings);
       const existing = reusableByContact.get(contact.id);
-      let recipient: CampaignRecipient;
       if (existing) {
         existing.status = 'queued';
         existing.messageId = null;
@@ -467,34 +526,46 @@ export class CampaignsService {
         existing.error = null;
         existing.params = params;
         existing.updatedAt = this.store.now();
-        recipient = existing;
+        newRecipients.push(existing);
       } else {
-        recipient = {
+        const recipient: CampaignRecipient = {
           id: this.store.id(), tenantId, campaignId, contactId: contact.id,
           messageId: null, status: 'queued', costPaise: 0, error: null,
           params,
           createdAt: this.store.now(), updatedAt: this.store.now(),
         };
         this.store.campaignRecipients.set(recipient.id, recipient);
+        newRecipients.push(recipient);
       }
-      const pacingDelay = this.bucket.reserve(tenantId);
-      await this.queue.add('campaign.send',
-        { tenantId, campaignId, recipientId: recipient.id, contactId: contact.id, templateId: template.id },
-        { delayMs: scheduleDelay + pacingDelay, attempts: 3, backoffBaseMs: 1000 });
     }
-    // Send-from-paused: queued recipients' original jobs may already have
-    // fired (and no-opped) while paused, so re-queue them explicitly.
-    // Duplicate delivery is idempotent via the recipient status guard.
-    for (const recipient of queuedRecipients) {
+    // WA-A5: debit the reservation synchronously (no await since the
+    // affordability check), so a concurrent send cannot drain the
+    // balance between check and hold in this process.
+    if (live) {
+      for (const recipient of [...newRecipients, ...queuedNeedingReserve]) {
+        this.reserveRecipient(campaign, recipient, unitCost, template.category);
+      }
+    }
+    // WA-A15: re-check pause/cancel before queueing EACH recipient — a
+    // pause/cancel landing mid-loop stops further queueing. Paused
+    // recipients stay queued with their hold (resume re-queues them);
+    // cancelled recipients were already released by cancelCampaign.
+    let queuedCount = 0;
+    const stopped = () => ['paused', 'cancelled'].includes(campaign.status);
+    for (const recipient of [...newRecipients, ...queuedRecipients]) {
+      if (stopped()) break;
       await this.queue.add('campaign.send',
         { tenantId, campaignId, recipientId: recipient.id, contactId: recipient.contactId, templateId: template.id },
-        { delayMs: scheduleDelay + this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000 });
+        { delayMs: scheduleDelay + this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000, jobId: recipient.id });
+      queuedCount += 1;
     }
     this.store.auditLog(tenantId, 'system', 'campaign.queued',
-      `${campaign.name}: ${audience.length} new + ${queuedRecipients.length} re-queued recipients, ${totalCost} paise, scheduleDelay ${scheduleDelay}ms`);
+      `${campaign.name}: ${audience.length} new + ${queuedRecipients.length} re-queued recipients (${queuedCount} jobs queued), ${live ? reserveTotal : 0} paise reserved, scheduleDelay ${scheduleDelay}ms`);
     // In-memory immediate jobs run async; give them a tick so callers/tests
     // observing right after send see final state for small audiences.
-    if (scheduleDelay === 0) await this.drainInline(campaignId);
+    if (scheduleDelay === 0 && !stopped()) {
+      await this.drainInline(campaignId);
+    }
     return campaign;
   }
 
@@ -509,6 +580,8 @@ export class CampaignsService {
   private async drainInline(campaignId: string, timeoutMs = 2000): Promise<void> {
     const start = Date.now();
     for (;;) {
+      const campaign = this.store.campaigns.get(campaignId);
+      if (campaign && ['paused', 'cancelled'].includes(campaign.status)) break;
       const pending = [...this.store.campaignRecipients.values()]
         .filter((r) => r.campaignId === campaignId && ['queued', 'sending'].includes(r.status));
       if (pending.length === 0 || Date.now() - start > timeoutMs) break;
@@ -521,8 +594,8 @@ export class CampaignsService {
     const campaign = this.store.campaigns.get(campaignId);
     if (!campaign || ['paused', 'cancelled', 'draft', 'scheduled'].includes(campaign.status)) return;
     const recips = [...this.store.campaignRecipients.values()].filter((r) => r.campaignId === campaignId);
-    if (recips.length && recips.every((r) => ['sent', 'delivered', 'read', 'failed', 'skipped', 'cancelled'].includes(r.status))) {
-      campaign.status = recips.some((r) => ['sent', 'delivered', 'read'].includes(r.status)) ? 'sent' : 'failed';
+    if (recips.length && recips.every((r) => ['sent', 'delivered', 'read', 'failed', 'skipped', 'cancelled', 'mock', 'unknown'].includes(r.status))) {
+      campaign.status = recips.some((r) => ['sent', 'delivered', 'read', 'mock', 'unknown'].includes(r.status)) ? 'sent' : 'failed';
       campaign.costPaise = recips.reduce((s, r) => s + r.costPaise, 0);
     }
   }
@@ -537,10 +610,12 @@ export class CampaignsService {
     // (corrupt/forged queue payload) must never send or debit.
     if ((data.tenantId && String(data.tenantId) !== recipient.tenantId)
       || campaign.tenantId !== recipient.tenantId) {
+      this.releaseReservation(campaign, recipient);
       recipient.status = 'failed'; recipient.error = 'Tenant mismatch on campaign job';
       recipient.updatedAt = this.store.now(); this.refreshCampaignStatus(campaign.id); return;
     }
     if (campaign.status === 'cancelled') {
+      this.releaseReservation(campaign, recipient);
       recipient.status = 'cancelled'; recipient.updatedAt = this.store.now(); return;
     }
     if (campaign.status === 'paused') return; // stays queued; resume re-queues
@@ -552,7 +627,7 @@ export class CampaignsService {
         // Re-queue for the remaining delay so the recipient is not lost.
         await this.queue.add('campaign.send',
           { tenantId: recipient.tenantId, campaignId: campaign.id, recipientId: recipient.id, contactId: recipient.contactId, templateId: campaign.templateId },
-          { delayMs: delay, attempts: 3, backoffBaseMs: 1000 });
+          { delayMs: delay, attempts: 3, backoffBaseMs: 1000, jobId: recipient.id });
         return;
       }
       campaign.status = 'sending'; // scheduled time arrived
@@ -562,10 +637,12 @@ export class CampaignsService {
     if (!contact || !template
       || contact.tenantId !== recipient.tenantId || contact.projectId !== campaign.projectId
       || template.tenantId !== recipient.tenantId || template.projectId !== campaign.projectId) {
+      this.releaseReservation(campaign, recipient);
       recipient.status = 'failed'; recipient.error = 'Contact or template missing';
       recipient.updatedAt = this.store.now(); this.refreshCampaignStatus(campaign.id); return;
     }
     if (!contact.optedIn) {
+      this.releaseReservation(campaign, recipient);
       recipient.status = 'skipped'; recipient.error = 'Opted out before send';
       recipient.updatedAt = this.store.now(); this.refreshCampaignStatus(campaign.id); return;
     }
@@ -576,6 +653,7 @@ export class CampaignsService {
     try {
       if (project) this.assertDemoCreditNotSpendable(project);
     } catch (e) {
+      this.releaseReservation(campaign, recipient);
       recipient.status = 'failed';
       recipient.error = e instanceof Error ? e.message : String(e);
       recipient.updatedAt = this.store.now(); this.refreshCampaignStatus(campaign.id); return;
@@ -587,19 +665,33 @@ export class CampaignsService {
         : resolveCampaignParams(template, campaign.params, contact,
           this.settings ? this.settings.get(campaign.tenantId, campaign.projectId) : null);
       recipient.params = params;
-      const result = await this.sender.sendTemplate(contact, template, undefined, params);
-      recipient.status = 'sent';
+      const held = this.reservationPaise(recipient.id);
+      const result = await this.sender.sendTemplate(contact, template, undefined, params,
+        held !== null ? { prepaidPaise: held } : {});
+      // WA-A2: mock completion is 'mock' at zero cost; a hold taken
+      // while live is released if the project is mock by send time.
+      if (result.mock) this.releaseReservation(campaign, recipient);
+      recipient.status = result.mock ? 'mock' : 'sent';
       recipient.messageId = result.message.id;
       recipient.costPaise = result.costPaise;
       recipient.error = null;
     } catch (e) {
-      const retryable = e instanceof AppError && e.code === 'meta_retryable';
       recipient.error = e instanceof Error ? e.message : String(e);
-      if (retryable) {
+      if (e instanceof AppError && e.code === 'meta_unknown') {
+        // WA-A6: Meta may have accepted it. Keep the debit/hold, mark
+        // unknown for manual reconcile, never auto-retry.
+        recipient.status = 'unknown';
+        recipient.messageId = (e as AppError & { messageRecord?: { id?: string } }).messageRecord?.id ?? null;
+        recipient.costPaise = this.reservationPaise(recipient.id)
+          ?? (this.rates[template.category] ?? 0);
+      } else if (e instanceof AppError && e.code === 'meta_retryable') {
+        // Definite not-sent (e.g. 429): hold stays for the queue retry.
         recipient.status = 'queued'; recipient.updatedAt = this.store.now();
         throw e; // queue retry/backoff handles it
+      } else {
+        this.releaseReservation(campaign, recipient);
+        recipient.status = 'failed';
       }
-      recipient.status = 'failed';
     }
     recipient.updatedAt = this.store.now();
     this.refreshCampaignStatus(campaign.id);
@@ -627,6 +719,14 @@ export class CampaignsService {
     }
     const contact = this.contacts.getContact(tenantId, recipient.contactId);
     if (!contact.optedIn) throw badRequest('Contact has opted out (STOP); cannot retry');
+    // WA-A5/A6: unknown recipients never reach here (status guard
+    // above); a live retry re-reserves before queueing, and an
+    // insufficient balance leaves the recipient untouched.
+    const template = this.getTemplate(tenantId, campaign.templateId);
+    const project = this.contacts.getProject(tenantId, campaign.projectId);
+    if (this.sender.isLiveForProject(project)) {
+      this.reserveRecipient(campaign, recipient, this.rates[template.category] ?? 0, template.category);
+    }
     recipient.status = 'queued'; recipient.error = null; recipient.messageId = null;
     recipient.costPaise = 0; recipient.updatedAt = this.store.now();
     if (['sent', 'failed', 'draft'].includes(campaign.status)) campaign.status = 'sending';
@@ -635,7 +735,7 @@ export class CampaignsService {
     const scheduleDelay = this.scheduleDelayMs(campaign);
     await this.queue.add('campaign.send',
       { tenantId, campaignId, recipientId: recipient.id, contactId: contact.id, templateId: campaign.templateId },
-      { delayMs: scheduleDelay + this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000 });
+      { delayMs: scheduleDelay + this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000, jobId: recipient.id });
     if (scheduleDelay === 0) await this.drainInline(campaignId);
     return recipient;
   }
@@ -659,13 +759,26 @@ export class CampaignsService {
     // recipients re-queue with the remaining schedule delay, never
     // immediately (previously resume sent a future campaign at once).
     const scheduleDelay = this.scheduleDelayMs(campaign);
+    const queued = this.recipients(tenantId, campaignId).filter((r) => r.status === 'queued');
+    // WA-A5: top up holds for queued recipients that lack one (queued
+    // while mock / legacy) before resuming; failure leaves it paused.
+    const template = this.getTemplate(tenantId, campaign.templateId);
+    const project = this.contacts.getProject(tenantId, campaign.projectId);
+    if (this.sender.isLiveForProject(project)) {
+      const unitCost = this.rates[template.category] ?? 0;
+      const needing = queued.filter((r) => this.reservationPaise(r.id) === null);
+      this.wallet.assertCanAfford(campaign.projectId, needing.length * unitCost);
+      for (const recipient of needing) this.reserveRecipient(campaign, recipient, unitCost, template.category);
+    }
     campaign.status = scheduleDelay > 0 ? 'scheduled' : 'sending';
-    for (const recipient of this.recipients(tenantId, campaignId).filter((r) => r.status === 'queued')) {
+    const stopped = () => ['paused', 'cancelled'].includes(campaign.status);
+    for (const recipient of queued) {
+      if (stopped()) break; // WA-A15: pause/cancel mid-resume stops queueing
       await this.queue.add('campaign.send',
         { tenantId, campaignId, recipientId: recipient.id, contactId: recipient.contactId, templateId: campaign.templateId },
-        { delayMs: scheduleDelay + this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000 });
+        { delayMs: scheduleDelay + this.bucket.reserve(tenantId), attempts: 3, backoffBaseMs: 1000, jobId: recipient.id });
     }
-    if (scheduleDelay === 0) await this.drainInline(campaignId);
+    if (scheduleDelay === 0 && !stopped()) await this.drainInline(campaignId);
     return campaign;
   }
 
@@ -676,7 +789,10 @@ export class CampaignsService {
     }
     campaign.status = 'cancelled';
     for (const r of this.recipients(tenantId, campaignId)) {
-      if (r.status === 'queued') { r.status = 'cancelled'; r.updatedAt = this.store.now(); }
+      if (r.status === 'queued') {
+        this.releaseReservation(campaign, r); // WA-A5: hold released on cancel
+        r.status = 'cancelled'; r.updatedAt = this.store.now();
+      }
     }
     this.store.auditLog(tenantId, 'system', 'campaign.cancelled', campaign.name);
     return campaign;

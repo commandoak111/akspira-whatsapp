@@ -101,14 +101,22 @@ test('team-a wallet: sequential double-spend blocked, balance never negative or 
     const token = await app.login();
     const projectId = app.seeded.project.id;
     app.ctx.store.walletBalances.set(projectId, 12); // exactly one utility template (12p)
+    // WA-A2: mock sends check affordability but debit nothing, so the
+    // balance is never spent down by simulated dispatch.
     const first = await app.call('POST', '/messages/template',
       { contactId: app.seeded.contact.id, templateId: app.seeded.templates.reminder.id }, token);
     assert.equal(first.status, 201);
+    assert.equal(first.json.costPaise, 0);
     const second = await app.call('POST', '/messages/template',
       { contactId: app.seeded.contact.id, templateId: app.seeded.templates.reminder.id }, token);
-    assert.equal(second.status, 402);
-    assert.equal(second.json.error, 'insufficient_wallet_balance');
-    assert.equal(app.ctx.wallet.balancePaise(projectId), 0);
+    assert.equal(second.status, 201);
+    assert.equal(app.ctx.wallet.balancePaise(projectId), 12);
+    // Below the would-be cost, mock dispatch is still blocked.
+    app.ctx.store.walletBalances.set(projectId, 10);
+    const blocked = await app.call('POST', '/messages/template',
+      { contactId: app.seeded.contact.id, templateId: app.seeded.templates.reminder.id }, token);
+    assert.equal(blocked.status, 402);
+    assert.equal(blocked.json.error, 'insufficient_wallet_balance');
   } finally { app.close(); }
 });
 
@@ -134,8 +142,8 @@ test('team-a wallet unit: missing rate fails loudly, double refund credits once,
   wallet.refundMessage('t1', 'p1', 'utility', cost, 'failed', 'refund:send:1');
   wallet.refundMessage('t1', 'p1', 'utility', cost, 'failed again', 'refund:send:1');
   assert.equal(wallet.balancePaise('p1'), 1000);
-  // NaN refund is a no-op, not balance poison.
-  wallet.refundMessage('t1', 'p1', 'utility', Number.NaN, 'bad');
+  // WA-A21: NaN/non-integer refund is rejected, not balance poison.
+  assert.throws(() => wallet.refundMessage('t1', 'p1', 'utility', Number.NaN, 'bad'), /integer/);
   assert.equal(wallet.balancePaise('p1'), 1000);
 });
 
@@ -364,7 +372,7 @@ test('team-a campaign: tenant-mismatched job/recipient never sends or debits; st
     const retried = await app.call('POST',
       `/campaigns/${campaign.id}/recipients/${recipient.id}/retry`, {}, token);
     assert.equal(retried.status, 200, JSON.stringify(retried.json));
-    assert.equal(retried.json.status, 'sent');
+    assert.equal(retried.json.status, 'mock'); // WA-A2
     // Fresh 'sending' cannot.
     recipient.status = 'sending' as never;
     recipient.updatedAt = app.ctx.store.now();

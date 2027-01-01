@@ -184,6 +184,18 @@ export class FlowEngine {
   }
 
   async handleInbound(contact: Contact, rawText: string,
+    opts: { simulate?: boolean; botPaused?: boolean; contactLocked?: boolean } = {}): Promise<FlowResult> {
+    // WA-A7: serialise per contact (webhook vs human reply). Callers
+    // already holding the contact lock pass contactLocked; the dry-run
+    // simulator works on a clone and never blocks the real thread.
+    if (!opts.simulate && !opts.contactLocked) {
+      return this.contacts.withContactLock(contact.id,
+        () => this.handleInboundLocked(contact, rawText, opts));
+    }
+    return this.handleInboundLocked(contact, rawText, opts);
+  }
+
+  private async handleInboundLocked(contact: Contact, rawText: string,
     opts: { simulate?: boolean; botPaused?: boolean } = {}): Promise<FlowResult> {
     const simulate = Boolean(opts.simulate);
     const text = (rawText || '').trim();
@@ -198,8 +210,14 @@ export class FlowEngine {
       }
       this.contacts.setOptIn(contact.tenantId, contact.id, false);
       contact.optedIn = true;
-      try { await this.sender.sendText(contact, 'You are unsubscribed. Reply START to opt in again.'); }
-      finally { contact.optedIn = false; contact.optedOutAt = this.store.now(); }
+      try {
+        await this.sender.sendText(contact, 'You are unsubscribed. Reply START to opt in again.');
+      } catch {
+        // WA-A13: opt-out is already recorded; a failed confirmation
+        // (wallet/suspension/window) must never throw into the webhook
+        // and make Meta retry the STOP delivery in a loop.
+        this.store.auditLog(contact.tenantId, 'flow', 'contact.opt_out_confirmation_failed', contact.waId);
+      } finally { contact.optedIn = false; contact.optedOutAt = this.store.now(); }
       return { replies: [{ body: 'You are unsubscribed. Reply START to opt in again.' }], optedOut: true };
     }
     if (!contact.optedIn) {
@@ -320,7 +338,15 @@ export class FlowEngine {
           return { replies: [{ body: sent.message.body }], booking };
         } catch { /* fall through to text confirmation */ }
       }
-      return this.reply(contact, [{ body: t.confirmed(booking, settings) }], booking, simulate);
+      try {
+        return await this.reply(contact, [{ body: t.confirmed(booking, settings) }], booking, simulate);
+      } catch {
+        // WA-A7: the booking exists; a confirmation send failure must
+        // not throw into the webhook (Meta retry would re-run the flow
+        // and double-book / repeat replies).
+        this.store.auditLog(contact.tenantId, 'flow', 'booking.confirmation_failed', booking.id);
+        return { replies: [{ body: t.confirmed(booking, settings) }], booking };
+      }
     }
 
     if (['hi', 'hello', 'hii', 'vanakkam', 'menu', 'start', 'வணக்கம்'].includes(lower)) {

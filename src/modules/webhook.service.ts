@@ -34,6 +34,31 @@ interface MetaWebhookPayload {
   } }> }>;
 }
 
+// WA-A12 interim: durable processed_events needs a schema change
+// (deferred); in-memory set is bounded with oldest-first eviction so a
+// long-lived process cannot grow it without limit. Inbound ids are
+// re-derived from stored messages on reload; template-status keys are
+// process-lifetime (documented at the replay guard below).
+export const MAX_PROCESSED_EVENT_IDS = 50_000;
+const processedIdSeenAt = new Map<string, number>();
+export function rememberProcessedId(store: Store, id: string, nowMs = Date.now()): void {
+  // Expiry: ids older than the 7-day replay window can never be
+  // legitimately redelivered (stale check rejects them first).
+  const cutoff = nowMs - 7 * 24 * 3600 * 1000;
+  for (const [seenId, seenAt] of processedIdSeenAt) {
+    if (seenAt >= cutoff) break; // insertion-ordered
+    processedIdSeenAt.delete(seenId);
+    store.processedMetaMessageIds.delete(seenId);
+  }
+  store.processedMetaMessageIds.add(id);
+  processedIdSeenAt.set(id, nowMs);
+  while (store.processedMetaMessageIds.size > MAX_PROCESSED_EVENT_IDS) {
+    const oldest = store.processedMetaMessageIds.values().next().value as string;
+    store.processedMetaMessageIds.delete(oldest);
+    processedIdSeenAt.delete(oldest);
+  }
+}
+
 export class WebhookService {
   store: Store;
   contacts: ContactsService;
@@ -149,7 +174,7 @@ export class WebhookService {
             });
             continue;
           }
-          if (replayKey) this.store.processedMetaMessageIds.add(replayKey);
+          if (replayKey) rememberProcessedId(this.store, replayKey);
           if (template && owner) {
             const previous = template.status;
             template.status = mapTemplateStatus(value.event || '');
@@ -200,7 +225,7 @@ export class WebhookService {
             applyMessageStatus(msg, status.status, status.errors);
             // Keep campaign recipient status in sync with Meta delivery callbacks.
             const recip = [...this.store.campaignRecipients.values()].find((r) => r.messageId === msg.id);
-            if (recip && ['sent', 'delivered', 'read', 'failed'].includes(msg.status)) {
+            if (recip && ['sent', 'delivered', 'read', 'failed', 'unknown'].includes(msg.status)) {
               recip.status = msg.status as typeof recip.status;
               recip.error = msg.errorMessage || recip.error;
               recip.updatedAt = this.store.now();
@@ -224,7 +249,7 @@ export class WebhookService {
             results.push({ type: 'message', id: m.id, ignored: true, error: 'unknown phone_number_id' });
             continue;
           }
-          this.store.processedMetaMessageIds.add(m.id);
+          rememberProcessedId(this.store, m.id);
           try {
             const media = m.image || m.document || m.audio || m.video;
             const body = m.text?.body || m.button?.text
@@ -235,21 +260,37 @@ export class WebhookService {
               contact = this.contacts.createContact(project.tenantId,
                 { projectId: project.id, waId: m.from }, { skipQuota: true });
             }
-            contact.lastInboundAt = this.store.now();
-            const conv = this.contacts.conversationFor(contact);
-            // A retry after a flow failure re-runs the flow but must not
-            // record the same inbound message twice in the thread.
-            const alreadyRecorded = [...this.store.messages.values()].some(
-              (x) => x.direction === 'in' && x.metaMessageId === m.id && x.projectId === project.id);
-            if (!alreadyRecorded) {
-              this.contacts.recordMessage({
-                tenantId: project.tenantId, projectId: project.id, conversationId: conv.id,
-                contactId: contact.id, direction: 'in', type: m.type || 'text', body,
-                category: 'service', status: 'received', metaMessageId: m.id,
-                mediaId: media?.id || null, mediaMimeType: media?.mime_type || null,
-              });
-            }
-            const flowResult = await this.flow.handleInbound(contact, body);
+            // WA-A7: serialise per contact against human inbox replies
+            // and other webhook deliveries for this customer.
+            const flowResult = await this.contacts.withContactLock(contact.id, async () => {
+              // WA-A4: the 24h window runs from the MESSAGE timestamp,
+              // not server receipt — a replayed inbound up to 7 days
+              // old must not reopen the window. Missing/invalid ts
+              // falls back to receipt time; future ts is capped at
+              // receipt; lastInboundAt never moves backwards.
+              const tsMs = Number(m.timestamp) * 1000;
+              const candidateMs = Number.isFinite(tsMs) && tsMs > 0
+                ? Math.min(tsMs, this.nowFn()) : this.nowFn();
+              const existingMs = contact!.lastInboundAt
+                ? new Date(contact!.lastInboundAt).getTime() : 0;
+              if (candidateMs > existingMs) {
+                contact!.lastInboundAt = new Date(candidateMs).toISOString();
+              }
+              const conv = this.contacts.conversationFor(contact!);
+              // A retry after a flow failure re-runs the flow but must not
+              // record the same inbound message twice in the thread.
+              const alreadyRecorded = [...this.store.messages.values()].some(
+                (x) => x.direction === 'in' && x.metaMessageId === m.id && x.projectId === project.id);
+              if (!alreadyRecorded) {
+                this.contacts.recordMessage({
+                  tenantId: project.tenantId, projectId: project.id, conversationId: conv.id,
+                  contactId: contact!.id, direction: 'in', type: m.type || 'text', body,
+                  category: 'service', status: 'received', metaMessageId: m.id,
+                  mediaId: media?.id || null, mediaMimeType: media?.mime_type || null,
+                });
+              }
+              return this.flow.handleInbound(contact!, body, { contactLocked: true });
+            });
             results.push({ type: 'message', id: m.id, replies: flowResult.replies.map((r) => r.body), bookingId: flowResult.booking?.id || null });
           } catch (e) {
             // Isolate this message: un-mark dedupe so Meta's retry is
