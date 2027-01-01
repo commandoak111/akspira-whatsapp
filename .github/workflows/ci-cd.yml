@@ -24,6 +24,81 @@ jobs:
       # Tests are mock/in-memory (no live Postgres/Redis needed).
       - name: Run Tests
         run: npm test
+      # WA-Q8: coverage is report-only for now (no floor/gate). It re-runs
+      # the suite with Node's built-in coverage so the number is visible in
+      # CI logs; a floor can be added after the first measured baseline.
+      - name: Coverage Report (report-only, no gate)
+        if: always()
+        continue-on-error: true
+        run: npm run test:coverage
+
+  # WA-Q1/Q2/Q11: real Postgres + Redis integration suite. This job is
+  # required before deploy (deploy-backend needs it) so the production
+  # path (migrations, persist/load, BullMQ) is executed in CI, not just
+  # the mock/in-memory unit suite. Databases are throwaway *_test ones;
+  # the suite hard-refuses any other database name.
+  integration:
+    name: Postgres + Redis Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: akspira
+          POSTGRES_PASSWORD: akspira_test
+          POSTGRES_DB: akspira_whatsapp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U akspira -d akspira_whatsapp_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://akspira:akspira_test@127.0.0.1:5432/akspira_whatsapp_test
+      REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install Dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Run Integration Tests (migrations, persist concurrency, BullMQ)
+        run: npm run test:integration
+      # WA-Q11: backup/restore smoke + snapshot verify round-trip.
+      - name: Backup Smoke + Snapshot Verify
+        run: |
+          npm run backup:smoke -- --out=/tmp/akspira-snapshot.json
+          npm run backup:smoke -- --verify-file=/tmp/akspira-snapshot.json
+      # WA-Q11: migration clone-check against a fresh scratch database on
+      # the CI Postgres (created here; never the integration database).
+      - name: Create Clone-Check Database
+        run: |
+          node --input-type=module -e "
+            import pg from 'pg';
+            const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+            await client.connect();
+            await client.query('create database akspira_clone_test');
+            await client.end();
+          "
+      - name: Migration Clone Check
+        env:
+          CLONE_DATABASE_URL: postgres://akspira:akspira_test@127.0.0.1:5432/akspira_clone_test
+        run: npm run migrate:clone-check
 
   frontend:
     name: Web Production Build
@@ -43,11 +118,16 @@ jobs:
       - name: Production Build
         run: npm run build
 
-  # Frontend (Cloudflare Pages) auto-deploys from this same push via its Git
-  # integration — it does not wait for CI, same as Akspira Venue.
+  # WA-Q10 (known gap, needs a Karuna decision): Frontend (Cloudflare Pages)
+  # auto-deploys from this same push via its Git integration — it does not
+  # wait for CI, same as Akspira Venue. Gating it means disabling Pages
+  # auto-deploy and deploying from CI (or a Pages deploy hook) after the
+  # backend/frontend/integration jobs pass; that changes the release flow,
+  # so it is not done silently here. Backend deploy below IS gated on all
+  # three jobs, including the real-infra integration suite.
   deploy-backend:
     name: Deploy API to OCI Ubuntu
-    needs: [backend, frontend]
+    needs: [backend, frontend, integration]
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     concurrency:
