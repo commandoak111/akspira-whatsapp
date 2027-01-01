@@ -19,7 +19,7 @@ import { encryptSecret } from './core/crypto-box.ts';
 import { OnboardingService } from './modules/onboarding.service.ts';
 import { CatalogueService } from './modules/catalogue.service.ts';
 import { SavedRepliesService } from './modules/saved-replies.service.ts';
-import { logger } from './core/logger.ts';
+import { logger, runWithCorrelationId } from './core/logger.ts';
 import { createPgPool, type PgPoolLike } from './store/pg-store.ts';
 import { createPgPersister, loadStoreFromPg, type StorePersister } from './store/pg-sync.ts';
 import { runMigrations } from './migrate.ts';
@@ -155,6 +155,8 @@ export interface AppContext {
   billing: BillingService;
   /** Stage 3: set when DATABASE_URL configured; write-through to Postgres. */
   persister: StorePersister | null;
+  /** WA-A1: live HTTP requests; store reload is skipped while others are in flight. */
+  inFlightRequests: { count: number };
   ready: () => Promise<{ ok: boolean; store: string; queue: string; checks: Record<string, string>; durationMs: number }>;
 
 }
@@ -222,6 +224,7 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
     publicBaseUrl: config.appBaseUrl || config.publicBaseUrl, trialDays: config.trialDays,
     platformAdminEmails: config.platformAdminEmails,
     platformOwnerClaimCode: config.platformOwnerClaimCode,
+    platformOwnerClaimExpiresAt: config.platformOwnerClaimExpiresAt,
     // Invite quota: current users + pending invites must fit the plan
     // (billing.assertQuota('users') counts pending invites).
     assertInviteQuota: (tenantId: string) => billing.assertQuota(tenantId, 'users'),
@@ -261,7 +264,9 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
       gstMode: config.gstMode });
   const templateSync = new TemplateSyncService(store, contacts, sender);
   const contactsCsv = new ContactsCsvService(store, contacts);
-  const reports = new ReportsService(store, config.messageRatesPaise,
+  // WA-A21: expected spend uses the actual wallet debit rates (GST mode applied),
+  // so reconciliation does not mismatch in BILLING_GST_MODE=wallet.
+  const reports = new ReportsService(store, config.walletDebitRatesPaise,
     { freeServicePerMonth: config.freeServiceMessagesPerMonth });
   const onboarding = new OnboardingService(store, contacts, {
     appId: config.metaAppId, appSecret: config.metaAppSecret,
@@ -300,19 +305,45 @@ export function createContext(config: AppConfig = loadConfig(), opts: ContextOpt
     await sender.sendTemplate(contact, template, undefined, params);
   };
   const ctxRef: { persister: StorePersister | null } = { persister: null };
-  const withSync = (fn: (data: Record<string, unknown>) => Promise<unknown>) => async (data: Record<string, unknown>): Promise<void> => {
-    if (ctxRef.persister) { await ctxRef.persister.persist(); await ctxRef.persister.reload(); } // flush pending, then worker sees API state
-    await fn(data);
-    if (ctxRef.persister) await ctxRef.persister.persist();
+  const inFlightRequests = { count: 0 };
+  // WA-A1: jobs serialise through one chain so a reload-before-job can
+  // never clobber another in-flight job's unpersisted mutations.
+  let jobChain: Promise<unknown> = Promise.resolve();
+  const withSync = (fn: (data: Record<string, unknown>) => Promise<unknown>) => (data: Record<string, unknown>): Promise<void> => {
+    const run = jobChain.then(async () => {
+      await runWithCorrelationId(`job-${randomUUID()}`, async () => {
+        if (ctxRef.persister) { await ctxRef.persister.persist(); await ctxRef.persister.reload(); }
+        await fn(data);
+        if (ctxRef.persister) await ctxRef.persister.persist();
+      });
+    }, async () => {
+      await runWithCorrelationId(`job-${randomUUID()}`, async () => {
+        if (ctxRef.persister) { await ctxRef.persister.persist(); await ctxRef.persister.reload(); }
+        await fn(data);
+        if (ctxRef.persister) await ctxRef.persister.persist();
+      });
+    });
+    jobChain = run.catch(() => undefined);
+    return run.then(() => undefined);
   };
-  queue.process('appointment.reminder', withSync(sendBookingTemplate('reminder')));
-  queue.process('appointment.review-request', withSync(sendBookingTemplate('review')));
-  queue.process('campaign.send', withSync((data) => campaigns.processRecipient(data)));
+  // WA-A1 interim single queue consumer: with Redis, an 'api' process
+  // is producer-only and must NOT register BullMQ workers — the
+  // separate worker process consumes. In-memory queue (no Redis) is
+  // single-process, so handlers always register there.
+  const consumeQueue = !(config.redisUrl && config.processRole === 'api');
+  if (consumeQueue) {
+    queue.process('appointment.reminder', withSync(sendBookingTemplate('reminder')));
+    queue.process('appointment.review-request', withSync(sendBookingTemplate('review')));
+    queue.process('campaign.send', withSync((data) => campaigns.processRecipient(data)));
+  } else {
+    logger.info('queue.producer_only', { processRole: config.processRole });
+  }
   const ctx: AppContext = {
     config, store, queue, auth, contacts, wallet, sender, flow, webhook,
     campaigns, templateSync, contactsCsv, reports, onboarding, catalogue, savedReplies, catalogSync, media, audit,
     settings, bookings, templatePack, billing,
     persister: null,
+    inFlightRequests,
     ready: async () => {
       // Team D: each dependency check is time-bounded and they run in
       // parallel — a hung Postgres/Redis must make /ready answer 503
@@ -505,15 +536,14 @@ export function createHandler(ctx: AppContext) {
   // Per-handler (per API instance) general rate limiter. See rate-limit.ts
   // for the multi-instance Redis caveat.
   const rateLimiter = new FixedWindowRateLimiter();
-  return async (req: IncomingMessage, res: ServerResponse) => {
-    // Correlation id on every response (x-request-id header + error
-    // bodies) so a user-reported "ref xxxxxxxx" matches one log line.
-    // Server-generated only — a client-supplied id is never echoed into
-    // logs (log-injection / spoofed correlation).
-    const requestId = randomUUID();
+  const handle = async (req: IncomingMessage, res: ServerResponse, requestId: string) => {
+    ctx.inFlightRequests.count += 1;
+    let inFlightDone = false;
+    const finishInFlight = () => {
+      if (!inFlightDone) { inFlightDone = true; ctx.inFlightRequests.count -= 1; }
+    };
     const requestStartedAt = Date.now();
     const logPath = (req.url || '/').split('?')[0];
-    try { res.setHeader('x-request-id', requestId); } catch { /* mocked res in tests */ }
     const logRequest = () => logger.info('http.request', {
       requestId, method: req.method, path: logPath,
       status: res.statusCode, ms: Date.now() - requestStartedAt,
@@ -532,6 +562,7 @@ export function createHandler(ctx: AppContext) {
     };
     (res as unknown as { end: unknown }).end = (chunk?: unknown, ...rest: unknown[]) => {
       const flush = (statusOverride?: number, bodyOverride?: string) => {
+        finishInFlight();
         if (statusOverride !== undefined) {
           (origWriteHead as (...a: unknown[]) => unknown)(statusOverride, {
             'content-type': 'application/json', ...SECURITY_HEADERS,
@@ -557,7 +588,14 @@ export function createHandler(ctx: AppContext) {
             // Discard the un-persisted in-memory mutation by reloading
             // from Postgres, so a client retry does not collide with a
             // phantom row (e.g. register retry -> email conflict).
-            await ctx.persister!.reload().catch(() => undefined);
+            // WA-A1: never reload while other requests are in flight —
+            // it would clobber their unpersisted mutations. Their own
+            // persist (or failure path) reconciles the store.
+            if (ctx.inFlightRequests.count <= 1) {
+              await ctx.persister!.reload().catch(() => undefined);
+            } else {
+              logger.warn('store.reload_skipped_in_flight', { inFlight: ctx.inFlightRequests.count });
+            }
             if (res.statusCode < 400) {
               const detail = (e as { code?: string })?.code;
               const table = (e as { table?: string })?.table;
@@ -1086,7 +1124,10 @@ export function createHandler(ctx: AppContext) {
         return await idempotent(`conversations.reply:${seg[1]}`, 201, async () => {
           const conv = ctx.contacts.getConversation(tenantId, seg[1]);
           const contact = ctx.contacts.getContact(tenantId, conv.contactId);
-          const result = await ctx.sender.sendText(contact, text);
+          // WA-A7: human reply serialises with webhook flow handling
+          // for this contact (flowState/unread/bot-pause cannot race).
+          const result = await ctx.contacts.withContactLock(contact.id,
+            () => ctx.sender.sendText(contact, text));
           // A human reply takes over: pause bot + claim thread if unassigned.
           if (!conv.assignedTo) conv.assignedTo = auth.email;
           if (!conv.botPaused) { conv.botPaused = true; conv.botPausedBy = auth.email; }
@@ -1603,6 +1644,16 @@ export function createHandler(ctx: AppContext) {
       logger.error('http.internal_error', { requestId, method, path, error: err instanceof Error ? err.message : 'unknown', ms: Date.now() - startedAt });
       return json(500, { error: 'internal', message: 'Internal error', requestId });
     }
+  };
+  return (req: IncomingMessage, res: ServerResponse) => {
+    // Correlation id on every response (x-request-id header + error
+    // bodies) so a user-reported "ref xxxxxxxx" matches one log line.
+    // Server-generated only — a client-supplied id is never echoed into
+    // logs (log-injection / spoofed correlation). WA-A21: it also
+    // propagates into every log line of this request via ALS.
+    const requestId = randomUUID();
+    try { res.setHeader('x-request-id', requestId); } catch { /* mocked res in tests */ }
+    return runWithCorrelationId(requestId, () => handle(req, res, requestId));
   };
 }
 

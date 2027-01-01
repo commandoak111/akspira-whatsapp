@@ -24,7 +24,10 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    # WA-A8: authenticated Redis (no published port, as before).
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
     volumes:
       - redisdata:/data
     healthcheck:
@@ -51,6 +54,7 @@ services:
       TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?set TOKEN_ENCRYPTION_KEY in .env}
       PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:?set PLATFORM_ADMIN_EMAILS in .env}
       PLATFORM_OWNER_CLAIM_CODE: ${PLATFORM_OWNER_CLAIM_CODE:-}
+      PLATFORM_OWNER_CLAIM_EXPIRES_AT: ${PLATFORM_OWNER_CLAIM_EXPIRES_AT:-}
       PAYMENT_WEBHOOK_SECRET: ${PAYMENT_WEBHOOK_SECRET:-}
       META_APP_ID: ${META_APP_ID:?set META_APP_ID in .env}
       META_EMBEDDED_SIGNUP_CONFIG_ID: ${META_EMBEDDED_SIGNUP_CONFIG_ID:?set META_EMBEDDED_SIGNUP_CONFIG_ID in .env}
@@ -107,8 +111,9 @@ services:
       SMTP_STARTTLS: ${SMTP_STARTTLS:-required}
       SMTP_ALLOW_INSECURE_AUTH: ${SMTP_ALLOW_INSECURE_AUTH:-false}
       SMTP_TIMEOUT_MS: ${SMTP_TIMEOUT_MS:-15000}
-      DATABASE_URL: postgres://akspira:${POSTGRES_PASSWORD:-CHANGE_ME}@postgres:5432/akspira_whatsapp
-      REDIS_URL: redis://redis:6379
+      PROCESS_ROLE: ${PROCESS_ROLE:-}
+      DATABASE_URL: postgres://akspira:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/akspira_whatsapp
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379
     depends_on:
       postgres:
         condition: service_healthy

@@ -143,7 +143,7 @@ test('pilot: failed-message retry centre lists, retries template, keeps audit or
     assert.equal(list.json[0].retryable, true);
     const retried = await app.call('POST', `/messages/${failed.id}/retry`, {}, token);
     assert.equal(retried.status, 201, JSON.stringify(retried.json));
-    assert.equal(retried.json.message.status, 'sent');
+    assert.equal(retried.json.message.status, 'mock'); // WA-A2 mock retry
     assert.equal(retried.json.message.retryOfId, failed.id);
     assert.equal(retried.json.retryCount, 1);
     // Original remains failed history with retry metadata.
@@ -178,7 +178,7 @@ test('pilot: campaign recipient retry re-queues failed recipient', async () => {
     const retried = await app.call('POST',
       `/campaigns/${campaignId}/recipients/${recipient.id}/retry`, {}, token);
     assert.equal(retried.status, 200, JSON.stringify(retried.json));
-    assert.equal(retried.json.status, 'sent'); // mock dispatch drains inline
+    assert.equal(retried.json.status, 'mock'); // WA-A2 mock dispatch drains inline
     assert.ok(retried.json.messageId);
     // Sent recipient cannot be retried again.
     assert.equal((await app.call('POST',

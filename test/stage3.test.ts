@@ -145,7 +145,8 @@ test('onboarding: embedded signup code -> token -> WABA -> register -> subscribe
   const project = ctx.store.projects.get(seeded.project.id)!;
   assert.ok(project.metaTokenEncrypted?.startsWith('v1.'));
   assert.ok(!JSON.stringify(status).includes('biz-token-xyz'));
-  assert.ok(calls.some((c) => c.includes('/oauth/access_token') && c.includes('code=signup-code')));
+  // WA-A14: code + secret travel in the POST body, never the URL.
+  assert.ok(calls.some((c) => c.startsWith('POST ') && c.includes('/oauth/access_token') && !c.includes('code=')));
   assert.ok(calls.some((c) => c.endsWith('/phone-1/register')));
   assert.ok(calls.some((c) => c.endsWith('/waba-1/subscribed_apps')));
 });

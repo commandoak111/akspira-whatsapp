@@ -5,13 +5,17 @@ import { AppError, badRequest, conflict, forbidden, unauthorized } from '../core
 import { hashPassword, verifyPassword } from '../core/password.ts';
 import { signJwt, type JwtPayload } from '../core/jwt.ts';
 import { inviteEmail, passwordResetEmail, type EmailProvider } from './email.service.ts';
+import { logger } from '../core/logger.ts';
 
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60; // 1h; refresh rotates
 export const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Lost-response grace: a rotated token replayed within this window while
  * its successor was never used (client timed out during Render wake after
  * the server rotated) gets a fresh pair instead of family revocation. */
-export const REFRESH_REUSE_GRACE_MS = 15 * 60 * 1000;
+// WA-A10: 60s, once per family link (was 15 min replayable).
+export const REFRESH_REUSE_GRACE_MS = 60 * 1000;
+export const CLAIM_MAX_FAILURES = 5;
+export const CLAIM_LOCK_MS = 15 * 60 * 1000;
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const LOGIN_MAX_FAILURES = 5;
@@ -52,6 +56,8 @@ export interface AuthOptions {
    *  admin emails stay unregistrable (fail-closed). Remove the env var
    *  after the owner account exists. */
   platformOwnerClaimCode?: string | null;
+  /** WA-A11 claim-code expiry (epoch ms); null = no expiry (boot warning). */
+  platformOwnerClaimExpiresAt?: number | null;
 }
 
 /**
@@ -74,6 +80,9 @@ export class AuthService {
   assertInviteAcceptQuota?: (tenantId: string) => void;
   platformAdminEmails: string[];
   platformOwnerClaimCode: string | null;
+  platformOwnerClaimExpiresAt: number | null;
+  private claimFailures = { count: 0, lockedUntil: 0 };
+  private graceReissuedFor = new Set<string>();
   private loginFailures = new Map<string, { count: number; lockedUntil: number }>();
   private resetRequests = new Map<string, number[]>();
   private dummyHash: string | null = null;
@@ -88,6 +97,12 @@ export class AuthService {
     this.assertInviteAcceptQuota = opts.assertInviteAcceptQuota;
     this.platformAdminEmails = (opts.platformAdminEmails || []).map((e) => e.trim().toLowerCase()).filter(Boolean);
     this.platformOwnerClaimCode = opts.platformOwnerClaimCode?.trim() || null;
+    this.platformOwnerClaimExpiresAt = opts.platformOwnerClaimExpiresAt ?? null;
+    if (this.platformOwnerClaimCode && !this.platformOwnerClaimExpiresAt) {
+      logger.warn('auth.claim_code_no_expiry', {
+        hint: 'Set PLATFORM_OWNER_CLAIM_EXPIRES_AT and remove PLATFORM_OWNER_CLAIM_CODE after the owner account exists',
+      });
+    }
   }
 
   isPlatformAdminEmail(email: string): boolean {
@@ -133,11 +148,27 @@ export class AuthService {
     }
   }
 
+  /** WA-A11: claim code is single-use (durable via root-claim audit row),
+   *  expires when configured, and locks out after repeated failures. */
+  private claimAlreadyUsed(): boolean {
+    return this.store.audit.some((a) => a.action === 'platform.root_claimed');
+  }
   private claimCodeOk(code: unknown): boolean {
     if (!this.platformOwnerClaimCode || typeof code !== 'string' || !code) return false;
+    if (this.claimAlreadyUsed()) return false;
+    if (this.platformOwnerClaimExpiresAt !== null
+      && this.nowFn() > this.platformOwnerClaimExpiresAt) return false;
+    if (this.claimFailures.lockedUntil > this.nowFn()) return false;
     const a = Buffer.from(code.trim());
     const b = Buffer.from(this.platformOwnerClaimCode);
     return a.length === b.length && timingSafeEqual(a, b);
+  }
+  private noteClaimFailure(): void {
+    this.claimFailures.count += 1;
+    if (this.claimFailures.count >= CLAIM_MAX_FAILURES) {
+      this.claimFailures.lockedUntil = this.nowFn() + CLAIM_LOCK_MS;
+      this.claimFailures.count = 0;
+    }
   }
 
   private pruneMap<K, V>(map: Map<K, V>): void {
@@ -160,9 +191,25 @@ export class AuthService {
     if (input.password.length < 8) throw badRequest('Password must be at least 8 characters');
     if (input.password.length > PASSWORD_MAX_LENGTH) throw badRequest(`Password must be at most ${PASSWORD_MAX_LENGTH} characters`);
     const rootEmail = this.isPlatformAdminEmail(email);
-    const claimOk = rootEmail && this.claimCodeOk(input.claimCode ?? input.ownerClaimCode);
-    if (!opts.allowPlatformAdminEmail && rootEmail && !claimOk) this.assertNotPlatformAdminEmail(email);
-    if ([...this.store.users.values()].some((u) => u.email === email)) throw conflict('This email is already registered. Log in, or use Forgot password.');
+    const suppliedClaim = input.claimCode ?? input.ownerClaimCode;
+    // Duplicate-email conflict first ONLY when a claim code was supplied
+    // (second claim attempt after success = 409, WA-A11 single-use);
+    // without a claim, a reserved root email stays a plain 403.
+    if ((typeof suppliedClaim === 'string' && suppliedClaim || !rootEmail)
+      && [...this.store.users.values()].some((u) => u.email === email)) {
+      throw conflict('This email is already registered. Log in, or use Forgot password.');
+    }
+    const claimOk = rootEmail && this.claimCodeOk(suppliedClaim);
+    if (!opts.allowPlatformAdminEmail && rootEmail && !claimOk) {
+      if (typeof suppliedClaim === 'string' && suppliedClaim) {
+        if (this.claimFailures.lockedUntil > this.nowFn()) {
+          throw new AppError(429, 'claim_rate_limited',
+            'Too many failed owner claim attempts. Try again later.');
+        }
+        this.noteClaimFailure();
+      }
+      this.assertNotPlatformAdminEmail(email);
+    }
     // Slice 3: plan is server-controlled. Registration ALWAYS lands on the
     // Starter trial; a client-supplied plan is ignored (no self-upgrade).
     void input.plan;
@@ -286,12 +333,16 @@ export class AuthService {
       const successor = record.replacedById
         ? [...this.store.refreshTokens.values()].find((r) => r.id === record.replacedById) : undefined;
       const withinGrace = this.nowFn() - new Date(record.revokedAt).getTime() <= REFRESH_REUSE_GRACE_MS;
-      if (successor && !successor.revokedAt && withinGrace && new Date(record.expiresAt).getTime() > this.nowFn()) {
+      if (successor && !successor.revokedAt && withinGrace
+        && !this.graceReissuedFor.has(record.id)
+        && new Date(record.expiresAt).getTime() > this.nowFn()) {
+        this.graceReissuedFor.add(record.id); // WA-A10: once per link
+        if (this.graceReissuedFor.size > MAX_TRACKED_KEYS) this.graceReissuedFor.clear();
         // Lost refresh response (timeout/wake): successor never reached the
         // client. Revoke it and issue a fresh pair in the same family.
         const user = this.store.users.get(record.userId);
         if (!user) throw unauthorized('User not found');
-        successor.revokedAt = this.store.now();
+        successor.revokedAt = new Date(this.nowFn()).toISOString();
         const issued = this.issueTokens(user, record.familyId);
         record.replacedById = issued.refreshRecordId;
         this.store.auditLog(record.tenantId, 'system', 'auth.refresh_grace_reissue', record.userId);
@@ -299,7 +350,7 @@ export class AuthService {
       }
       // Reuse of a rotated/revoked token: possible theft — kill the family.
       for (const r of this.store.refreshTokens.values()) {
-        if (r.familyId === record.familyId && !r.revokedAt) r.revokedAt = this.store.now();
+        if (r.familyId === record.familyId && !r.revokedAt) r.revokedAt = new Date(this.nowFn()).toISOString();
       }
       this.store.auditLog(record.tenantId, 'system', 'auth.refresh_reuse_detected', record.userId);
       throw unauthorized('Refresh token reuse detected; session revoked');
@@ -307,7 +358,7 @@ export class AuthService {
     if (new Date(record.expiresAt).getTime() <= this.nowFn()) throw unauthorized('Refresh token expired');
     const user = this.store.users.get(record.userId);
     if (!user) throw unauthorized('User not found');
-    record.revokedAt = this.store.now();
+    record.revokedAt = new Date(this.nowFn()).toISOString();
     const issued = this.issueTokens(user, record.familyId);
     record.replacedById = issued.refreshRecordId;
     return { user: this.publicUser(user), ...this.publicSession(issued) };

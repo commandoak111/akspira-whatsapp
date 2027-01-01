@@ -113,9 +113,10 @@ test('reports: category/day totals + wallet reconciliation', async () => {
     const report = await app.call('GET', '/reports/summary', undefined, token);
     assert.equal(report.status, 200);
     assert.equal(report.json.messages.inbound, 5); // Wave3 seed: 4 demo threads + this simulate
-    assert.ok(report.json.messages.outbound >= 2); // flow menu reply + template
-    assert.equal(report.json.messages.byCategory.utility.sent, 1);
-    assert.equal(report.json.messages.byCategory.utility.expectedSpendPaise, 12); // utility 11.5p rounded
+    // WA-A2: mock dispatches are excluded from outbound/reports.
+    assert.ok(report.json.messages.mock >= 2); // flow menu reply + template (mock)
+    assert.equal(report.json.messages.byCategory.utility.sent, 0);
+    assert.equal(report.json.messages.byCategory.utility.expectedSpendPaise, 0);
     assert.equal(report.json.wallet.topUpsPaise, 150_000); // dental Rs.1,000 + boutique Rs.500 demo top-ups
     assert.equal(report.json.reconciliation.reconciled, true);
     assert.equal(report.json.reconciliation.differencePaise, 0);

@@ -86,7 +86,7 @@ test('qa1 campaign: send-from-paused re-queues queued recipients', async () => {
     app.ctx.store.campaignRecipients.set(recipient.id, recipient);
     const sent = await app.call('POST', `/campaigns/${camp.id}/send`, {}, token);
     assert.equal(sent.status, 200, JSON.stringify(sent.json));
-    assert.equal(recipient.status, 'sent', 'queued recipient must be re-queued and sent');
+    assert.equal(recipient.status, 'mock', 'queued recipient must be re-queued and mock-dispatched (WA-A2)');
   } finally { app.close(); }
 });
 

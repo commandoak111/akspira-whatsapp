@@ -58,7 +58,23 @@ export function assertProjectCanConnectMeta(store: Store, project: Project): voi
 export class ContactsService {
   store: Store;
   billing: QuotaGate | null;
+  private contactLocks = new Map<string, Promise<unknown>>();
   constructor(store: Store, billing: QuotaGate | null = null) { this.store = store; this.billing = billing; }
+
+  /**
+   * WA-A7 per-contact async mutex: webhook flow handling and human
+   * inbox replies for the same contact serialise, so flowState/unread/
+   * bot-pause cannot interleave mid-send. Different contacts run free.
+   */
+  async withContactLock<T>(contactId: string, fn: () => T | Promise<T>): Promise<T> {
+    const prev = this.contactLocks.get(contactId) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tracked = run.catch(() => undefined);
+    this.contactLocks.set(contactId, tracked);
+    try { return await run; } finally {
+      if (this.contactLocks.get(contactId) === tracked) this.contactLocks.delete(contactId);
+    }
+  }
 
   getProject(tenantId: string, projectId: string): Project {
     const p = this.store.projects.get(projectId);

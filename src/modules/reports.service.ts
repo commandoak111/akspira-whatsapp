@@ -59,7 +59,9 @@ export class ReportsService {
     };
     const messages = [...this.store.messages.values()].filter((m) =>
       m.tenantId === tenantId && (!range.projectId || m.projectId === range.projectId) && inRange(m.createdAt));
-    const outbound = messages.filter((m) => m.direction === 'out' && m.status !== 'failed');
+    // WA-A2: mock dispatches are not outbound sends; 'unknown' (WA-A6)
+    // may have been delivered and was debited, so it counts + reconciles.
+    const outbound = messages.filter((m) => m.direction === 'out' && m.status !== 'failed' && m.status !== 'mock');
     const inbound = messages.filter((m) => m.direction === 'in');
 
     // Wave2: service replies are free for the first N per project per IST
@@ -71,7 +73,7 @@ export class ReportsService {
       const counts = new Map<string, number>();
       const serviceSends = [...this.store.messages.values()]
         .filter((m) => m.tenantId === tenantId && m.direction === 'out'
-          && m.category === 'service' && m.status !== 'failed'
+          && m.category === 'service' && m.status !== 'failed' && m.status !== 'mock'
           && (!range.projectId || m.projectId === range.projectId))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
       for (const m of serviceSends) {
@@ -91,8 +93,8 @@ export class ReportsService {
       // total (previously included failed and disagreed with the total).
       if (m.direction === 'in') byDay[day].inbound += 1;
       else if (m.status === 'failed') byDay[day].failed += 1;
-      else byDay[day].outbound += 1;
-      if (m.direction === 'out') {
+      else if (m.status !== 'mock') byDay[day].outbound += 1;
+      if (m.direction === 'out' && m.status !== 'mock') {
         if (m.status === 'failed') byCategory[m.category].failed += 1;
         else {
           byCategory[m.category].sent += 1;
@@ -132,6 +134,8 @@ export class ReportsService {
       messages: {
         inbound: inbound.length, outbound: outbound.length,
         failed: messages.filter((m) => m.direction === 'out' && m.status === 'failed').length,
+        mock: messages.filter((m) => m.direction === 'out' && m.status === 'mock').length,
+        unknown: messages.filter((m) => m.direction === 'out' && m.status === 'unknown').length,
         byCategory, byDay,
       },
       wallet: {
@@ -142,7 +146,7 @@ export class ReportsService {
         expectedSpendPaise, actualSpendPaise,
         differencePaise: actualSpendPaise - expectedSpendPaise,
         reconciled: actualSpendPaise === expectedSpendPaise,
-        note: 'Rates are researched India placeholders (ex-GST, whole-paise rounded) until Karuna verifies them against Meta; service expected spend excludes the free monthly allowance.',
+        note: 'Rates are researched India placeholders (whole-paise rounded, GST per BILLING_GST_MODE wallet debit) until Karuna verifies them against Meta; service expected spend excludes the free monthly allowance; mock dispatches are excluded.',
       },
       bookings: {
         total: bookings.length,

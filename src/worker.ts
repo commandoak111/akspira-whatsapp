@@ -10,6 +10,8 @@ import { logger } from './core/logger.ts';
  * (worker reloads before each job, persists after). Without it the worker
  * has its own in-memory store — demo only, jobs will not see API data.
  */
+// WA-A1: this process is the single BullMQ queue consumer.
+if (!process.env.PROCESS_ROLE) process.env.PROCESS_ROLE = 'worker';
 assertProductionConfig();
 const ctx = await createContextAsync();
 if (!ctx.config.redisUrl) {

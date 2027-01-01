@@ -1,4 +1,15 @@
 /** Structured JSON logging (one line per event). Never log secrets/tokens/passwords. */
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+// WA-A21: correlation id propagates through async request/job handling
+// so every log line in a request carries the x-request-id.
+const correlation = new AsyncLocalStorage<string>();
+export function runWithCorrelationId<T>(id: string, fn: () => T): T {
+  return correlation.run(id, fn);
+}
+export function currentCorrelationId(): string | undefined {
+  return correlation.getStore();
+}
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 const ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
@@ -28,8 +39,10 @@ export function redact(value: unknown): unknown {
 
 export function log(level: LogLevel, event: string, fields: Record<string, unknown> = {}): void {
   if (ORDER[level] < MIN) return;
+  const requestId = correlation.getStore();
   const line = JSON.stringify({
     ts: new Date().toISOString(), level, event,
+    ...(requestId ? { requestId } : {}),
     ...(redact(fields) as Record<string, unknown>),
   });
   if (level === 'error') console.error(line);

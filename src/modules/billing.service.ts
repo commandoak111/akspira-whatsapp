@@ -215,9 +215,11 @@ export class BillingService {
       campaignsThisMonth: [...this.store.campaigns.values()]
         .filter((c) => c.tenantId === tenantId && inMonth(c.createdAt)
           && ['scheduled', 'queued', 'sending', 'paused', 'sent'].includes(c.status)).length,
+      // WA-A2: mock dispatches never consume plan quota; unknown (WA-A6)
+      // counts (it may have been delivered and was debited).
       messagesThisMonth: [...this.store.messages.values()]
         .filter((m) => m.tenantId === tenantId && m.direction === 'out' && inMonth(m.createdAt)
-          && m.status !== 'failed').length,
+          && m.status !== 'failed' && m.status !== 'mock').length,
     };
   }
 

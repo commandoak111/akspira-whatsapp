@@ -53,9 +53,10 @@ test('24h window: free-form blocked outside window, template allowed and debits 
     const before = (await app.call('GET', '/wallet', undefined, token)).json.balancePaise;
     const tpl = await app.call('POST', '/messages/template', { contactId: id, templateId: app.seeded.templates.reminder.id }, token);
     assert.equal(tpl.status, 201);
-    assert.equal(tpl.json.costPaise, 12); // utility 11.5p researched rate, whole-paise rounded
+    assert.equal(tpl.json.costPaise, 0); // WA-A2: mock template debits nothing
+    assert.equal(tpl.json.message.status, 'mock');
     const after = (await app.call('GET', '/wallet', undefined, token)).json.balancePaise;
-    assert.equal(before - after, 12);
+    assert.equal(before - after, 0);
     // Inbound opens the window
     await app.call('POST', '/flows/simulate', { contactId: id, text: 'hi' }, token);
     const ok = await app.call('POST', '/messages/send', { contactId: id, body: 'Vanakkam!' }, token);
@@ -86,7 +87,7 @@ test('wallet: insufficient balance blocks template send before dispatch; top-up 
       { contactId: app.seeded.contact.id, templateId: app.seeded.templates.reminder.id }, token);
     assert.equal(ok.status, 201);
     const wallet = await app.call('GET', '/wallet', undefined, token);
-    assert.ok(wallet.json.ledger.length >= 3);
+    assert.ok(wallet.json.ledger.length >= 2); // WA-A2: mock send adds no debit entry
   } finally { app.close(); }
 });
 
@@ -106,9 +107,9 @@ test('campaign: opted-out excluded, cost = recipients x rate, insufficient balan
     const sent = await app.call('POST', `/campaigns/${campaign.json.id}/send`, {}, token);
     assert.equal(sent.status, 200);
     assert.equal(sent.json.recipientCount, 2);
-    assert.equal(sent.json.costPaise, 172); // 2 x marketing 86 (86.31p rounded)
+    assert.equal(sent.json.costPaise, 0); // WA-A2: mock campaign, honest zero cost
     const after = (await app.call('GET', '/wallet', undefined, token)).json.balancePaise;
-    assert.equal(before - after, 172);
+    assert.equal(before - after, 0);
     // Now drain wallet and confirm a second campaign is fully blocked
     app.ctx.store.walletBalances.set(projectId, 10);
     const c2 = await app.call('POST', '/campaigns',

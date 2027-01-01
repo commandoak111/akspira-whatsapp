@@ -3344,3 +3344,111 @@ select{min-width:0;max-width:100%;text-overflow:ellipsis}
   .topbar-project select{min-width:0;max-width:none;width:100%}
   .toolbar select,.inbox-triage{flex:1 1 100%;max-width:none;width:100%}
 }
+
+/* ==== UI audit fix layer 2027-01-01 (WA-U5..U22) ====
+   One final token/density layer. Earlier layers are pinned by source
+   tests and kept; this layer restores Karuna's compact density where
+   the 2026-12-31 spacing/hover layers re-inflated it, and adds the
+   aria-disabled, portal-tooltip, touch-target and pagination rules.
+   Full deletion of superseded layers is deferred (test-pinned). */
+:root{
+  --space-page:16px; --space-section:12px; --space-card:12px;
+  --density-page-pad:14px 18px 32px; --density-panel-pad:12px 14px;
+  --density-card-pad:11px 13px; --touch-min:40px;
+}
+.page{width:min(1440px,100%);max-width:1440px;padding:var(--density-page-pad)}
+.page-head{margin:0 0 10px}
+.page-head h2{font-size:19px}
+.page-desc{font-size:12.5px}
+.cards{gap:var(--space-card);margin-bottom:var(--space-section)}
+.card{padding:var(--density-card-pad)}
+.card strong{font-size:21px}
+.panel{padding:var(--density-panel-pad);margin-bottom:var(--space-section)}
+.row{padding:9px 12px;margin-bottom:8px}
+.toolbar,.filter-bar{gap:8px;margin-bottom:10px}
+.chip-row{gap:6px;margin:0 0 10px}
+.tabs,.tab-row{margin-bottom:10px;gap:4px}
+.table-wrap{margin-bottom:10px}
+th{padding:8px 11px}td{padding:8px 11px}
+.modal-form,.form-grid{gap:11px}
+.billing-hero{gap:12px;padding:14px;margin-bottom:12px}
+.topbar{gap:12px;padding:6px 18px}
+h3{margin:14px 0 8px}
+/* No global hover lift (U7): movement on every button/card reads jittery */
+button:hover:not(:disabled),.card:hover{transform:none}
+button:active:not(:disabled){transform:none}
+/* Plain muted text is not a warning banner (U22) */
+.page>.muted{background:none;border:0;border-radius:0;padding:0;
+  color:var(--muted);font-size:12.5px;margin:0 0 10px}
+/* aria-disabled primaries: dimmed like disabled, still tappable so the
+   tap can explain + focus (U5) */
+button[aria-disabled="true"]{opacity:.55;cursor:not-allowed;box-shadow:none}
+button[aria-disabled="true"]:hover{background:var(--brand)}
+button.ghost[aria-disabled="true"]:hover,button.mini[aria-disabled="true"]:hover{
+  background:var(--surface)}
+/* Portal tooltip (U6): CSS ::after tooltips are retired — they clipped
+   inside overflow ancestors. TooltipLayer renders one fixed node. */
+[data-tooltip]::after{content:none!important;display:none!important}
+.portal-tooltip{position:fixed;z-index:400;pointer-events:none;
+  background:#0F172A;color:#F8FAFC;font-size:11.5px;font-weight:600;
+  line-height:1.35;padding:6px 10px;border-radius:7px;white-space:normal;
+  width:max-content;max-width:min(240px,70vw);text-align:center;
+  box-shadow:0 8px 22px rgba(15,23,42,.30)}
+/* Touch targets (U9): 40px desktop, 44px mobile for icon/small controls */
+.icon-btn,.modal-close,.composer-icon,.send-btn,.search-clear,
+.customer-panel-head .icon-btn,.table-actions .icon-btn,
+.inbox-head-actions .icon-btn,.thread-head-actions .icon-btn,
+.page-head-actions .icon-btn,.pagination .icon-btn,.pagination-num,
+.emoji-row button,.toast-close{
+  width:var(--touch-min);min-width:var(--touch-min);
+  height:var(--touch-min);min-height:var(--touch-min)}
+.pagination-num{width:auto;padding:0 10px}
+button.mini{min-height:var(--touch-min);height:auto}
+.chip,.saved-chip-row .chip{min-height:var(--touch-min);height:auto}
+.live-dot{min-height:var(--touch-min)}
+.tabs button{min-height:var(--touch-min);height:auto}
+.segmented{height:auto;min-height:var(--touch-min)}
+.segmented button{min-height:calc(var(--touch-min) - 4px)}
+.thread-row{min-height:56px}
+.nc-contact-row{min-height:48px}
+@media (max-width:720px){
+  :root{--touch-min:44px}
+  .page{padding:12px 12px calc(84px + env(safe-area-inset-bottom))}
+  /* Borderless mobile pagination (U17): no floating boxed footer */
+  .pagination{border:0;background:transparent;padding:8px 0;margin:0 0 10px}
+  .table-wrap:has(+.pagination){border-bottom:1px solid var(--line);
+    border-radius:var(--radius-lg)}
+  .modal-actions button{min-height:44px}
+}
+/* Inbox new-messages pill (U8) */
+.new-below-pill{position:sticky;bottom:8px;z-index:5;display:block;
+  margin:6px auto;padding:7px 14px;border-radius:999px;
+  background:var(--brand);color:var(--on-brand);font-size:12.5px;
+  font-weight:700;box-shadow:0 8px 22px rgba(79,70,229,.35)}
+/* Payment modal first line (U1) + audit expand (U21) + cmd options (U18) */
+.pay-first-line{margin:0;padding:10px 12px;background:var(--brand-soft);
+  border:1px solid var(--brand-border);border-radius:var(--radius-md);
+  font-size:13.5px;line-height:1.55;overflow-wrap:anywhere}
+.audit-detail-btn{display:block;width:100%;text-align:left;background:none;
+  border:0;padding:0;min-height:0;color:inherit;font:inherit;cursor:pointer;
+  box-shadow:none}
+.audit-detail-btn:hover{background:none;text-decoration:underline}
+.cell-expanded{display:block;white-space:normal;overflow-wrap:anywhere;line-height:1.45}
+.cmd-option{display:flex;align-items:center;gap:8px;padding:8px 10px;
+  border-radius:var(--radius-md);cursor:pointer;font-size:13px;min-height:40px}
+.cmd-option[aria-selected="true"]{background:var(--brand-soft)}
+.cmd-option small{margin-left:auto;color:var(--muted)}
+/* Auth brand title is a <p> now (single h1, U12) — keep its look */
+.auth-brand .auth-brand-title{font-size:28px;line-height:1.15;margin:0;
+  color:#E2E8F0;font-weight:750;letter-spacing:-.02em}
+/* Settings tab panels keep the section rhythm after id rename (U18) */
+#settings-panel-business,#settings-panel-connection,#settings-panel-team{
+  display:flex;flex-direction:column;gap:12px}
+#settings-panel-business>*,#settings-panel-connection>*,#settings-panel-team>*{margin:0}
+#settings-panel-connection>h3{margin:0;font-size:16px}
+#settings-panel-connection>.muted{margin:0;line-height:1.55;overflow-wrap:anywhere}
+#settings-panel-connection .facts-grid{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+@media (max-width:900px){
+  #settings-panel-business .fact:last-child{grid-column:span 2}
+  .page{padding:12px 14px calc(84px + env(safe-area-inset-bottom))}
+}

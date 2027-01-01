@@ -54,7 +54,7 @@ function IconBtn({ icon, label, onClick, disabled, tone, busy }: {
   icon: ActionIcon; label: string; onClick?: () => void; disabled?: boolean;
   tone?: 'danger' | 'primary'; busy?: boolean;
 }) {
-  return (<button type="button" disabled={disabled} onClick={onClick}
+  return (<button type="button" disabled={disabled || busy} aria-busy={busy || undefined} onClick={onClick}
     className={`icon-btn${tone === 'danger' ? ' icon-btn-danger' : ''}${tone === 'primary' ? ' icon-btn-primary' : ''}`}
     aria-label={label} data-tooltip={busy ? 'Working…' : label}>
     {busy ? <span className="icon-spin" aria-hidden="true" /> : <Icon d={ACTION_ICONS[icon]} size={16} />}
@@ -187,12 +187,36 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
   const touchY = useRef<number | null>(null);
   const [dirty, setDirty] = useState(false);
   const dirtyRef = useRef(false);
+  const snapshotRef = useRef<Map<string, string> | null>(null);
+  // Snapshot compare (not touched): typing then undoing, or using a
+  // search box inside the modal, must not trigger a discard prompt.
+  const fieldValues = () => {
+    const m = new Map<string, string>();
+    panelRef.current?.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+      'input, select, textarea').forEach((el, i) => {
+      const type = (el as HTMLInputElement).type;
+      if (type === 'search' || type === 'hidden' || type === 'file') return;
+      if (el.dataset.dirtyIgnore !== undefined) return;
+      const key = el.id || el.name || `field-${i}`;
+      m.set(key, type === 'checkbox' || type === 'radio'
+        ? String((el as HTMLInputElement).checked) : el.value);
+    });
+    return m;
+  };
+  const computeDirty = () => {
+    if (!guardUnsaved || !snapshotRef.current) return false;
+    const now = fieldValues();
+    for (const [k, v] of now) if (snapshotRef.current.get(k) !== v) return true;
+    for (const k of snapshotRef.current.keys()) if (!now.has(k)) return true;
+    return false;
+  };
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const confirmRef = useRef(false);
   const keepBtnRef = useRef<HTMLButtonElement>(null);
-  const markDirty = () => { if (guardUnsaved && !dirtyRef.current) { dirtyRef.current = true; setDirty(true); } };
+  const markDirty = () => { const d = computeDirty(); dirtyRef.current = d; setDirty(d); };
   const attemptClose = () => {
     if (busyRef.current) return;
+    dirtyRef.current = computeDirty(); setDirty(dirtyRef.current);
     if (guardUnsaved && dirtyRef.current) { confirmRef.current = true; setConfirmDiscard(true); }
     else closeRef.current();
   };
@@ -203,6 +227,7 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const panel = panelRef.current;
+    if (guardUnsaved) snapshotRef.current = fieldValues();
     const focusables = () => Array.from(panel?.querySelectorAll<HTMLElement>(
       'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])') || [])
       .filter((el) => el.offsetParent !== null || el === document.activeElement);
@@ -210,7 +235,11 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
     const field = panel?.querySelector<HTMLElement>(
       'input:not([disabled]):not([type="checkbox"]), textarea:not([disabled]), select:not([disabled])');
     const primary = panel?.querySelector<HTMLElement>('.modal-actions button:not(.ghost):not([disabled])');
-    (variant === 'danger' ? safe || field : field || primary || safe || focusables()[0])?.focus();
+    // Touch devices: focusing a text field pops the keyboard over the
+    // sheet before the user has read it — focus the panel instead.
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches;
+    (variant === 'danger' ? safe || panel
+      : coarse ? panel : field || primary || safe || focusables()[0])?.focus();
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     function onKey(e: KeyboardEvent) {
@@ -245,7 +274,7 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
   return createPortal(
     <div className="modal-overlay"
       onMouseDown={(e) => { if (e.target === e.currentTarget) attemptClose(); }}>
-      <div ref={panelRef} className={`modal-sheet modal-${size} modal-variant-${variant}`}
+      <div ref={panelRef} tabIndex={-1} className={`modal-sheet modal-${size} modal-variant-${variant}`}
         role={variant === 'danger' ? 'alertdialog' : 'dialog'} aria-modal="true" aria-busy={!!busy} data-dirty={dirty || undefined}
         aria-labelledby={titleId} aria-describedby={description ? descId : undefined}>
         <div className="modal-head"
@@ -272,6 +301,7 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
             // Footer Cancel/Keep/Go-back is a close path too: guard it the
             // same way instead of letting each screen bypass the check.
             const btn = (e.target as HTMLElement).closest('.modal-actions .ghost');
+            dirtyRef.current = computeDirty();
             if (btn && guardUnsaved && dirtyRef.current && !busyRef.current) {
               e.preventDefault(); e.stopPropagation();
               confirmRef.current = true; setConfirmDiscard(true);
@@ -297,10 +327,15 @@ function Modal({ title, description, onClose, busy, children, variant = 'default
     </div>, document.body);
 }
 
-function FieldError(_props: { id: string; message: string }) {
-  // Toast-only validation: submit handlers toast the message; field keeps
-  // aria-invalid styling. No inline error text anywhere.
-  return null;
+function FieldError({ id, message }: { id: string; message: string }) {
+  // Toast-only validation (Karuna): the visible message is the toaster;
+  // this sr-only node exists so aria-describedby points at real text.
+  // Documented inline exceptions (persistent data, not transient errors):
+  // suspended-account banner, per-message send error, import row errors,
+  // template rejection reason, unverified-rates warning, booking-off
+  // notice, campaign send-block reason. Everything else toasts.
+  if (!message) return null;
+  return <span id={id} className="sr-only">{message}</span>;
 }
 
 /** Plain-language empty state: what this screen is for + the next step. */
@@ -415,6 +450,51 @@ function ToastViewport() {
     </div>
   );
 }
+/** Portal tooltip (U6): one fixed-position node on document.body, so
+ *  overflow ancestors (tables, inbox panes, sticky bars) can never clip
+ *  it. Driven by data-tooltip on hover/focus; aria-label stays the
+ *  accessible name. Hidden on scroll/resize/Escape. */
+function TooltipLayer() {
+  const [tip, setTip] = useState<{ text: string; x: number; y: number; below: boolean } | null>(null);
+  useEffect(() => {
+    const show = (e: Event) => {
+      const el = (e.target as HTMLElement).closest?.('[data-tooltip]') as HTMLElement | null;
+      const text = el?.dataset.tooltip?.trim();
+      if (!el || !text || el.hasAttribute('disabled')) { setTip(null); return; }
+      const r = el.getBoundingClientRect();
+      const below = r.top < 96;
+      setTip({ text, below,
+        x: Math.min(Math.max(r.left + r.width / 2, 84), window.innerWidth - 84),
+        y: below ? r.bottom + 8 : r.top - 8 });
+    };
+    const hide = () => setTip(null);
+    document.addEventListener('mouseover', show);
+    document.addEventListener('focusin', show);
+    document.addEventListener('mouseout', hide);
+    document.addEventListener('focusout', hide);
+    document.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') hide(); };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mouseover', show);
+      document.removeEventListener('focusin', show);
+      document.removeEventListener('mouseout', hide);
+      document.removeEventListener('focusout', hide);
+      document.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, []);
+  if (!tip) return null;
+  return createPortal(
+    <div className="portal-tooltip" role="tooltip"
+      style={{ left: tip.x, top: tip.y,
+        transform: tip.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)' }}>
+      {tip.text}
+    </div>, document.body);
+}
+
 /** Drop-in replacement for `useState('')` status messages: every non-empty
  *  message also becomes a toast (kind inferred), state kept for inline
  *  contexts that still need it (e.g. load-error banners). */
@@ -431,6 +511,14 @@ function validationToast(message: string, fieldId: string) {
   const el = document.getElementById(fieldId);
   el?.focus();
   el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+/** Roving tabindex for tablists: arrows move + select (U18). */
+function tabListKeys(e: { key: string; currentTarget: HTMLElement; preventDefault: () => void }) {
+  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+  const tabs = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+  const i = tabs.indexOf(document.activeElement as HTMLElement);
+  const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+  if (next) { e.preventDefault(); next.focus(); next.click(); }
 }
 function useMsgToast(): [string, (m: string) => void] {
   const [msg, setMsgState] = useState('');
@@ -499,9 +587,21 @@ function SkeletonRows({ count = 3 }: { count?: number }) {
   );
 }
 
-const rs = (paise: number) => `₹${(paise / 100).toFixed(2)}`;
-const fmtWhen = (iso?: string | null) =>
-  iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—';
+const rs = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** One IST date/time format everywhere (U10): en-IN, Asia/Kolkata, year. */
+const fmtDate = (iso?: string | null) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-IN',
+    { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' });
+};
+const fmtDateTime = (iso?: string | null) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('en-IN',
+    { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+};
+const fmtWhen = fmtDateTime;
 /** draft -> Draft, pending_verification -> Pending verification */
 const humanStatus = (v?: string | null) =>
   v ? v.replace(/[_.]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^./, (c) => c.toUpperCase()) : '—';
@@ -556,6 +656,28 @@ function EstimateNote({ verified, warning }: { verified?: boolean; warning?: str
     confirm current Meta India pricing before billing clients.</>}
     {warning && <> {warning}</>}</p>;
 }
+/** Inbox template cost line (U4): same honesty as Campaigns — rate,
+ *  wallet balance and shortfall before sending. Wallet is admin-only,
+ *  so agents get the estimate note + server-check wording, no numbers
+ *  invented. */
+function TemplateCostNote({ tpl, wallet, isAdmin }: {
+  tpl?: Template | null; wallet: WalletView | null; isAdmin: boolean;
+}) {
+  if (!tpl) return null;
+  const milli = wallet?.metaRatesMilliPaise?.[tpl.category];
+  const paise = wallet?.metaRatesPaise?.[tpl.category];
+  const unit = milli !== undefined ? Math.round(milli / 1000) : paise;
+  return (<div className="estimate-box" aria-live="polite">
+    {wallet && unit !== undefined
+      ? <p>Estimated Meta charge (ex-GST): <strong>{milli !== undefined ? milliP(milli) : rs(unit)}/message</strong>
+          {' '}({humanStatus(tpl.category)}) · wallet {rs(wallet.balancePaise)}
+          {wallet.balancePaise >= unit ? ' (sufficient)' : ` — SHORT by ${rs(unit - wallet.balancePaise)}, top up in Billing`}</p>
+      : <p>{isAdmin
+          ? 'Meta rate/wallet not loaded yet — the server checks the wallet before sending and blocks if it is short.'
+          : 'This template debits the project wallet at the Meta rate. The server checks the balance before sending; ask your owner/admin for the balance.'}</p>}
+    <EstimateNote verified={wallet?.metaRatesVerified} />
+  </div>);
+}
 /** Exact milli-paise rate as paise, e.g. 86310 -> "86.31p". */
 const milliP = (milli: number) => `${(milli / 1000).toFixed(2).replace(/\.?0+$/, '')}p`;
 const gstEstimatePaise = (paise: number) => Math.round(paise * 0.18);
@@ -571,8 +693,7 @@ const istAddDays = (yyyyMmDd: string, days: number) => {
 };
 const istDateKey = (iso: string) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(iso));
-const fmtIst = (iso?: string | null) => iso ? new Date(iso).toLocaleString('en-IN',
-  { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '—';
+const fmtIst = fmtDateTime;
 function TagChips({ tags, active, onPick, allLabel }: {
   tags: Array<[string, number]>; active: string; onPick: (t: string) => void; allLabel: string;
 }) {
@@ -620,6 +741,15 @@ export default function App() {
   const [userMenu, setUserMenu] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [logoutOpen, setLogoutOpen] = useState(false);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const opener = document.activeElement as HTMLElement | null;
+    document.querySelector<HTMLElement>('.more-sheet .modal-close')?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMoreOpen(false); };
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('keydown', onKey); opener?.focus?.(); };
+  }, [moreOpen]);
 
   async function loadShell() {
     setShellLoading(true); setShellError('');
@@ -757,8 +887,8 @@ export default function App() {
     });
   }, [bootstrapping]);
 
-  if (!token) return (<><WakingBanner /><ToastViewport /><AuthScreen onAuthed={() => setToken(getAccessToken())} /></>);
-  if (bootstrapping) return (<><WakingBanner /><ToastViewport />
+  if (!token) return (<><WakingBanner /><ToastViewport /><TooltipLayer /><AuthScreen onAuthed={() => setToken(getAccessToken())} /></>);
+  if (bootstrapping) return (<><WakingBanner /><ToastViewport /><TooltipLayer />
     <main className="login"><h1>Akspira WhatsApp</h1>
       <p role="status" aria-live="polite">Checking your session…</p>
     </main></>);
@@ -776,7 +906,7 @@ export default function App() {
   }
   async function createProject() {
     const name = projectName.trim();
-    if (name.length < 2) { setProjectError('Enter a business name (at least 2 characters).'); return; }
+    if (name.length < 2) { setProjectError('Enter a business name (at least 2 characters).'); document.getElementById('new-project-name')?.focus(); return; }
     setProjectBusy(true); setProjectError('');
     try {
       const created = await api<Project>('/projects', { method: 'POST', body: { name } });
@@ -802,6 +932,7 @@ export default function App() {
   return (<>
     <WakingBanner />
     <ToastViewport />
+    <TooltipLayer />
     <div className="shell">
       <a className="skip-link" href={`#/${effectiveRoute}`}
         onClick={(e) => { e.preventDefault(); document.getElementById('main-content')?.focus(); }}>Skip to content</a>
@@ -842,7 +973,7 @@ export default function App() {
             <button type="button" className="side-foot-btn" title="Help" aria-label="Help"
               onClick={() => setHelpOpen(true)}><Icon d={CircleHelp} size={16} /><span>Help</span></button>
             <button type="button" className="side-foot-btn danger" title="Logout" aria-label="Logout"
-              onClick={async () => { await logout(); setToken(null); setMe(null); }}>
+              onClick={() => setLogoutOpen(true)}>
               <Icon d={LogOut} size={16} /><span>Logout</span></button>
           </div>
           <p className="side-version">Akspira WhatsApp · v0.6.0</p>
@@ -879,12 +1010,13 @@ export default function App() {
             <div className="cmd-menu" id="cmd-menu" role="listbox" aria-label="Sections">
               {cmdMatches.length === 0 && <p className="cmd-empty">No section matches “{cmd}”.</p>}
               {cmdMatches.map((r, i) => (
-                <button key={r} id={`cmd-${r}`} type="button" role="option" aria-selected={i === cmdIdx}
+                <div key={r} id={`cmd-${r}`} role="option" aria-selected={i === cmdIdx}
+                  className="cmd-option"
                   onMouseEnter={() => setCmdIdx(i)}
                   onMouseDown={(e) => { e.preventDefault(); go(r); setCmd(''); setCmdOpen(false); }}>
                   <Icon d={NAV_META[r].icon} size={15} /> {NAV_META[r].label}
                   <small>{NAV_META[r].group}</small>
-                </button>
+                </div>
               ))}
             </div>
           )}
@@ -922,7 +1054,7 @@ export default function App() {
                 <button type="button" role="menuitem" onClick={() => { setUserMenu(false); go('settings'); }}>Settings</button>
                 {isAdmin && <button type="button" role="menuitem" onClick={() => { setUserMenu(false); go('billing'); }}>Billing & wallet</button>}
                 <hr />
-                <button type="button" role="menuitem" className="menu-danger" onClick={async () => { await logout(); setToken(null); setMe(null); }}>Logout</button>
+                <button type="button" role="menuitem" className="menu-danger" onClick={() => { setUserMenu(false); setLogoutOpen(true); }}>Logout</button>
               </div>
             )}
           </div>
@@ -931,7 +1063,7 @@ export default function App() {
       <main className="page" id="main-content" tabIndex={-1} key={project?.id || 'none'}>
         <ErrorBanner message={shellError} onRetry={() => void loadShell()} />
         {suspendedMsg && (
-          <div className="error error-banner suspended-banner" role="alert">
+          <div className="error error-banner suspended-banner persistent-notice" role="alert">
             <span>⚠ {suspendedMsg}</span>
             {isAdmin
               ? <button type="button" className="mini" onClick={() => go('billing')}>Open Billing to renew</button>
@@ -1004,7 +1136,7 @@ export default function App() {
               </button>
             </div>
             <button type="button" className="ghost more-logout"
-              onClick={async () => { setMoreOpen(false); await logout(); setToken(null); setMe(null); }}>
+              onClick={() => { setMoreOpen(false); setLogoutOpen(true); }}>
               Logout</button>
           </div>
         </div>
@@ -1023,6 +1155,15 @@ export default function App() {
           </div>
         </Modal>
       )}
+      {logoutOpen && (
+        <Modal variant="warning" size="sm" title="Log out of Akspira WhatsApp?"
+          description="You will need your email and password to log in again. Nothing is deleted — chats, bookings and wallet stay as they are."
+          onClose={() => setLogoutOpen(false)}>
+          <div className="modal-actions">
+            <button type="button" className="ghost" onClick={() => setLogoutOpen(false)}>Stay logged in</button>
+            <button type="button" onClick={async () => { setLogoutOpen(false); await logout(); setToken(null); setMe(null); }}>Log out</button>
+          </div>
+        </Modal>)}
       {projectModal && (
         <Modal guardUnsaved icon={Plus} title="New project" busy={projectBusy}
           description="One project per business / WhatsApp number. You can configure services, prices and timings after creating it."
@@ -1037,7 +1178,7 @@ export default function App() {
             <div className="modal-actions">
               <button type="button" className="ghost" disabled={projectBusy}
                 onClick={() => setProjectModal(false)}>Cancel</button>
-              <button type="submit" disabled={projectBusy || projectName.trim().length < 2}>
+              <button type="submit" disabled={projectBusy} aria-disabled={projectName.trim().length < 2}>
                 {projectBusy ? 'Creating…' : 'Create project'}
               </button>
             </div>
@@ -1116,12 +1257,12 @@ function RootPage() {
               <td data-label="Plan">{t.plan}</td>
               <td data-label="Status"><Pill tone={statusTone(t.subscriptionStatus)}>{t.subscriptionStatus}</Pill></td>
               <td data-label="Users">{t.users}</td><td data-label="Projects">{t.projects}</td>
-              <td data-label="Created">{new Date(t.createdAt).toLocaleDateString('en-IN')}</td>
+              <td data-label="Created">{fmtDate(t.createdAt)}</td>
             </tr>))}
           </DataTable>}
     </div>
     {decision && (
-      <Modal variant={decision.action === 'reject' ? 'danger' : 'default'} size="sm"
+      <Modal guardUnsaved variant={decision.action === 'reject' ? 'danger' : 'default'} size="sm"
         title={`${decision.action === 'approve' ? 'Approve' : 'Reject'} plan change — ${decision.req.tenantName}`}
         description={`${humanStatus(decision.req.currentPlan)} → ${humanStatus(decision.req.requestedPlan)} (${decision.req.direction}), requested by ${decision.req.requestedBy}. ${decision.action === 'approve' ? 'Approval applies the new plan immediately — confirm payment/terms are verified first.' : 'The client keeps their current plan.'}`}
         busy={!!deciding} onClose={() => setDecision(null)}>
@@ -1151,29 +1292,37 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
   const [showPw, setShowPw] = useState(false);
   const [showClaim, setShowClaim] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [invalidField, setInvalidField] = useState('');
   // Toast-only: every auth error/notice is a toaster, never inline.
-  const setError = (m: string) => { if (m) toast.error(m, { title: 'Please check' }); };
+  // Validation also focuses the field and marks it aria-invalid.
+  const setError = (m: string, fieldId = '') => {
+    if (!m) return;
+    setInvalidField(fieldId);
+    if (fieldId) validationToast(m, fieldId);
+    else toast.error(m, { title: 'Please check' });
+  };
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => {
+    setInvalidField('');
     if (k === 'email') { setShowClaim(false); setForm((f) => ({ ...f, claimCode: '' })); }
     setForm((f) => ({ ...f, [k]: e.target.value }));
   };
 
   async function submit() {
     const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim());
-    if (mode === 'register' && form.tenantName.trim().length < 2) { setError('Enter your business name.'); return; }
-    if (mode !== 'reset' && !emailOk) { setError('Enter a valid email address.'); return; }
-    if (mode === 'login' && !form.password) { setError('Enter your password.'); return; }
+    if (mode === 'register' && form.tenantName.trim().length < 2) { setError('Enter your business name.', 'auth-business'); return; }
+    if (mode !== 'reset' && !emailOk) { setError('Enter a valid email address.', 'auth-email'); return; }
+    if (mode === 'login' && !form.password) { setError('Enter your password.', 'auth-password'); return; }
     if (mode === 'register' && form.password.length < 8) {
-      setError('Password must be at least 8 characters.'); return;
+      setError('Password must be at least 8 characters.', 'auth-password'); return;
     }
     if ((mode === 'reset' || mode === 'invite') && form.newPassword.length < 8) {
-      setError('New password must be at least 8 characters.'); return;
+      setError('New password must be at least 8 characters.', mode === 'reset' ? 'auth-new-password' : 'auth-set-password'); return;
     }
     if ((mode === 'reset' || mode === 'invite') && !form.token.trim()) {
-      setError(mode === 'invite' ? 'Paste the invite token from your owner/admin.' : 'Open the reset link from your email, or paste the reset token.'); return;
+      setError(mode === 'invite' ? 'Paste the invite token from your owner/admin.' : 'Open the reset link from your email, or paste the reset token.', mode === 'invite' ? 'auth-invite-token' : 'auth-token'); return;
     }
     if (mode === 'register' && showClaim && !form.claimCode.trim()) {
-      setError('Enter the owner claim code (the PLATFORM_OWNER_CLAIM_CODE value set in server settings), then tap Create account again.'); return;
+      setError('Enter the owner claim code given by Akspira support, then tap Create account again.', 'auth-claim'); return;
     }
     setBusy(true);
     try {
@@ -1233,7 +1382,7 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
     <div className="auth-wrap">
       <div className="auth-brand" aria-hidden="true">
         <img src="/favicon.svg" alt="" width="52" height="52" style={{ borderRadius: 13 }} />
-        <h1>Reply, booking, reminder and review — on WhatsApp.</h1>
+        <p className="auth-brand-title">Reply, booking, reminder and review — on WhatsApp.</p>
         <p>Akspira WhatsApp helps Chennai local businesses answer customers,
           take bookings and bring them back, in Tamil-first flows.</p>
         <ul>
@@ -1249,30 +1398,30 @@ function AuthScreen({ onAuthed }: { onAuthed: () => void }) {
       <p>{sub}</p>
       <form className="auth-form" noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         {mode === 'register' && <><label htmlFor="auth-business">Business name</label>
-          <input id="auth-business" autoComplete="organization" placeholder="e.g. Sri Dental Care" value={form.tenantName} onChange={set('tenantName')} /></>}
+          <input id="auth-business" aria-invalid={invalidField === 'auth-business'} autoComplete="organization" placeholder="e.g. Sri Dental Care" value={form.tenantName} onChange={set('tenantName')} /></>}
         {mode !== 'reset' && <><label htmlFor="auth-email">Email</label>
-          <input id="auth-email" autoComplete="email" placeholder="you@business.in" type="email" inputMode="email" value={form.email} onChange={set('email')} /></>}
+          <input id="auth-email" aria-invalid={invalidField === 'auth-email'} autoComplete="email" placeholder="you@business.in" type="email" inputMode="email" value={form.email} onChange={set('email')} /></>}
         {(mode === 'login' || mode === 'register') && <><label htmlFor="auth-password">Password</label>
           <span className="pw-wrap">
-            <input id="auth-password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder={mode === 'register' ? 'Minimum 8 characters' : 'Your password'} type={showPw ? 'text' : 'password'} value={form.password}
+            <input id="auth-password" aria-invalid={invalidField === 'auth-password'} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} placeholder={mode === 'register' ? 'Minimum 8 characters' : 'Your password'} type={showPw ? 'text' : 'password'} value={form.password}
               onChange={set('password')} />
             <button type="button" className="pw-toggle" aria-pressed={showPw}
               onClick={() => setShowPw((v) => !v)}>{showPw ? 'Hide' : 'Show'}</button>
           </span></>}
         {mode === 'register' && showClaim && <><label htmlFor="auth-claim">Owner claim code</label>
-          <input id="auth-claim" autoComplete="off" type="password" autoFocus placeholder="Paste owner claim code" value={form.claimCode} onChange={set('claimCode')} />
-          <p className="muted">This is the reserved platform-owner email. Paste the PLATFORM_OWNER_CLAIM_CODE from the server .env (Oracle VM), then tap Create account again. Your password above stays as typed.</p></>}
+          <input id="auth-claim" aria-invalid={invalidField === 'auth-claim'} autoComplete="off" type="password" autoFocus placeholder="Paste owner claim code" value={form.claimCode} onChange={set('claimCode')} />
+          <p className="muted">This is the reserved platform-owner email. Paste the owner claim code given by Akspira support, then tap Create account again. Your password above stays as typed.</p></>}
         {mode === 'reset' && <>
           <label htmlFor="auth-token">Reset token</label>
-          <input id="auth-token" autoComplete="one-time-code" placeholder="Reset token from email" value={form.token} onChange={set('token')} />
+          <input id="auth-token" aria-invalid={invalidField === 'auth-token'} autoComplete="one-time-code" placeholder="Reset token from email" value={form.token} onChange={set('token')} />
           <label htmlFor="auth-new-password">New password</label>
-          <input id="auth-new-password" autoComplete="new-password" placeholder="Minimum 8 characters" type="password" value={form.newPassword} onChange={set('newPassword')} />
+          <input id="auth-new-password" aria-invalid={invalidField === 'auth-new-password'} autoComplete="new-password" placeholder="Minimum 8 characters" type="password" value={form.newPassword} onChange={set('newPassword')} />
         </>}
         {mode === 'invite' && <>
           <label htmlFor="auth-invite-token">Invite token</label>
-          <input id="auth-invite-token" autoComplete="one-time-code" placeholder="Invite token from your workspace owner" value={form.token} onChange={set('token')} />
+          <input id="auth-invite-token" aria-invalid={invalidField === 'auth-invite-token'} autoComplete="one-time-code" placeholder="Invite token from your workspace owner" value={form.token} onChange={set('token')} />
           <label htmlFor="auth-set-password">Set password</label>
-          <input id="auth-set-password" autoComplete="new-password" placeholder="Minimum 8 characters" type="password" value={form.newPassword} onChange={set('newPassword')} />
+          <input id="auth-set-password" aria-invalid={invalidField === 'auth-set-password'} autoComplete="new-password" placeholder="Minimum 8 characters" type="password" value={form.newPassword} onChange={set('newPassword')} />
         </>}
         <button type="submit" disabled={busy}>
           {busy ? 'Please wait…' : mode === 'login' ? 'Login' : mode === 'register' ? 'Create account' : mode === 'forgot' ? 'Send reset link' : mode === 'invite' ? 'Accept invite & log in' : 'Reset password'}
@@ -1531,7 +1680,7 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
           const steps = apiSteps
             ? apiSteps.map((step) => ({ key: step.key, done: step.done, label: step.label + (!step.required ? ' (optional)' : ''),
                 hint: (step.done ? step.detail : (step.nextAction || step.detail))
-                  .replace(/balance (\d+) paise/, (_m, n) => `balance ₹${(Number(n) / 100).toFixed(2)}`),
+                  .replace(/balance (\d+) paise/, (_m, n) => `balance ${rs(Number(n))}`),
                 action: !step.done && stepRoute[step.key]
                   ? <button className="mini ghost" onClick={() => go(stepRoute[step.key])}>Open</button> : null }))
             : agentSteps.map((step) => ({ key: step.label, done: step.done, label: step.label, hint: step.hint, action: step.action }));
@@ -1587,7 +1736,6 @@ function DashboardPage({ project, go, isAdmin, isOwner, onCreateProject }: {
     </>)}
     {isAdmin && <AttentionPanel alerts={data?.billingAlerts || []} />}
     {isOwner && project && <DemoSeedPanel compact project={project} onLoaded={() => { reload(); setExtraNonce((n) => n + 1); }} />}
-    {false && isAdmin && <p className="muted">Packages: Starter ₹2,500 reply only · Growth ₹4,999 booking/reminder/review · Premium ₹7,999 repeat sales. Meta message charges are separate, at Meta actuals with no Akspira markup, and come from your wallet.</p>}
   </>);
 }
 function Card({ label, value, hint, onClick, tone }: { label: string; value?: number | string; hint?: string; onClick?: () => void; tone?: 'alert' | 'warn' }) {
@@ -1614,6 +1762,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   const [live, setLive] = useState(true);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [templates, setTemplates] = useState<Template[]>([]);
+  const [inboxWallet, setInboxWallet] = useState<WalletView | null>(null);
   const [settings, setSettings] = useState<ProjectSettings | null>(null);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -1666,6 +1815,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   const [ncParams, setNcParams] = useState<string[]>([]);
   const [ncBusy, setNcBusy] = useState(false);
   const [ncLoading, setNcLoading] = useState(false);
+  const ncSeq = useRef(0);
 
   async function loadList() {
     // Wave3: search/filter on the server (search matches name, number, or
@@ -1688,7 +1838,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     setListError('');
     setUpdatedAt(new Date());
     // Filtered rows must not shrink the global unread badge.
-    if (!debouncedSearch && triage === 'all') {
+    if (!debouncedSearch && triage === 'all' && filter === 'all') {
       onUnread(rows.reduce((n, c) => n + c.unreadCount, 0));
     }
     return rows;
@@ -1707,7 +1857,10 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
         t.status === 'approved' && (!projectId || t.projectId === projectId))))
       .catch(() => {});
     if (projectId) api<ProjectSettings>(`/projects/${projectId}/settings`).then(setSettings).catch(() => setSettings(null));
-  }, [projectId]);
+    // Wallet/rates for template cost preview — admin-only endpoint.
+    if (isAdmin && projectId) api<WalletView>(`/wallet?projectId=${projectId}`).then(setInboxWallet).catch(() => setInboxWallet(null));
+    else setInboxWallet(null);
+  }, [projectId, isAdmin]);
   useEffect(() => {
     if (!projectId) { setServerReplies(null); return; }
     let cancelled = false;
@@ -1846,7 +1999,9 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     replyRef.current?.focus();
   }
   async function saveCustom() {
-    if (!newReply.label.trim() || !newReply.text.trim() || replyBusy) return;
+    if (replyBusy) return;
+    if (!newReply.label.trim()) { validationToast('Give the saved reply a short label, e.g. Offer.', 'saved-reply-label'); return; }
+    if (!newReply.text.trim()) { validationToast('Type the reply text staff will insert.', 'saved-reply-text'); return; }
     const label = newReply.label.trim().slice(0, 40);
     const text = newReply.text.trim();
     // Server first (team-shared). Only if the API is unreachable do we
@@ -1879,6 +2034,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   }
   async function saveEditedReply() {
     if (!editingReply || replyBusy) return;
+    if (!editingReply.label.trim()) { validationToast('Give the saved reply a short label.', 'edit-reply-label'); return; }
+    if (!editingReply.body.trim()) { validationToast('Type the reply text staff will insert.', 'edit-reply-body'); return; }
     setReplyBusy(true);
     try {
       const updated = await api<SavedReply>(`/saved-replies/${editingReply.id}`, {
@@ -1901,7 +2058,6 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     } catch (e) { setMsg(e instanceof Error ? e.message : 'Could not delete that reply.'); }
     finally { setReplyBusy(false); }
   }
-  const needle = debouncedSearch.toLowerCase();
   const triageOk = (c: Conversation) => {
     switch (triage) {
       case 'unread': return c.unreadCount > 0;
@@ -1914,7 +2070,6 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
       default: return true;
     }
   };
-  void needle;
   const visibleConvs = convs.filter((c) => triageOk(c));
   const sendReply = () => conv && reply.trim() && act(async () => {
     await api(`/conversations/${conv.id}/reply`, { method: 'POST', body: { body: reply } });
@@ -1938,16 +2093,26 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
   }
   useEffect(() => {
     if (!newConvOpen) return;
+    const seq = ++ncSeq.current;
     const t = setTimeout(() => {
       const q = new URLSearchParams({ limit: '50' });
       if (projectId) q.set('projectId', projectId);
       if (ncSearch.trim()) q.set('search', ncSearch.trim());
-      api<Contact[]>(`/contacts?${q.toString()}`).then(setNcContacts).catch(() => {});
+      api<Contact[]>(`/contacts?${q.toString()}`)
+        .then((rows) => { if (seq === ncSeq.current) setNcContacts(rows); }).catch(() => {});
     }, 300);
     return () => clearTimeout(t);
   }, [ncSearch, newConvOpen, projectId]);
   async function sendNewConv() {
-    if (!ncOk || ncBusy) return;
+    if (ncBusy) return;
+    if (!ncContact) { validationToast('Pick a contact first.', 'nc-contact-search'); return; }
+    if (!ncContact.optedIn) { toast.error('This contact opted out (STOP) — pick another contact.', { title: 'Please check' }); return; }
+    if (!ncTpl) { validationToast('Choose an approved template.', 'nc-template'); return; }
+    if (!ncOk) {
+      const i = ncLabels.findIndex((_, j) => !(ncParams[j] || '').trim());
+      validationToast(`Fill in {{${i + 1}}} ${ncLabels[i] || ''} — empty values reach the customer as blanks.`, `nc-param-${i}`);
+      return;
+    }
     setNcBusy(true);
     try {
       const r = await api<{ message?: { conversationId?: string } }>('/messages/template', {
@@ -1956,6 +2121,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           params: ncLabels.map((_, i) => (ncParams[i] || '').trim()) },
       });
       setNewConvOpen(false);
+      notifyWalletChanged();
+      if (isAdmin && projectId) api<WalletView>(`/wallet?projectId=${projectId}`).then(setInboxWallet).catch(() => {});
       setMsg('Template sent. Conversation opened in Inbox.');
       await loadList().catch(() => {});
       if (r.message?.conversationId) await open(r.message.conversationId);
@@ -1981,12 +2148,28 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     autoOpenedRef.current = key;
     void open(visibleConvs[0].id, { markRead: false });
   }, [visibleConvs, selected, listLoading, projectId, filter, triage, debouncedSearch]); // eslint-disable-line
-  useEffect(() => {
-    // Thread pane is the scroller (chat flows inside it); land on the
-    // latest message with the sticky composer visible.
+  const nearBottomRef = useRef(true);
+  const lastThreadRef = useRef<{ id: string | null; count: number }>({ id: null, count: 0 });
+  const [newBelow, setNewBelow] = useState(0);
+  const scrollToLatest = () => {
     const pane = paneRef.current; const chat = chatRef.current;
     if (pane && chat) pane.scrollTop = chat.offsetTop + chat.scrollHeight;
-  }, [thread?.messages.length, selected]);
+    nearBottomRef.current = true; setNewBelow(0);
+  };
+  useEffect(() => {
+    // Thread pane is the scroller. Land on latest when opening a chat,
+    // when already near the bottom, or after our own send — never yank
+    // someone reading history on a poll; show a "N new" pill instead.
+    const count = thread?.messages.length || 0;
+    const prev = lastThreadRef.current;
+    const switched = prev.id !== selected;
+    const grew = !switched && count > prev.count;
+    const lastOut = thread?.messages[count - 1]?.direction === 'out';
+    lastThreadRef.current = { id: selected, count };
+    if (switched) { nearBottomRef.current = true; setNewBelow(0); scrollToLatest(); }
+    else if (grew && (nearBottomRef.current || lastOut)) scrollToLatest();
+    else if (grew) setNewBelow((n) => n + (count - prev.count));
+  }, [thread?.messages.length, selected]); // eslint-disable-line
 
   const listTime = (iso?: string | null) => {
     if (!iso) return '';
@@ -2029,9 +2212,9 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
               <p className="muted">No contacts found. <button type="button" className="link strong"
                 onClick={() => { setNewConvOpen(false); onGoContacts(); }}>Add contact</button> first, then come back.</p>)
             : (
-              <div className="nc-contact-list" role="listbox" aria-label="Choose contact">
+              <div className="nc-contact-list" role="group" aria-label="Choose contact">
                 {ncContacts.map((c) => (
-                  <button key={c.id} type="button" role="option" aria-selected={ncContactId === c.id}
+                  <button key={c.id} type="button" aria-pressed={ncContactId === c.id}
                     className={`nc-contact-row ${ncContactId === c.id ? 'active' : ''}`}
                     onClick={() => setNcContactId(c.id)}>
                     <Avatar name={c.name || c.waId} size="sm" />
@@ -2040,6 +2223,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                     {ncContactId === c.id && <Icon d={Check} size={16} />}
                   </button>))}
               </div>)}
+          {ncContacts.length >= 50 && (
+            <p className="muted">Showing the first 50 contacts — search by name or number to narrow the list.</p>)}
           {ncContact && !ncContact.optedIn && (
             <p className="muted">This contact opted out — template cannot be sent. Pick another contact.</p>)}
           <label htmlFor="nc-template">Approved template</label>
@@ -2059,11 +2244,12 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                   onChange={(e) => { const v = [...ncParams]; v[i] = e.target.value; setNcParams(v); }} />
               </div>))}
             <TemplateBubble body={ncTpl.body} values={ncParams} labels={ncLabels} />
+            <TemplateCostNote tpl={ncTpl} wallet={inboxWallet} isAdmin={isAdmin} />
           </>}
           <div className="modal-actions">
             <button type="button" className="ghost" disabled={ncBusy}
               onClick={() => setNewConvOpen(false)}>Cancel</button>
-            <button type="submit" disabled={!ncOk || ncBusy}>
+            <button type="submit" disabled={ncBusy} aria-disabled={!ncOk}>
               {ncBusy ? 'Sending…' : 'Send template'}</button>
           </div>
         </form>
@@ -2072,7 +2258,11 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
     <section className="inbox-master" aria-label="Conversation list">
       <div className="inbox-tools">
         <div className="inbox-master-head">
-          <h2>Inbox{unreadTotal > 0 && <span className="badge">{unreadTotal}</span>}</h2>
+          <h2>Inbox{unreadTotal > 0 && <span className="badge"
+            title={(filter !== 'all' || triage !== 'all' || debouncedSearch)
+              ? `${unreadTotal} unread in this view (filter/search applied)` : `${unreadTotal} unread`}
+            aria-label={(filter !== 'all' || triage !== 'all' || debouncedSearch)
+              ? `${unreadTotal} unread in this view` : `${unreadTotal} unread`}>{unreadTotal}</span>}</h2>
           <span className="muted inbox-count">{visibleConvs.length} chats</span>
           <span className="inbox-head-actions">
             <IconBtn icon="plus" label="New conversation" tone="primary"
@@ -2082,7 +2272,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                 ? `Live updates on${updatedAt ? ` · updated ${updatedAt.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}` : ''} — tap to pause`
                 : 'Live updates off — tap to resume'}
               onClick={() => setLive(!live)}>{live ? 'Live' : 'Paused'}</button>
-            <IconBtn icon="refresh" label="Refresh conversations" onClick={() => loadList().catch((e) => setListError(e.message))} />
+            <IconBtn icon="refresh" label="Refresh conversations" busy={listLoading}
+              onClick={() => { setListLoading(true); loadList().catch((e) => setListError(e.message)).finally(() => setListLoading(false)); }} />
           </span>
         </div>
         <div className="inbox-search">
@@ -2113,7 +2304,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           </select>
         </div>
       </div>
-      <div className="thread-list" role="list" aria-label="Conversations"
+      <div className="thread-list" aria-label="Conversations"
         onKeyDown={(e) => {
           if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
           const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('.thread-row')];
@@ -2123,7 +2314,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
         }}>
         {listLoading && convs.length === 0 && <SkeletonRows count={4} />}
         {visibleConvs.map((c) => (
-          <button key={c.id} role="listitem" aria-current={selected === c.id || undefined}
+          <button key={c.id} type="button" aria-current={selected === c.id || undefined}
             aria-label={`${c.contactName || `+${c.contactWaId || ''}`}${c.unreadCount > 0 ? `, ${c.unreadCount} unread` : ''}${drafts[c.id]?.trim() ? ', draft saved' : ''}`}
             className={`thread-row ${selected === c.id ? 'active' : ''} ${c.unreadCount > 0 ? 'unread' : ''}`} onClick={() => open(c.id)}>
             <Avatar name={c.contactName || c.contactWaId} size="lg" />
@@ -2158,9 +2349,6 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
         {convs.length >= listLimit && (
           <div className="inbox-load-more">
             <span className="muted">Showing {visibleConvs.length} chats</span>
-            <label>Per page <select value={listLimit} aria-label="Chats per page"
-              onChange={(e) => setListLimit(Number(e.target.value))}>
-              {[25, 50, 100].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
             <button type="button" className="mini ghost" onClick={() => setListLimit((n) => n + 25)}>Load more</button>
           </div>)}
         {!listLoading && visibleConvs.length === 0 && (debouncedSearch || triage !== 'all') && (
@@ -2171,7 +2359,12 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           </EmptyState>)}
       </div>
     </section>
-    <section className="thread-pane" ref={paneRef} aria-label="Conversation detail">
+    <section className="thread-pane" ref={paneRef} aria-label="Conversation detail"
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+        if (nearBottomRef.current) setNewBelow(0);
+      }}>
         {!conv && <EmptyState title="Select a conversation">
           Pick a chat on the left to read and reply. Replying pauses the bot
           for that customer so you can handle them personally. Drafts are kept
@@ -2213,7 +2406,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                   <span className="msg-body">{m.body || `(${m.type})`}</span>
                   <span className="msg-meta">{msgTime(m.createdAt)}
                     {m.direction === 'out' && <span className={`msg-ticks ${m.status === 'read' ? 'read' : ''} ${m.status === 'failed' ? 'failed' : ''}`}
-                      title={humanStatus(m.status)} aria-label={humanStatus(m.status)}> {ticks(m.status)}</span>}
+                      title={humanStatus(m.status)}> <span aria-hidden="true">{ticks(m.status)}</span>
+                      <span className="sr-only">{humanStatus(m.status)}</span></span>}
                   </span>
                   {m.errorMessage && <span className="msg-error">{m.errorMessage}</span>}
                 </div>
@@ -2221,6 +2415,9 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
             })}
             {thread?.messages.length === 0 && <p className="muted">No messages yet.</p>}
           </div>
+          {newBelow > 0 && (
+            <button type="button" className="new-below-pill" onClick={scrollToLatest}>
+              ↓ {newBelow} new message{newBelow === 1 ? '' : 's'}</button>)}
           <div className="composer-zone">
           <div className="saved-replies" aria-label="Saved replies — tap to insert into draft, not auto-send">
             <span className="saved-label" title="Saved replies — tap inserts into your draft, never auto-sends">
@@ -2233,7 +2430,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
             </div>
             <IconBtn icon="plus" label="Add / manage saved replies" onClick={() => setRepliesOpen(true)} />
             {repliesOpen && (
-              <Modal icon={Zap} size="lg" title="Saved replies" busy={replyBusy}
+              <Modal guardUnsaved icon={Zap} size="lg" title="Saved replies" busy={replyBusy}
                 description="Tap a reply chip to insert it into your draft — never auto-sent. Add new replies for your whole team here."
                 onClose={() => setRepliesOpen(false)}>
                 <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void saveCustom(); }}>
@@ -2282,8 +2479,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                               <div className="modal-actions">
                     <button type="button" className="ghost" disabled={replyBusy}
                       onClick={() => setRepliesOpen(false)}>Cancel</button>
-                    <button type="submit"
-                      disabled={!newReply.label.trim() || !newReply.text.trim() || replyBusy}>
+                    <button type="submit" disabled={replyBusy}
+                      aria-disabled={!newReply.label.trim() || !newReply.text.trim()}>
                       {replyBusy ? 'Saving…' : 'Save reply'}</button>
                   </div>
                 </form>
@@ -2302,8 +2499,8 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                   <div className="modal-actions">
                     <button type="button" className="ghost" disabled={replyBusy}
                       onClick={() => setEditingReply(null)}>Cancel</button>
-                    <button type="submit"
-                      disabled={replyBusy || !editingReply.label.trim() || !editingReply.body.trim()}>
+                    <button type="submit" disabled={replyBusy}
+                      aria-disabled={!editingReply.label.trim() || !editingReply.body.trim()}>
                       {replyBusy ? 'Saving…' : 'Save for team'}</button>
                   </div>
                 </form>
@@ -2336,6 +2533,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
             </div>)}
           <div className="composer-reply">
             <button type="button" className="composer-icon" aria-label="Insert emoji" data-tooltip="Emoji"
+              disabled={!conv.contactOptedIn || !conv.windowOpen || busy}
               aria-pressed={showEmoji} onClick={() => setShowEmoji(!showEmoji)}>
               <Icon d={ACTION_ICONS.smile} size={18} /></button>
             <button type="button" className="composer-icon" aria-label="Send approved template"
@@ -2344,7 +2542,7 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
               <Icon d={ACTION_ICONS.template} size={17} /></button>
             <textarea id="inbox-reply" ref={replyRef} rows={1}
               aria-label={`Reply to ${conv.contactName || `+${conv.contactWaId}`}`}
-              placeholder={!conv.contactOptedIn ? 'Contact opted out — replies blocked' : !conv.windowOpen ? '24-hour window closed — send an approved template below' : 'Type a reply…  Enter to send'}
+              placeholder={!conv.contactOptedIn ? 'Contact opted out — replies blocked' : !conv.windowOpen ? '24-hour window closed — send an approved template' : 'Type a reply… Enter to send, Shift+Enter for new line'}
               value={reply} disabled={!conv.contactOptedIn || !conv.windowOpen || busy}
               onChange={(e) => { setReply(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`; }}
               onKeyDown={(e) => {
@@ -2360,12 +2558,21 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
             <Modal guardUnsaved icon={FileText} size="lg" title="Send approved template" busy={busy}
               description="Works outside the 24-hour window. Fill each value — preview shows exactly what the customer gets."
               onClose={() => setTplOpen(false)}>
-              <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void act(async () => {
+              <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault();
+                if (!conv.contactOptedIn) { toast.error('This contact opted out (STOP) — templates cannot be sent.', { title: 'Please check' }); return; }
+                if (!chosenTpl) { validationToast('Choose an approved template.', 'inbox-template'); return; }
+                if (!tplParamsOk) {
+                  const i = tplLabels.findIndex((_, j) => !(tpl.params[j] || '').trim());
+                  validationToast(`Fill in {{${i + 1}}} ${tplLabels[i] || ''} — empty values reach the customer as blanks.`, `inbox-tpl-param-${i}`);
+                  return;
+                }
+                void act(async () => {
                 await api(`/conversations/${conv.id}/template`, {
                   method: 'POST', body: { templateId: tpl.templateId, params: tplLabels.map((_, i) => (tpl.params[i] || '').trim()) },
                 });
                 setTplDrafts((d) => ({ ...d, [conv.id]: { templateId: '', params: [] } }));
-                setTplOpen(false);
+                setTplOpen(false); notifyWalletChanged();
+                if (isAdmin && projectId) api<WalletView>(`/wallet?projectId=${projectId}`).then(setInboxWallet).catch(() => {});
               }, 'Template sent. Bot paused for this thread.'); }}>
             <div className="field">
               <label htmlFor="inbox-template">Approved template</label>
@@ -2387,12 +2594,13 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
                 </div>
               ))}
               <TemplateBubble body={chosenTpl.body} values={tpl.params} labels={tplLabels} />
+              <TemplateCostNote tpl={chosenTpl} wallet={inboxWallet} isAdmin={isAdmin} />
             </>}
             {templates.length === 0 && <p className="muted">No approved templates for this project yet — submit the template pack in Templates and wait for Meta approval.</p>}
             <div className="modal-actions">
               <button type="button" className="ghost" disabled={busy}
                 onClick={() => setTplOpen(false)}>Cancel</button>
-              <button type="submit" disabled={!tplParamsOk || !conv.contactOptedIn || busy}>Send template</button>
+              <button type="submit" disabled={busy} aria-disabled={!tplParamsOk || !conv.contactOptedIn}>Send template</button>
             </div>
                         </form>
             </Modal>)}
@@ -2435,15 +2643,9 @@ function InboxPage({ projectId, projectName: _projectName, onUnread, meEmail, is
           <div><dt>Last customer msg</dt><dd>{fmtWhen(conv.lastInboundAt)}</dd></div>
           <div><dt>Assigned</dt><dd>{conv.assignedTo || 'Unassigned'}</dd></div>
         </dl>
-        <div className="customer-panel-actions">
-          <button type="button" className="ghost" disabled={busy} onClick={() => setChatAction('bot')}>
-            {conv.botPaused ? 'Resume bot' : 'Pause bot'}</button>
-          <button type="button" className="ghost" disabled={busy} onClick={() => setChatAction('status')}>
-            {conv.status === 'open' ? 'Close chat' : 'Reopen chat'}</button>
-        </div>
       </aside>)}
     {conv && assignOpen && (
-      <Modal icon={Users} size="sm" title={`Assign conversation — ${conv.contactName || `+${conv.contactWaId}`}`}
+      <Modal guardUnsaved icon={Users} size="sm" title={`Assign conversation — ${conv.contactName || `+${conv.contactWaId}`}`}
         description="The assigned teammate owns this chat. They still see it in the shared inbox."
         busy={busy} onClose={() => setAssignOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault();
@@ -2514,6 +2716,7 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const [addOpen, setAddOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
   const [optTarget, setOptTarget] = useState<{ contact: Contact; optedIn: boolean } | null>(null);
   async function previewImport() {
     setImporting(true); setReport(null);
@@ -2550,9 +2753,10 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
       {r.errors.length > 50 && <p className="muted">…and {r.errors.length - 50} more.</p>}
     </div>);
   async function addContact() {
+    if (addBusy) return;
     const phone = addForm.phone.replace(/\D/g, '');
-    if (phone.length < 10) { setMsg('Enter a valid 10-digit Indian mobile number.'); return; }
-    if (!addForm.consent) { setMsg('Tick the consent box — only add people who agreed to WhatsApp messages from your business.'); return; }
+    if (phone.length < 10) { validationToast('Enter a valid 10-digit Indian mobile number.', 'add-contact-phone'); return; }
+    if (!addForm.consent) { validationToast('Tick the consent box — only add people who agreed to WhatsApp messages from your business.', 'add-contact-consent'); return; }
     setAddBusy(true);
     try {
       await api('/contacts', { method: 'POST', body: {
@@ -2618,20 +2822,20 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
         <div className="field field-3"><label htmlFor="add-contact-tags">Tags (comma separated)</label>
         <input id="add-contact-tags" placeholder="e.g. vip, regular" value={addForm.tags}
           onChange={(e) => setAddForm({ ...addForm, tags: e.target.value })} /></div>
-        <label className="check-field field-8"><input type="checkbox" checked={addForm.consent}
+        <label className="check-field field-8"><input id="add-contact-consent" type="checkbox" checked={addForm.consent}
           onChange={(e) => setAddForm({ ...addForm, consent: e.target.checked })} />
           They agreed to WhatsApp messages from us</label>
       </div>
               <div className="modal-actions">
             <button type="button" className="ghost" disabled={addBusy}
               onClick={() => setAddOpen(false)}>Cancel</button>
-            <button type="submit" disabled={addBusy || !addForm.phone.trim()}>
+            <button type="submit" disabled={addBusy} aria-disabled={!addForm.phone.trim() || !addForm.consent}>
               {addBusy ? 'Saving…' : 'Add contact'}</button>
           </div>
         </form>
       </Modal>)}
     {importOpen && (
-      <Modal guardUnsaved key={report ? 'imported' : 'import'} icon={Upload} size="lg" title="Import contacts (CSV)" busy={importing}
+      <Modal guardUnsaved icon={Upload} size="lg" title="Import contacts (CSV)" busy={importing}
         description="One customer per line: name, phone, tags. Only import people who agreed to receive WhatsApp messages — anyone who replies STOP is opted out automatically."
         onClose={() => setImportOpen(false)}>
       {!isAdmin && <p className="muted">Bulk import is owner/admin only. You can still add one contact above.</p>}
@@ -2646,10 +2850,21 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
       <div className="modal-actions import-actions">
         <button type="button" className="ghost" disabled={importing}
           onClick={() => setImportOpen(false)}>Cancel</button>
-        <button onClick={previewImport} disabled={!isAdmin || importing || !csv.trim()}>
+        <button type="button" aria-disabled={!isAdmin || !csv.trim()} disabled={importing}
+          onClick={() => {
+            if (!isAdmin) { toast.error('Bulk import is owner/admin only.', { title: 'Please check' }); return; }
+            if (!csv.trim()) { validationToast('Paste CSV data or choose a .csv file first.', 'contacts-csv'); return; }
+            void previewImport();
+          }}>
           {importing ? 'Checking…' : '1. Preview import (dry run)'}</button>
-        <button onClick={importCsv}
-          disabled={!isAdmin || importing || !preview || preview.csv !== csv || (preview.report.wouldCreate ?? 0) === 0}>
+        <button type="button" disabled={importing}
+          aria-disabled={!isAdmin || !preview || preview.csv !== csv || (preview.report.wouldCreate ?? 0) === 0}
+          onClick={() => {
+            if (!isAdmin) { toast.error('Bulk import is owner/admin only.', { title: 'Please check' }); return; }
+            if (!preview || preview.csv !== csv) { toast.error('Preview this exact list first — the CSV changed since the last preview.', { title: 'Please check' }); return; }
+            if ((preview.report.wouldCreate ?? 0) === 0) { toast.error('Nothing new to import — fix the rows or check duplicates, then preview again.', { title: 'Please check' }); return; }
+            void importCsv();
+          }}>
           {importing ? 'Importing…' : `2. Confirm import${preview ? ` (${preview.report.wouldCreate ?? 0} new)` : ''}`}</button>
       </div>
       {preview && preview.csv === csv && (
@@ -2712,9 +2927,11 @@ function ContactsPage({ projectId, projectName, isAdmin }: { projectId: string |
         onClose={() => setExportOpen(false)}>
         <div className="modal-actions">
           <button type="button" className="ghost" onClick={() => setExportOpen(false)}>Cancel</button>
-          {isAdmin && <button type="button" onClick={() => {
-            downloadContactsCsv(projectId).then(() => setExportOpen(false)).catch((e) => setMsg(e.message));
-          }}>Download CSV</button>}
+          {isAdmin && <button type="button" disabled={exportBusy} onClick={() => {
+            if (exportBusy) return; setExportBusy(true);
+            downloadContactsCsv(projectId).then(() => setExportOpen(false))
+              .catch((e) => setMsg(e.message)).finally(() => setExportBusy(false));
+          }}>{exportBusy ? 'Preparing…' : 'Download CSV'}</button>}
         </div>
       </Modal>)}
     {optTarget && (
@@ -2951,7 +3168,7 @@ function FlowsPage({ projectId, projectName, isAdmin }: { projectId: string | nu
       </div>)}
 
     {simOpen && (
-      <Modal icon={MessageSquare} size="lg" title="Booking simulator"
+      <Modal guardUnsaved icon={MessageSquare} size="lg" title="Booking simulator"
         description="Chat as a customer and see exactly what the bot replies. Dry-run test — nothing is sent to a real phone and no booking/message is saved."
         busy={busy} onClose={() => setSimOpen(false)}>
     {!loading && contacts && contacts.length === 0 && (
@@ -3094,13 +3311,16 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     finally { setBusy(''); }
   }
   function clone(t: Template) {
-    setForm({ name: `${t.name}_v2`.slice(0, 60), category: t.category, body: t.body, language: t.language || 'en' });
+    const taken = new Set(rows.map((x) => x.name));
+    let n = 2; let name = `${t.name}_v${n}`.slice(0, 60);
+    while (taken.has(name)) { n += 1; name = `${t.name}_v${n}`.slice(0, 60); }
+    setForm({ name, category: t.category, body: t.body, language: t.language || 'en' });
     setLabelText((t.paramLabels || []).join(' | '));
-    setMsg(`Copied “${t.name}” into the form as ${t.name}_v2 — fix the wording, then Create and submit again.`);
+    setMsg(`Copied “${t.name}” into the form as ${name} — fix the wording, then Create and submit again.`);
     setCreateOpen(true);
   }
   return (<><PageHead route="templates" projectName={projectName} actions={<>
-      <button className="ghost btn-with-icon" onClick={() => setSyncOpen(true)} disabled={!!busy}><Icon d={ACTION_ICONS.refresh} size={14} />Sync from Meta</button>
+      {isAdmin && <button className="ghost btn-with-icon" onClick={() => setSyncOpen(true)} disabled={!!busy}><Icon d={ACTION_ICONS.refresh} size={14} />Sync from Meta</button>}
       {isAdmin && <IconBtn icon="plus" tone="primary" label="New template" onClick={() => setCreateOpen(true)} />}
     </>} />
     <ErrorBanner message={error} onRetry={reload} />
@@ -3163,9 +3383,9 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
     {loading && !data && <SkeletonRows />}
     <div role="list" aria-label="Templates">
     {visibleRows.map((t) => <div className="row row-template" role="listitem" key={t.id}>
-      <span className="template-name"><strong>{t.name}</strong><small className="cell-sub">{humanStatus(t.category)}{t.language ? ` · ${t.language}` : ''}</small>
+      <span className="template-name"><strong>{t.name}</strong><small className="cell-sub">{humanStatus(t.category)}{t.language ? ` · ${t.language === 'ta' ? 'Tamil' : t.language === 'en' ? 'English' : humanStatus(t.language)}` : ''}</small>
       <Pill tone={statusTone(t.status)}>{humanStatus(t.status)}{t.status === 'approved' ? ' — ready' : t.status === 'pending' ? '' : ''}</Pill></span>
-      {t.status === 'rejected' && <span className="error">Meta rejected{t.rejectionReason ? `: ${t.rejectionReason}` : ' (no reason given)'} — clone it below, fix the wording, create and submit again.</span>}
+      {t.status === 'rejected' && <span className="error persistent-notice">Meta rejected{t.rejectionReason ? `: ${t.rejectionReason}` : ' (no reason given)'} — clone it below, fix the wording, create and submit again.</span>}
       <TemplateBubble body={t.body} labels={labelsFor(t)} caption={labelsFor(t).length
         ? `Fill-ins: ${labelsFor(t).map((l, i) => `{{${i + 1}}} ${l}`).join(' · ')}` : 'No fill-ins'} />
       <span className="actions">
@@ -3207,7 +3427,7 @@ function TemplatesPage({ projectId, projectName, isAdmin }: { projectId: string 
         description="Meta reviews the exact wording below. Approval usually takes a few minutes to a day; the status updates here automatically."
         busy={busy === submitTarget.id} onClose={() => setSubmitTarget(null)}>
         <TemplateBubble body={submitTarget.body} labels={labelsFor(submitTarget)}
-          caption={`${humanStatus(submitTarget.category)}${submitTarget.language ? ` · ${submitTarget.language}` : ''}`} />
+          caption={`${humanStatus(submitTarget.category)}${submitTarget.language ? ` · ${submitTarget.language === 'ta' ? 'Tamil' : submitTarget.language === 'en' ? 'English' : humanStatus(submitTarget.language)}` : ''}`} />
         <div className="modal-actions">
           <button type="button" className="ghost" disabled={busy === submitTarget.id}
             onClick={() => setSubmitTarget(null)}>Cancel</button>
@@ -3300,11 +3520,14 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     setConfirming({ campaign, action, preview: null, previewError: '', loadingPreview: true });
     try {
       const p = await api<CampaignPreview>(`/campaigns/${campaign.id}/preview?sample=3`);
+      if (!p.canSend) toast.warning('This campaign cannot send yet — see the reason in the dialog and fix it first.', { title: 'Please check' });
       setConfirming((c) => c && c.campaign.id === campaign.id
         ? { ...c, preview: p, loadingPreview: false } : c);
     } catch (e) {
+      const m = e instanceof Error ? e.message : 'Preview failed';
+      toast.error(`Could not verify recipients/cost (${m}). Sending is blocked until the preview loads.`, { title: 'Please check' });
       setConfirming((c) => c && c.campaign.id === campaign.id
-        ? { ...c, previewError: e instanceof Error ? e.message : 'Preview failed', loadingPreview: false } : c);
+        ? { ...c, previewError: m, loadingPreview: false } : c);
     }
   }
   async function runConfirmed() {
@@ -3314,9 +3537,15 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     finally { setConfirmBusy(false); }
   }
   async function create() {
+    if (busy === 'create') return;
+    if (!form.name.trim()) { validationToast('Give the campaign a name, e.g. Diwali offer.', 'camp-name'); return; }
     // Explicit template choice is mandatory — never silently pick the first.
-    if (!form.templateId || !chosen) { setFormError('Choose a template first — the campaign will use exactly that one.'); return; }
-    if (!paramsOk) { setFormError('Fill every template value below ({{name}} and {{business}} tokens are allowed). Empty values reach customers as blanks.'); return; }
+    if (!form.templateId || !chosen) { setFormError('Choose a template first — the campaign will use exactly that one.'); document.getElementById('camp-template')?.focus(); return; }
+    if (!paramsOk) {
+      const i = chosenLabels.findIndex((_, j) => !(params[j] || '').trim());
+      validationToast('Fill every template value below ({{name}} and {{business}} tokens are allowed). Empty values reach customers as blanks.', `camp-param-${i}`);
+      return;
+    }
     if (contacts && optedIn.length === 0) {
       setFormError(form.audienceTag
         ? `No opted-in contacts have the tag “${form.audienceTag}” — this campaign would reach nobody. Pick another audience.`
@@ -3344,6 +3573,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     finally { setBusy(''); }
   }
   async function testSend(id: string) {
+    if (!testWaId.trim()) { validationToast('Enter your own WhatsApp number for the test.', 'camp-test-number'); return; }
     setBusy(`${id}-test`);
     try {
       const r = await api<{ mock: boolean; renderedBody: string; note: string }>(
@@ -3401,8 +3631,10 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
         <select id="camp-audience" value={form.audienceTag}
           onChange={(e) => setForm({ ...form, audienceTag: e.target.value })}>
           <option value="">All opted-in contacts</option>
-          {tagCounts(contacts || []).map(([tag, n]) => (
-            <option key={tag} value={tag}>Tag: {tag} ({n} contacts)</option>))}
+          {tagCounts(contacts || []).map(([tag, n]) => {
+            const opted = (contacts || []).filter((c) => c.optedIn && c.tags.includes(tag)).length;
+            return <option key={tag} value={tag}>Tag: {tag} ({opted} opted-in of {n})</option>;
+          })}
         </select></div>
       </div>
       {chosen && chosenLabels.length > 0 && <div className="form-grid">
@@ -3440,7 +3672,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
       <p className="muted">Tip: after creating, use the phone icon on the campaign to test-send it to your own number before sending to customers.</p>          <div className="modal-actions">
             <button type="button" className="ghost" disabled={busy === 'create'}
               onClick={() => setCreateOpen(false)}>Cancel</button>
-            <button type="submit" disabled={!form.name.trim() || !form.templateId || !paramsOk || busy === 'create'}>
+            <button type="submit" disabled={busy === 'create'} aria-disabled={!form.name.trim() || !form.templateId || !paramsOk}>
               {busy === 'create' ? 'Creating…' : 'Create draft'}</button>
           </div>
         </form>
@@ -3458,7 +3690,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
         </div>
       </Modal>)}
     {testTarget && (
-      <Modal icon={Phone} size="sm" title={`Test-send — ${testTarget.name}`}
+      <Modal guardUnsaved icon={Phone} size="sm" title={`Test-send — ${testTarget.name}`}
         description="Sends this campaign's exact message to your own WhatsApp number only. Customers are not messaged."
         busy={busy === `${testTarget.id}-test`} onClose={() => setTestTarget(null)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void testSend(testTarget.id); }}>
@@ -3469,7 +3701,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
           <div className="modal-actions">
             <button type="button" className="ghost" disabled={busy === `${testTarget.id}-test`}
               onClick={() => setTestTarget(null)}>Cancel</button>
-            <button type="submit" disabled={!testWaId.trim() || busy === `${testTarget.id}-test`}>
+            <button type="submit" disabled={busy === `${testTarget.id}-test`} aria-disabled={!testWaId.trim()}>
               {busy === `${testTarget.id}-test` ? 'Sending…' : 'Send test to my number'}</button>
           </div>
         </form>
@@ -3502,7 +3734,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
     </div>
     {loading && !data && <SkeletonRows />}
     {pagedCampaigns.length > 0 && (
-    <DataTable caption="Campaigns" columns={['Campaign', 'Status', 'Audience & cost', 'Actions']}>
+    <DataTable caption="Campaigns" columns={['Campaign', 'Status', 'Audience & cost', 'Created', 'Actions']}>
     {pagedCampaigns.map((c) => {
       const draftLike = ['draft', 'scheduled', 'paused'].includes(c.status);
       const sendable = ['draft', 'scheduled'].includes(c.status);
@@ -3525,6 +3757,8 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
             {c.audienceTag ? ` · tag “${c.audienceTag}”` : ''}</span>
         : <span>{previewRecipients} recipients · {rs(previewCost)} charged/estimated (ex-GST)</span>}
       </td>
+      <td data-label="Created" className="cell-nowrap">{fmtDate(c.createdAt)}
+        {c.scheduledAt && <small className="cell-sub">Scheduled {fmtDateTime(c.scheduledAt)}</small>}</td>
       <td data-label="Actions"><span className="table-actions">
         {isAdmin && <IconBtn icon="eye" label={`Preview ${c.name}`} disabled={busy === `${c.id}-preview`}
           busy={busy === `${c.id}-preview`} onClick={() => showPreview(c.id)} />}
@@ -3561,7 +3795,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
           : confirming.loadingPreview
             ? <p className="modal-desc" role="status">Checking live recipients and cost before you approve…</p>
             : confirming.previewError
-              ? <p className="error" role="alert">Could not verify recipients/cost ({confirming.previewError}).
+              ? <p className="error persistent-notice" role="alert">Could not verify recipients/cost ({confirming.previewError}).
                   Sending is blocked until the preview loads — you will never be asked to approve 0 recipients / ₹0.</p>
               : confirmPreview && <>
                   <p className="modal-desc">“{confirming.campaign.name}” — check these numbers, then confirm.
@@ -3569,7 +3803,7 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
                   {costBlock(confirmPreview)}
                   {confirmPreview.sample[0] && <TemplateBubble body={confirmPreview.sample[0].renderedBody}
                     caption={`Sample for ${confirmPreview.sample[0].name || 'first recipient'}`} />}
-                  {!confirmPreview.canSend && <p className="error" role="alert">
+                  {!confirmPreview.canSend && <p className="error persistent-notice" role="alert">
                     Cannot send yet: {!confirmPreview.templateApproved ? 'template not Meta-approved. '
                       : confirmPreview.recipientCount === 0 ? 'no opted-in recipients. '
                       : !confirmPreview.walletSufficient ? 'wallet balance is short — top up in Billing. ' : ''}
@@ -3578,9 +3812,19 @@ function CampaignsPage({ projectId, projectName, isAdmin }: { projectId: string 
         <div className="modal-actions">
           <button type="button" className="ghost" disabled={confirmBusy}
             onClick={() => setConfirming(null)}>Go back</button>
-          <button type="button"
-            disabled={confirmBusy || (confirming.action === 'send' && !confirmCanSend)}
-            onClick={() => void runConfirmed()}>
+          <button type="button" disabled={confirmBusy}
+            aria-disabled={confirming.action === 'send' && !confirmCanSend}
+            onClick={() => {
+              if (confirming.action === 'send' && !confirmCanSend) {
+                toast.error(confirming.loadingPreview
+                  ? 'Still checking live recipients and cost — wait for the preview.'
+                  : confirming.previewError
+                    ? 'Sending is blocked until the preview loads — go back and try Preview again.'
+                    : 'Cannot send yet — fix the reason shown above first.', { title: 'Please check' });
+                return;
+              }
+              void runConfirmed();
+            }}>
             {confirmBusy ? 'Please wait…'
               : confirming.action === 'send'
                 ? confirmPreview ? `Send to ${confirmPreview.recipientCount} · est. ${rs(confirmPreview.totalCostPaise)} ex-GST` : 'Yes, send campaign'
@@ -3682,8 +3926,10 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
   const editImageInvalid = !!editing?.imageUrl.trim() && !/^https:\/\//.test(editing.imageUrl.trim());
 
   return (<><PageHead route="products" projectName={projectName} actions={isAdmin ? <>
-      <button className="ghost btn-with-icon" onClick={() => setCatalogTarget('pull')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.download} size={14} />Pull status</button>
-      <button className="btn-with-icon" onClick={() => setCatalogTarget('sync')} disabled={busy || !projectId}><Icon d={ACTION_ICONS.refresh} size={14} />Sync to Meta</button>
+      <button className="ghost btn-with-icon" disabled={busy} aria-disabled={!projectId}
+        onClick={() => projectId ? setCatalogTarget('pull') : toast.error('Select or create a project first.', { title: 'Please check' })}><Icon d={ACTION_ICONS.download} size={14} />Pull status</button>
+      <button className="btn-with-icon" disabled={busy} aria-disabled={!projectId}
+        onClick={() => projectId ? setCatalogTarget('sync') : toast.error('Select or create a project first.', { title: 'Please check' })}><Icon d={ACTION_ICONS.refresh} size={14} />Sync to Meta</button>
       <IconBtn icon="plus" tone="primary" label="Add product" onClick={() => setCreateOpen(true)} />
     </> : undefined} />
     <ErrorBanner message={error} onRetry={reload} />
@@ -3734,7 +3980,7 @@ function ProductsPage({ projectId, projectName, isAdmin }: { projectId: string |
         </form>
       </Modal>)}
       {report && <p className="muted">Sync: {Object.entries(report.byStatus).map(([k, v]) => `${k}=${v}`).join(' · ')}
-        {report.lastSyncedAt ? ` · last ${report.lastSyncedAt}` : ''}</p>}
+        {report.lastSyncedAt ? ` · last ${fmtDateTime(report.lastSyncedAt)}` : ''}</p>}
     </>) : (
     <div className="panel">
       <strong>Products are managed by your workspace owner/admin</strong>
@@ -3919,19 +4165,20 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
       <span className="toolbar-count">{periodLabel}</span>
       <span className="toolbar-spacer" />
       {isAdmin
-        ? <button className="ghost btn-with-icon" onClick={() => setExportOpen(true)}>
+        ? <button className="ghost btn-with-icon" disabled={exportBusy} onClick={() => setExportOpen(true)}>
             <Icon d={ACTION_ICONS.download} size={14} />Export CSV</button>
         : <span className="muted">Export is owner/admin only.</span>}
       <IconBtn icon="refresh" label="Refresh reports" busy={loading} onClick={() => void load()} />
     </div>
-    <div className="tabs" role="tablist" aria-label="Report sections">
+    <div className="tabs" role="tablist" aria-label="Report sections" onKeyDown={tabListKeys}>
       {([['overview', 'Overview'], ['daily', 'Daily'],
         ['failed', `Failed messages${failed.length ? ` (${failed.length})` : ''}`]] as const).map(([v, label]) => (
-        <button key={v} type="button" role="tab" aria-selected={reportTab === v}
+        <button key={v} id={`reports-tab-${v}`} type="button" role="tab" aria-selected={reportTab === v}
+          aria-controls={`reports-panel-${v}`} tabIndex={reportTab === v ? 0 : -1}
           className={reportTab === v ? 'active' : ''} onClick={() => setReportTab(v)}>{label}</button>
       ))}
     </div>
-    {reportTab === 'overview' && (<>
+    {reportTab === 'overview' && (<div role="tabpanel" id="reports-panel-overview" aria-labelledby="reports-tab-overview">
     {data && !loading && (
       <div className="panel owner-summary">
         <strong>{periodLabel} — owner summary</strong>
@@ -3964,13 +4211,13 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
       </div>)}
     </>)}
     <p className="muted">Billing check compares wallet debits against expected Meta charges — it must stay ₹0.00. {data?.reconciliation.note}</p>
-    </>)}
-    {reportTab === 'daily' && (<>
+    </div>)}
+    {reportTab === 'daily' && (<div role="tabpanel" id="reports-panel-daily" aria-labelledby="reports-tab-daily">
     <h3>Daily (IST{preset === 'all' ? ', last 14 days with activity' : `, ${periodLabel.toLowerCase()}`})</h3>
     {days.length > 0 && (
     <DataTable caption="Daily message counts" columns={['Date (IST)', 'Received', 'Sent']}>
     {days.map((day) => (
-      <tr key={day}><td data-label="Date (IST)"><strong>{day}</strong></td>
+      <tr key={day}><td data-label="Date (IST)"><strong>{fmtDate(`${day}T12:00:00+05:30`)}</strong></td>
         <td data-label="Received" className="cell-amount">{data?.messages.byDay[day].inbound}</td>
         <td data-label="Sent" className="cell-amount">{data?.messages.byDay[day].outbound}</td></tr>
     ))}
@@ -3981,8 +4228,8 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
         Try a wider period above. Once customers start messaging your number,
         daily counts appear here.
       </EmptyState>)}
-    </>)}
-    {reportTab === 'failed' && (<>
+    </div>)}
+    {reportTab === 'failed' && (<div role="tabpanel" id="reports-panel-failed" aria-labelledby="reports-tab-failed">
     <h3>Failed messages — retry centre</h3>
     {failed.length > 0 && (
     <DataTable caption="Failed messages" columns={['Customer', 'Message', 'Error', 'Actions']}>
@@ -3994,8 +4241,10 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
         <td data-label="Error">{m.errorMessage || m.errorCode || 'failed'} · retries {m.retryCount}
           <small className="cell-sub">{m.retryHint}</small></td>
         <td data-label="Actions"><span className="table-actions">
-          <IconBtn icon="refresh" label="Retry this message" disabled={!m.retryable || retryBusy === m.id}
-            busy={retryBusy === m.id} onClick={() => setRetryTarget(m)} />
+          <IconBtn icon="refresh" label={m.retryable ? 'Retry this message' : `Retry not available — ${m.retryHint || 'see error'}`}
+            busy={retryBusy === m.id}
+            onClick={() => m.retryable ? setRetryTarget(m)
+              : toast.error(m.retryHint || 'This message cannot be retried — see the error shown.', { title: 'Please check' })} />
         </span></td>
       </tr>
     ))}
@@ -4003,18 +4252,17 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
     <Pagination total={failed.length} {...failPg} sizes={[10, 25, 50]} label="failed messages" />
     {!loading && failed.length === 0 && (
       <p className="muted empty-strip">No failed messages — every message went through.</p>)}
-    {false && !loading && failed.length === 0 && (
-      <EmptyState title="No failed messages">
-        Every message went through. If one fails (wrong number, template
-        issue, low wallet), it appears here with a retry option.
-      </EmptyState>)}
-    </>)}
+    </div>)}
     {customOpen && (
-      <Modal icon={Calendar} size="sm" title="Custom report period"
+      <Modal guardUnsaved icon={Calendar} size="sm" title="Custom report period"
         description="IST dates. The report cards, daily table and CSV export all use exactly this range."
         onClose={() => setCustomOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => {
-          e.preventDefault(); setCustom(customDraft); setPreset('custom'); setCustomOpen(false);
+          e.preventDefault();
+          if (!customDraft.from) { validationToast('Pick the start date.', 'report-from'); return; }
+          if (!customDraft.to) { validationToast('Pick the end date.', 'report-to'); return; }
+          if (customDraft.from > customDraft.to) { validationToast('End date must be on or after the start date.', 'report-to'); return; }
+          setCustom(customDraft); setPreset('custom'); setCustomOpen(false);
         }}>
           <label htmlFor="report-from">From (IST date)</label>
           <input id="report-from" type="date" value={customDraft.from} max={customDraft.to}
@@ -4024,7 +4272,7 @@ function ReportsPage({ projectId, projectName, isAdmin }: { projectId: string | 
             onChange={(e) => setCustomDraft({ ...customDraft, to: e.target.value })} />
           <div className="modal-actions">
             <button type="button" className="ghost" onClick={() => setCustomOpen(false)}>Cancel</button>
-            <button type="submit" disabled={!customDraft.from || !customDraft.to || customDraft.from > customDraft.to}>
+            <button type="submit" aria-disabled={!customDraft.from || !customDraft.to || customDraft.from > customDraft.to}>
               Apply period</button>
           </div>
         </form>
@@ -4069,7 +4317,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
   const [error, setError] = useState('');
   const [, setMsg] = useMsgToast();
   const [topupRs, setTopupRs] = useState('500');
-  const [pendingOrder, setPendingOrder] = useState<{ id: string; invoiceNumber: string; label: string } | null>(null);
+  const [pendingOrder, setPendingOrder] = useState<{ id: string; invoiceNumber: string; label: string; amountPaise: number } | null>(null);
   const [reference, setReference] = useState('');
   const [referenceError, setReferenceError] = useErrorToast();
   const [referenceBusy, setReferenceBusy] = useState(false);
@@ -4098,10 +4346,12 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
     if (orderBusy) return; // double-click must not create two invoices
     setOrderBusy(busyKey);
     try {
-      const o = await api<{ id: string; invoiceNumber: string }>('/billing/orders', { method: 'POST', body });
+      const o = await api<{ id: string; invoiceNumber: string; amountPaise?: number }>('/billing/orders', { method: 'POST', body });
       setReference(''); setReferenceError('');
       setTopupOpen(false); setPlanTarget(null);
-      setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber, label });
+      const amountPaise = o.amountPaise
+        ?? (typeof body.amountPaise === 'number' ? body.amountPaise : planTarget?.pricePaise ?? 0);
+      setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber, label, amountPaise });
       toast.success(`Invoice ${o.invoiceNumber} created for ${label}. Pay by UPI/bank, then submit the reference.`);
       load();
     } catch (e) { setError(e instanceof Error ? e.message : 'Order failed'); } // ErrorBanner toasts once
@@ -4127,7 +4377,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
   async function submitReference() {
     if (!pendingOrder) return;
     const ref = reference.trim();
-    if (ref.length < 4) { setReferenceError('Enter the UPI/bank transaction reference (at least 4 characters).'); return; }
+    if (ref.length < 4) { setReferenceError('Enter the UPI/bank transaction reference (at least 4 characters).'); document.getElementById('payment-reference')?.focus(); return; }
     setReferenceBusy(true); setReferenceError('');
     try {
       await api(`/billing/orders/${pendingOrder.id}/reference`,
@@ -4172,7 +4422,10 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
             : ''}
         </p>
         <div className="billing-hero-actions">
-          <button type="button" onClick={() => setTopupOpen(true)}>Top up wallet</button>
+          <button type="button" aria-disabled={!projectId} onClick={() => {
+            if (!projectId) { toast.error('Select or create a project first — each project (business number) has its own wallet.', { title: 'Please check' }); return; }
+            setTopupOpen(true);
+          }}>Top up wallet</button>
         </div>
       </div>
       <div className="billing-hero-side">
@@ -4181,20 +4434,21 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
           <small>{data?.catalog.find((c) => c.plan === data.plan)?.label || ''}</small></div>
         <div className="billing-fact"><span>Status</span>
           <strong>{data ? humanStatus(data.subscriptionStatus) : '…'}</strong>
-          <small>{data?.suspendedReason || (data?.trialEndsAt ? `Trial ends ${data.trialEndsAt.slice(0, 10)}` : '')}</small></div>
+          <small>{data?.suspendedReason || (data?.trialEndsAt ? `Trial ends ${fmtDate(data.trialEndsAt)}` : '')}</small></div>
         <div className="billing-fact"><span>Paid period ends</span>
-          <strong>{data?.currentPeriodEndsAt?.slice(0, 10) || '—'}</strong>
-          <small>{data?.trialEndsAt ? `Trial ends ${data.trialEndsAt.slice(0, 10)}` : ''}</small></div>
+          <strong>{fmtDate(data?.currentPeriodEndsAt)}</strong>
+          <small>{data?.trialEndsAt ? `Trial ends ${fmtDate(data.trialEndsAt)}` : ''}</small></div>
       </div>
     </section>
-    <div className="tabs" role="tablist" aria-label="Billing sections">
+    <div className="tabs" role="tablist" aria-label="Billing sections" onKeyDown={tabListKeys}>
       {([['overview', 'Overview'], ['packages', 'Packages'], ['wallet', 'Wallet'],
         ['invoices', `Invoices${data?.orders.length ? ` (${data.orders.length})` : ''}`]] as const).map(([v, label]) => (
-        <button key={v} type="button" role="tab" aria-selected={tab === v}
+        <button key={v} id={`billing-tab-${v}`} type="button" role="tab" aria-selected={tab === v}
+          aria-controls={`billing-panel-${v}`} tabIndex={tab === v ? 0 : -1}
           className={tab === v ? 'active' : ''} onClick={() => setTab(v)}>{label}</button>
       ))}
     </div>
-    {tab === 'overview' && <>
+    {tab === 'overview' && <div role="tabpanel" id="billing-panel-overview" aria-labelledby="billing-tab-overview">
     <div className="panel compact-row">
       <div className="compact-row-text"><strong>How payment works</strong>
         <span className="muted"> Invoice → pay by UPI/bank → submit reference → Akspira activates.</span></div>
@@ -4238,19 +4492,12 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
             .filter(([k]) => k !== 'contacts' && k !== 'messagesPerMonth')
             .map(([k, v]) => `${quotaLabel(k)} ${data.usage[k] ?? 0}/${v ?? '∞'}`).join(' · ')}</p>)}
       </div>)}
-    </>}
-    {tab === 'wallet' && <>
-    {isAdmin && projectId && <div className="panel">
-      <strong>Wallet top-up{projectName ? ` for ${projectName}` : ''}</strong>
-      <span className="muted"> Credits only this project's wallet, after payment reference approval.</span>
-      <div className="actions"><button type="button" onClick={() => setTopupOpen(true)}>Top up wallet</button></div>
     </div>}
-    {isAdmin && !projectId && <p className="muted">Wallet top-up needs a selected project — create one from the project switcher.</p>}
-    </>}
-    {tab === 'wallet' && <>
+    {tab === 'wallet' && <div role="tabpanel" id="billing-panel-wallet" aria-labelledby="billing-tab-wallet">
     <div className="panel">
       <strong>Wallet{projectName ? ` — ${projectName}` : ''}</strong>
-      <span className="muted"> Meta message charges debit this project's wallet (ex-GST; +18% GST extra, not in the debit yet).</span>
+      <span className="muted"> Meta message charges debit this project's wallet (ex-GST; +18% GST extra, not in the debit yet).
+        Top-ups credit only this project's wallet, after payment reference approval — use Top up wallet above.</span>
       {!projectId && <p className="muted">Select or create a project first — each project (business number) has its own wallet.</p>}
       {walletError && <ErrorBanner message={walletError} onRetry={load} />}
       {wallet && <>
@@ -4287,7 +4534,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
       <strong>Meta per-message rates (configured)</strong>
       {data.metaRatesVerified
         ? <p className="muted">Verified rates, ex-GST (+{data.metaGstRatePercent ?? 18}% GST extra; GST not in wallet debit yet). Charged at Meta actuals — Akspira adds no markup.</p>
-        : <p className="error" role="alert">⚠ Rates not yet verified — researched India rates, ex-GST
+        : <p className="error persistent-notice" role="alert">⚠ Rates not yet verified — researched India rates, ex-GST
             (+{data.metaGstRatePercent ?? 18}% GST extra; GST not in wallet debit yet).
             Do not quote or bill clients from them until Akspira verifies current Meta rates.
             {data.metaRatesWarning ? ` ${data.metaRatesWarning}` : ''}</p>}
@@ -4301,8 +4548,8 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
       </div>
     </div>}
     <p className="muted">{data?.manualPaymentNote}</p>
-    </>}
-    {tab === 'packages' && <>
+    </div>}
+    {tab === 'packages' && <div role="tabpanel" id="billing-panel-packages" aria-labelledby="billing-tab-packages">
     <h3>Packages (Akspira service fee, monthly)</h3>
     <p className="muted">Package = our software + setup/support. Meta message charges are always separate, from the wallet above. Plan changes need Akspira approval — your current plan continues until then.</p>
     {(data?.changeRequests || []).filter((r) => r.status === 'pending').map((r) => (
@@ -4325,15 +4572,22 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
             ? <button disabled={!!orderBusy} onClick={() => setPlanTarget({ plan: c.plan, label: c.label, pricePaise: c.pricePaise, renew: true })}>
                 Renew / pay this package</button>
             : isOwner
-              ? <button disabled={!!orderBusy || (data?.changeRequests || []).some((r) => r.status === 'pending')}
-                  onClick={() => setPlanTarget({ plan: c.plan, label: c.label, pricePaise: c.pricePaise, renew: false })}>
+              ? <button disabled={!!orderBusy}
+                  aria-disabled={(data?.changeRequests || []).some((r) => r.status === 'pending')}
+                  onClick={() => {
+                    if ((data?.changeRequests || []).some((r) => r.status === 'pending')) {
+                      toast.error('A plan change request is already pending Akspira approval — cancel it above or wait for the decision.', { title: 'Please check' });
+                      return;
+                    }
+                    setPlanTarget({ plan: c.plan, label: c.label, pricePaise: c.pricePaise, renew: false });
+                  }}>
                   {`Request ${humanStatus(c.plan)}`}</button>
               : <p className="muted">Only the workspace owner can request a plan change.</p>}
         </div>
       ))}
     </div>
-    </>}
-    {tab === 'invoices' && <>
+    </div>}
+    {tab === 'invoices' && <div role="tabpanel" id="billing-panel-invoices" aria-labelledby="billing-tab-invoices">
     <h3>Invoices / orders</h3>
     {loading && !data && <SkeletonRows />}
     {(data?.orders || []).length > 0 && (
@@ -4349,7 +4603,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
         <td data-label="Actions">{isAdmin && o.status === 'pending'
           ? <span className="table-actions"><button className="mini btn-with-icon" onClick={() => {
               setReference(o.reference || ''); setReferenceError('');
-              setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber,
+              setPendingOrder({ id: o.id, invoiceNumber: o.invoiceNumber, amountPaise: o.amountPaise,
                 label: o.kind === 'wallet_topup' ? 'Wallet top-up' : `Package${o.plan ? ` — ${humanStatus(o.plan)}` : ''}` });
             }}>{o.reference ? 'Update reference' : 'Submit reference'}</button></span>
           : <span className="muted">—</span>}</td>
@@ -4362,12 +4616,14 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
         When you choose a package or top up the wallet, the invoice appears
         here with its payment status.
       </EmptyState>)}
-    </>}
+    </div>}
     {topupOpen && (
       <Modal guardUnsaved icon={CreditCard} size="sm" title={`Wallet top-up${projectName ? ` — ${projectName}` : ''}`}
         description="Creates an invoice for this amount. Pay by UPI/bank, submit the reference, and Akspira credits this project's wallet after verifying receipt. Meta message charges debit the wallet at actuals."
         busy={orderBusy === 'topup'} onClose={() => setTopupOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault();
+          if (!projectId) { toast.error('Select or create a project first — each project has its own wallet.', { title: 'Please check' }); return; }
+          if (!topupValid) { validationToast('Enter a top-up amount of at least ₹1.', 'topup-amount'); return; }
           void order({ kind: 'wallet_topup', projectId, amountPaise: Math.round(Number(topupRs) * 100) },
             `Wallet top-up${projectName ? ` (${projectName})` : ''}`, 'topup'); }}>
           <label htmlFor="topup-amount">Top-up amount (₹)</label>
@@ -4378,7 +4634,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
           <div className="modal-actions">
             <button type="button" className="ghost" disabled={orderBusy === 'topup'}
               onClick={() => setTopupOpen(false)}>Cancel</button>
-            <button type="submit" disabled={!topupValid || !!orderBusy || !projectId}>
+            <button type="submit" disabled={!!orderBusy} aria-disabled={!topupValid || !projectId}>
               {orderBusy === 'topup' ? 'Creating invoice…' : 'Create top-up invoice'}</button>
           </div>
         </form>
@@ -4413,6 +4669,10 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
         description={`${pendingOrder.label} invoice ${pendingOrder.invoiceNumber}. Pay by UPI/bank, then enter the transaction reference. Activation happens after Akspira verifies receipt. You can also submit later from the invoice list — do not create a duplicate invoice.`}
         onClose={skipReference}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void submitReference(); }}>
+          <p className="pay-first-line"><strong>Pay {rs(pendingOrder.amountPaise)}</strong>
+            {data?.manualPaymentNote
+              ? <> — {data.manualPaymentNote}</>
+              : <> to Akspira by UPI/bank. If the UPI ID is not shown here, ask Akspira support before paying.</>}</p>
           <label htmlFor="payment-reference">UPI / bank transaction reference</label>
           <input id="payment-reference" autoComplete="off" inputMode="text"
             placeholder="e.g. UPI ref 412345678901" value={reference} disabled={referenceBusy}
@@ -4422,7 +4682,7 @@ function BillingPage({ projectId, projectName, isAdmin, isOwner }: {
           <FieldError id="payment-reference-error" message={referenceError} />
           <div className="modal-actions">
             <button type="button" className="ghost" disabled={referenceBusy} onClick={skipReference}>Submit later</button>
-            <button type="submit" disabled={referenceBusy || reference.trim().length < 4}>
+            <button type="submit" disabled={referenceBusy} aria-disabled={reference.trim().length < 4}>
               {referenceBusy ? 'Submitting…' : 'Submit reference'}
             </button>
           </div>
@@ -4452,6 +4712,8 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
   const [error, setError] = useState('');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [applied, setApplied] = useState({ actor: '', action: '', from: '', to: '' });
+  const [expandedId, setExpandedId] = useState('');
 
   async function load(offset = 0, filters = { actor, action, from, to }, limit = pageSize) {
     const q = new URLSearchParams({ limit: String(limit), offset: String(offset) });
@@ -4480,12 +4742,16 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
   const dateInvalid = !!from && !!to && from > to;
   function clearFilters() {
     setActor(''); setAction(''); setFrom(''); setTo(''); setPage(1);
+    setApplied({ actor: '', action: '', from: '', to: '' });
     void load(0, { actor: '', action: '', from: '', to: '' });
   }
   const auditPages = Math.max(1, Math.ceil(total / pageSize));
   return (<><PageHead route="audit" projectName={projectName} />
     <ErrorBanner message={error} onRetry={() => void load()} />
-    <form className="audit-toolbar" onSubmit={(e) => { e.preventDefault(); if (!dateInvalid) { setPage(1); void load(0); } }}>
+    <form className="audit-toolbar" onSubmit={(e) => { e.preventDefault();
+      if (dateInvalid) { validationToast('To date must be on or after the From date.', 'audit-to'); return; }
+      const f = { actor, action, from, to }; setApplied(f); setPage(1); void load(0, f);
+    }}>
       <div className="field"><label htmlFor="audit-person">Person</label>
         <select id="audit-person" value={actor} onChange={(e) => setActor(e.target.value)}>
           <option value="">Everyone</option>
@@ -4504,7 +4770,7 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
       <div className="field"><label htmlFor="audit-to">To date (IST)</label>
         <input id="audit-to" type="date" value={to}
         onChange={(e) => setTo(e.target.value)} /></div>
-      <button type="submit" className="audit-filter-btn" disabled={loading || dateInvalid}>{loading ? 'Loading…' : 'Filter'}</button>
+      <button type="submit" className="audit-filter-btn" disabled={loading} aria-disabled={dateInvalid}>{loading ? 'Loading…' : 'Filter'}</button>
       {hasFilters && <button type="button" className="ghost audit-filter-btn" onClick={clearFilters} disabled={loading}>Clear</button>}
     </form>
     {msg && !loading && <p className="toolbar-count audit-count" role="status">{msg}</p>}
@@ -4515,13 +4781,17 @@ function AuditPage({ projectName }: { projectName?: string | null }) {
       <td data-label="When" className="cell-nowrap">{fmtWhen(e.createdAt)}</td>
       <td data-label="Person" className="cell-wrap" title={e.actor}>{e.actor}</td>
       <td data-label="Action" title={humanStatus(e.action)}>{humanStatus(e.action)}</td>
-      <td data-label="Detail" className="cell-detail" title={e.detail}><span className="cell-truncate">{auditDetail(e.detail)}</span></td></tr>)}
+      <td data-label="Detail" className="cell-detail">
+        <button type="button" className="audit-detail-btn" aria-expanded={expandedId === e.id}
+          onClick={() => setExpandedId(expandedId === e.id ? '' : e.id)}>
+          <span className={expandedId === e.id ? 'cell-expanded' : 'cell-truncate'}>{expandedId === e.id ? e.detail : auditDetail(e.detail)}</span>
+        </button></td></tr>)}
     </DataTable>)}
     <Pagination total={total} page={page} size={pageSize} pages={auditPages}
       start={total === 0 ? 0 : (page - 1) * pageSize} end={Math.min(total, page * pageSize)}
       sizes={[10, 25, 50, 100]} label="entries"
-      setPage={(n) => { setPage(n); void load((n - 1) * pageSize); }}
-      setSize={(n) => { setPageSize(n); setPage(1); void load(0, { actor, action, from, to }, n); }} />
+      setPage={(n) => { setPage(n); void load((n - 1) * pageSize, applied); }}
+      setSize={(n) => { setPageSize(n); setPage(1); void load(0, applied, n); }} />
     {!loading && entries.length === 0 && (
       <EmptyState title="No audit entries match"
         action={hasFilters ? <button className="ghost mini" onClick={clearFilters}>Clear filters</button> : undefined}>
@@ -4589,8 +4859,8 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
   async function submitReschedule() {
     if (!rescheduling) return;
     const when = new Date(newWhen);
-    if (!newWhen || Number.isNaN(when.getTime())) { setRescheduleError('Choose a valid date and time.'); return; }
-    if (when.getTime() <= Date.now()) { setRescheduleError('Choose a future date and time.'); return; }
+    if (!newWhen || Number.isNaN(when.getTime())) { validationToast('Choose a valid date and time.', 'reschedule-when'); return; }
+    if (when.getTime() <= Date.now()) { validationToast('Choose a future date and time.', 'reschedule-when'); return; }
     setRescheduleBusy(true); setRescheduleError('');
     try {
       await api(`/bookings/${rescheduling.id}/reschedule`,
@@ -4603,15 +4873,15 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
   }
   async function submitCreate() {
     const when = new Date(form.when);
-    if (!form.service.trim()) { setCreateError('Choose or type the service.'); return; }
+    if (!form.service.trim()) { validationToast('Choose or type the service.', 'booking-service'); return; }
     if (!form.when || Number.isNaN(when.getTime()) || when.getTime() <= Date.now()) {
-      setCreateError('Choose a future date and time inside opening hours.'); return;
+      validationToast('Choose a future date and time inside opening hours.', 'booking-when'); return;
     }
     if (!form.contactId && form.phone.replace(/\D/g, '').length < 10) {
-      setCreateError('Pick an existing contact, or enter the customer mobile number.'); return;
+      validationToast('Pick an existing contact, or enter the customer mobile number.', 'booking-phone'); return;
     }
     if (!form.contactId && !form.consent) {
-      setCreateError('Tick consent — only add customers who agreed to WhatsApp messages.'); return;
+      toast.error('Tick consent — only add customers who agreed to WhatsApp messages.', { title: 'Please check' }); return;
     }
     setCreateBusy(true); setCreateError('');
     try {
@@ -4809,7 +5079,7 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
           <div className="modal-actions">
             <button type="button" className="ghost" disabled={rescheduleBusy}
               onClick={() => setRescheduling(null)}>Cancel</button>
-            <button type="submit" disabled={rescheduleBusy || !newWhen}>
+            <button type="submit" disabled={rescheduleBusy} aria-disabled={!newWhen}>
               {rescheduleBusy ? 'Rescheduling…' : 'Reschedule'}
             </button>
           </div>
@@ -4822,7 +5092,8 @@ function BookingsPage({ projectId, projectName, isAdmin }: { projectId: string |
 function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdmin: boolean }) {
   const [form, setForm] = useState<ProjectSettings | null>(null);
   const [servicesText, setServicesText] = useState('');
-  const [msg, setMsg] = useMsgToast();
+  // Plain state (U2): the msg-toast hook + ErrorBanner double-toasted load errors.
+  const [msg, setMsg] = useState('');
   const [saving, setSaving] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [packOpen, setPackOpen] = useState(false);
@@ -4830,7 +5101,7 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
   useEffect(() => {
     api<ProjectSettings>(`/projects/${projectId}/settings`).then((st) => {
       setForm(st);
-      setServicesText(st.services.map((x) => `${x.name} | ${x.pricePaise / 100}`).join('\n'));
+      setServicesText(st.services.map((x) => `${x.name} | ${x.pricePaise / 100}${x.durationMinutes ? ` | ${x.durationMinutes}` : ''}`).join('\n'));
     }).catch((e) => setMsg(e.message));
   }, [projectId]);
   if (!form) return msg
@@ -4843,10 +5114,13 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
     const lines = servicesText.split('\n').map((l) => l.trim()).filter(Boolean);
     if (lines.length > 30) return 'Maximum 30 services — remove a few lines.';
     for (let i = 0; i < lines.length; i++) {
-      const [name, price] = lines[i].split('|').map((x) => x?.trim());
+      const [name, price, duration] = lines[i].split('|').map((x) => x?.trim());
       if (!name) return `Line ${i + 1}: service name is missing (use "Name | Price ₹").`;
       if (price === undefined || price === '') return `Line ${i + 1} (${name}): add a price after "|" — use 0 for a free service.`;
       if (!(Number(price) >= 0)) return `Line ${i + 1} (${name}): price "${price}" is not a valid ₹ amount.`;
+      if (duration !== undefined && duration !== ''
+        && !(Number.isInteger(Number(duration)) && Number(duration) >= 5 && Number(duration) <= 480))
+        return `Line ${i + 1} (${name}): duration "${duration}" must be whole minutes between 5 and 480 (or leave it out).`;
     }
     return '';
   })();
@@ -4858,22 +5132,40 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
     if (!current.businessName.trim()) { validationToast('Enter your business name — customers see it in the greeting.', 'settings-business'); return; }
     if (servicesError) { validationToast(servicesError, 'settings-services'); return; }
     if (reviewLinkInvalid) { validationToast('Google review link must start with https:// — or leave it blank.', 'settings-review'); return; }
+    for (const h of current.hours) {
+      if (h.closed) continue;
+      if (!/^\d{2}:\d{2}$/.test(h.open) || !/^\d{2}:\d{2}$/.test(h.close) || h.open >= h.close) {
+        validationToast(`${dayNames[h.day]}: closing time must be after opening time (or mark the day closed).`, `settings-open-${h.day}`);
+        return;
+      }
+    }
+    if (!current.hours.some((h) => !h.closed)) {
+      toast.error('Every day is marked closed — open at least one day, or customers can never book.', { title: 'Please check' });
+      return;
+    }
     if (!(current.slotDurationMinutes >= 5 && current.slotDurationMinutes <= 480)) { validationToast('Slot minutes must be between 5 and 480.', 'settings-slot-mins'); return; }
     if (!(current.slotCapacity >= 1 && current.slotCapacity <= 100)) { validationToast('Capacity must be between 1 and 100 per slot.', 'settings-capacity'); return; }
     setSaving(true);
     try {
       const services = servicesText.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
-        const [name, price] = line.split('|').map((x) => x.trim());
-        return { name, pricePaise: Math.round(Number(price || 0) * 100) };
+        const [name, price, duration] = line.split('|').map((x) => x.trim());
+        // Preserve durationMinutes: explicit third field wins, else carry
+        // the existing service's duration (matched by name) — never drop it.
+        const existing = current.services.find(
+          (x) => x.name.trim().toLowerCase() === name.toLowerCase());
+        const durationMinutes = duration ? Number(duration) : existing?.durationMinutes;
+        return { name, pricePaise: Math.round(Number(price || 0) * 100),
+          ...(durationMinutes ? { durationMinutes } : {}) };
       });
       const saved = await api<ProjectSettings>(`/projects/${projectId}/settings`, {
         method: 'PATCH',
         body: { ...form, services },
       });
       setForm(saved);
+      setServicesText(saved.services.map((x) => `${x.name} | ${x.pricePaise / 100}${x.durationMinutes ? ` | ${x.durationMinutes}` : ''}`).join('\n'));
       setEditOpen(false);
-      setMsg('Business settings saved. The WhatsApp flow uses these immediately.');
-    } catch (e) { setMsg(e instanceof Error ? e.message : 'Save failed'); }
+      toast.success('Business settings saved. The WhatsApp flow uses these immediately.');
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Save failed'); }
     finally { setSaving(false); }
   }
   async function provisionPack() {
@@ -4881,11 +5173,11 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
     try {
       const r = await api<{ created: string[]; note: string }>(
         `/projects/${projectId}/template-pack/provision`, { method: 'POST', body: {} });
-      setMsg(r.created.length
+      toast.success(r.created.length
         ? `Template pack created (pending): ${r.created.join(', ')}. ${r.note}`
         : `Template pack already exists. ${r.note}`);
       setPackOpen(false);
-    } catch (e) { setMsg(e instanceof Error ? e.message : 'Provision failed'); }
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Provision failed'); }
     finally { setPackBusy(false); }
   }
   return (<><div className="panel settings-panel">
@@ -4901,7 +5193,7 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
       <div className="fact"><span>Location</span><strong>{form.location || '—'}</strong></div>
     </div>
     {form.bookingNeedsEnable && !form.bookingEnabled && (
-      <p className="error" role="alert">Your {form.package} package includes booking, reminders and reviews,
+      <p className="error persistent-notice" role="alert">Your {form.package} package includes booking, reminders and reviews,
         but Booking is currently OFF — open Edit settings, tick Booking and Save so customers can book.</p>)}
     {isAdmin
       ? <div className="actions">
@@ -4951,7 +5243,7 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
       <div className="field field-6"><label htmlFor="settings-greeting">Greeting (blank = auto welcome with business name)</label>
       <textarea id="settings-greeting" placeholder="Vanakkam! Eppadi help pannanum?" rows={2}
         value={form.greeting} disabled={!isAdmin} onChange={(e) => set({ greeting: e.target.value })} /></div>
-      <div className="field field-6"><label htmlFor="settings-services">Services &amp; prices (one per line: Name | Price ₹)</label>
+      <div className="field field-6"><label htmlFor="settings-services">Services &amp; prices (one per line: Name | Price ₹ | minutes optional)</label>
       <textarea id="settings-services" placeholder={'Haircut | 300\nBeard Trim | 150'} rows={5}
         aria-invalid={!!servicesError}
         value={servicesText} disabled={!isAdmin} onChange={(e) => setServicesText(e.target.value)} /></div>
@@ -4969,16 +5261,16 @@ function BusinessSettingsForm({ projectId, isAdmin }: { projectId: string; isAdm
           <label><input type="checkbox" checked={!h.closed} disabled={!isAdmin}
             onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, closed: !e.target.checked } : x) })} /> open</label>
           <label className="time-field"><span>Opens</span>
-          <input type="time" aria-label={`${dayNames[h.day]} opening time`} value={h.open} disabled={!isAdmin || h.closed}
+          <input type="time" id={`settings-open-${h.day}`} aria-label={`${dayNames[h.day]} opening time`} value={h.open} disabled={!isAdmin || h.closed}
             onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, open: e.target.value } : x) })} /></label>
           <label className="time-field"><span>Closes</span>
-          <input type="time" aria-label={`${dayNames[h.day]} closing time`} value={h.close} disabled={!isAdmin || h.closed}
+          <input type="time" id={`settings-close-${h.day}`} aria-label={`${dayNames[h.day]} closing time`} value={h.close} disabled={!isAdmin || h.closed}
             onChange={(e) => set({ hours: form.hours.map((x) => x.day === h.day ? { ...x, close: e.target.value } : x) })} /></label>
         </div>
       ))}
     </div>
     {form.bookingNeedsEnable && !form.bookingEnabled && (
-      <p className="error" role="alert">Your {form.package} package includes booking, reminders and reviews,
+      <p className="error persistent-notice" role="alert">Your {form.package} package includes booking, reminders and reviews,
         but Booking is currently OFF — tick Booking below and Save so customers can book.</p>)}
     <div className="settings-subhead"><strong>Booking options</strong></div>
     <div className="composer settings-toggles">
@@ -5025,6 +5317,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
   }
   useEffect(() => { void load(); }, [isAdmin]); // eslint-disable-line
   async function invite() {
+    if (inviteBusy) return;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       validationToast('Enter a valid teammate email address.', 'team-email'); return;
     }
@@ -5078,7 +5371,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
           <div className="modal-actions">
             <button type="button" className="ghost" disabled={inviteBusy}
               onClick={() => setInviteOpen(false)}>Cancel</button>
-            <button type="submit" disabled={inviteBusy || !email.trim()}>
+            <button type="submit" disabled={inviteBusy} aria-disabled={!email.trim()}>
               {inviteBusy ? 'Inviting…' : 'Invite teammate'}</button>
           </div>
         </form>
@@ -5089,7 +5382,8 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
         void navigator.clipboard?.writeText(`${window.location.origin}/#invite?token=${lastToken}`)
           .then(() => toast.success('Invite link copied.')).catch(() => toast.error('Could not copy — select the link and copy manually.'));
       }}>Copy invite link</button></div>
-      <p>Teammate opens the link, uses the invited email, and sets a password.</p></div>}
+      <p>Teammate opens the link, uses the invited email, and sets a password.</p>
+      <button type="button" className="ghost mini" onClick={() => setLastToken('')}>Done — hide invite link</button></div>}
     {revokeTarget && (
       <Modal variant="danger" size="sm" title={`Revoke invite — ${revokeTarget.email}?`}
         description="Their invite link stops working immediately. You can invite them again anytime."
@@ -5103,7 +5397,7 @@ function TeamPanel({ isAdmin }: { isAdmin: boolean }) {
     {invites.map((i) => (
       <div className="row team-row invite-row" key={i.id}>
         <span>{i.email}</span><span>{humanStatus(i.role)}</span><span>{humanStatus(i.status)}</span>
-        <span className="muted">expires {i.expiresAt.slice(0, 10)}</span>
+        <span className="muted">expires {fmtDate(i.expiresAt)}</span>
         {isAdmin && i.status === 'pending' && (
           <span className="actions"><IconBtn icon="ban" tone="danger" label={`Revoke invite for ${i.email}`} onClick={() => setRevokeTarget(i)} /></span>
         )}
@@ -5175,7 +5469,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
       return;
     }
     if (!signup?.configured || !signup.appId || !signup.configId) {
-      dispatch({ type: 'failed', message: 'Embedded signup is not configured yet (META_APP_ID / config id env on the server).' });
+      dispatch({ type: 'failed', message: 'WhatsApp connection is not switched on yet — ask Akspira support to enable it.' });
       return;
     }
     dispatch({ type: 'launch' });
@@ -5198,12 +5492,13 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
     <ErrorBanner message={signupError} onRetry={reloadSignup} />
     <ErrorBanner message={state.phase === 'error' ? (state.error || 'WhatsApp connection failed. Please try again.') : ''}
       onRetry={() => void connect()} />
-    <div className="tabs" role="tablist" aria-label="Settings sections">
+    <div className="tabs" role="tablist" aria-label="Settings sections" onKeyDown={tabListKeys}>
       {([['business', 'Business'], ['connection', 'WhatsApp connection'], ['team', 'Team']] as const).map(([v, label]) => (
-        <button key={v} type="button" role="tab" aria-selected={settingsTab === v}
+        <button key={v} id={`settings-tab-${v}`} type="button" role="tab" aria-selected={settingsTab === v}
+          aria-controls={`settings-panel-${v}`} tabIndex={settingsTab === v ? 0 : -1}
           className={settingsTab === v ? 'active' : ''} onClick={() => setSettingsTab(v)}>{label}</button>))}
     </div>
-    {settingsTab === 'business' && <section id="settings-business-section" aria-label="Business">
+    {settingsTab === 'business' && <section id="settings-panel-business" role="tabpanel" aria-labelledby="settings-tab-business">
     <p className="muted settings-identity">{data?.tenant.name || '…'} · {data ? humanStatus(data.tenant.plan) : '…'} package ·
       signed in as {data ? `${data.user.email} (${humanStatus(data.user.role)})` : '…'}</p>
     {isAdmin && project && !project.metaConnected && (
@@ -5216,7 +5511,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
     {data?.user.role === 'owner' && project && <DemoSeedPanel compact project={project} />}
     {project && <BusinessSettingsForm projectId={project.id} isAdmin={isAdmin} />}
     </section>}
-    {settingsTab === 'connection' && <section id="settings-connection" aria-label="WhatsApp connection">
+    {settingsTab === 'connection' && <section id="settings-panel-connection" role="tabpanel" aria-labelledby="settings-tab-connection">
     {isAdmin && <h3>WhatsApp connection — {project?.name || 'no project selected'}</h3>}
     {!isAdmin && <p className="muted">WhatsApp connection, team invites and billing are managed by your workspace owner/admin.</p>}
     {isAdmin && <div className="facts-grid">
@@ -5231,7 +5526,13 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
       <p className="muted">Opens Meta's secure connect window. You keep ownership of your number and data.
         Set a 6-digit PIN for number registration (never stored by Akspira).</p></div>
       <div className="actions">
-        <button type="button" onClick={() => setConnectOpen(true)}>
+        <button type="button" aria-disabled={!!signup && !signup.configured} onClick={() => {
+          if (signup && !signup.configured) {
+            toast.error('WhatsApp connection is not switched on yet — ask Akspira support to enable it before connecting a live number.', { title: 'Please check' });
+            return;
+          }
+          setConnectOpen(true);
+        }}>
           {state.phase === 'error' || state.phase === 'cancelled' ? 'Try connecting again' : 'Connect WhatsApp'}
         </button>
         {(state.phase === 'error' || state.phase === 'cancelled') &&
@@ -5241,7 +5542,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
       {state.phase === 'complete' && <p className="muted">Connected. Send a test template message.</p>}
     </div>}
     {connectOpen && (
-      <Modal icon={MessageSquare} size="sm" title="Connect WhatsApp number"
+      <Modal guardUnsaved icon={MessageSquare} size="sm" title="Connect WhatsApp number"
         description="Meta's secure window opens next — sign in with your own Facebook account and pick your business number. Akspira never sees your password or OTP. The 6-digit PIN registers the number and is never stored."
         busy={busy} onClose={() => setConnectOpen(false)}>
         <form className="modal-form" noValidate onSubmit={(e) => { e.preventDefault(); void connect(); }}>
@@ -5259,8 +5560,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
         </form>
       </Modal>)}
     {isAdmin && <p className="muted">{onboarding?.nextStep || 'Connect your WhatsApp number to start sending.'}
-      {signup && !signup.configured ? ' WhatsApp connection is not switched on yet.' : ''}
-      {signup?.webhookUrl ? ` Webhook: ${signup.webhookUrl}` : ''}</p>}
+      {signup && !signup.configured ? ' WhatsApp connection is not switched on yet — ask Akspira support to enable it.' : ''}</p>}
     {isAdmin && onboarding?.completeness && (
       <div className="panel checklist">
         <strong>Setup checklist — {onboarding.completeness.requiredDone} of {onboarding.completeness.requiredTotal} required done
@@ -5293,7 +5593,7 @@ function SettingsPage({ project, isAdmin, go }: { project: Project | null; isAdm
       </div>
     )}
     </section>}
-    {settingsTab === 'team' && <section id="settings-team" aria-label="Team">
+    {settingsTab === 'team' && <section id="settings-panel-team" role="tabpanel" aria-labelledby="settings-tab-team">
     {isAdmin ? <TeamPanel isAdmin={isAdmin} /> : <p className="muted">Team invites are managed by your workspace owner/admin.</p>}
     </section>}
   </>);

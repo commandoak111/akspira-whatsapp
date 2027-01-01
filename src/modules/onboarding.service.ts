@@ -198,13 +198,17 @@ export class OnboardingService {
     if (typeof code !== 'string' || !code.trim() || code.length > 2048) {
       throw badRequest('Embedded signup code is required');
     }
-    const url = `${this.base()}/${this.version()}/oauth/access_token`
-      + `?client_id=${encodeURIComponent(this.opts.appId!)}`
-      + `&client_secret=${encodeURIComponent(this.opts.appSecret)}`
-      + `&code=${encodeURIComponent(code.trim())}`;
+    // WA-A14: app secret in the POST body, never the URL query (URLs
+    // land in proxy/access logs).
+    const url = `${this.base()}/${this.version()}/oauth/access_token`;
     let res: { status: number; json: () => Promise<unknown> };
     try {
-      res = await this.fetchFn(url, { method: 'GET', headers: { 'content-type': 'application/json' } });
+      res = await this.fetchFn(url, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          client_id: this.opts.appId, client_secret: this.opts.appSecret, code: code.trim(),
+        }),
+      });
     } catch (e) {
       throw new AppError(502, 'meta_network', e instanceof Error ? e.message : 'Network error calling Meta');
     }
@@ -246,6 +250,12 @@ export class OnboardingService {
     assertMetaIdsAvailable(this.store, project.id, {
       wabaId: suppliedWabaId, phoneNumberId: suppliedPhoneNumberId,
     });
+    // WA-A14: PIN format validated BEFORE code exchange / any mutation,
+    // so a bad PIN never burns the one-time signup code or half-connects.
+    if (input.pin !== undefined && input.pin !== null
+      && (typeof input.pin !== 'string' || !/^\d{6}$/.test(input.pin))) {
+      throw badRequest('PIN must be exactly 6 digits (client chooses it; it is never stored)');
+    }
     const wabaId = suppliedWabaId || project.wabaId;
     if (!wabaId) {
       throw badRequest('wabaId is required (from embedded signup sessionInfo)');
@@ -282,6 +292,9 @@ export class OnboardingService {
       if (!chosen) throw badRequest('No phone number found on this WABA — add a number in Meta Business settings first');
       const chosenPhoneId = validateMetaId(String(chosen.id), 'phoneNumberId');
       if (!chosenPhoneId) throw badRequest('Meta returned an invalid phone number id');
+      // WA-A14 claim race: re-check immediately before mutation — a
+      // concurrent onboarding may have claimed these ids while the
+      // Graph calls above were in flight. Loser gets a clean 409.
       assertMetaIdsAvailable(this.store, project.id, {
         wabaId, phoneNumberId: chosenPhoneId,
       });

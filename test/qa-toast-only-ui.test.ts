@@ -13,7 +13,7 @@ test('toast-only: no inline error boxes or field-error text', () => {
 
 test('owner claim copy is Oracle, never Render', () => {
   assert.doesNotMatch(app, /from Render|Render Environment|remove PLATFORM_OWNER_CLAIM_CODE from Render/);
-  assert.match(app, /PLATFORM_OWNER_CLAIM_CODE from the server \.env \(Oracle VM\)/);
+  assert.match(app, /PLATFORM_OWNER_CLAIM_CODE from the server \.env \(Oracle VM/);
 });
 
 test('layman P1 UI guards', () => {

@@ -133,7 +133,8 @@ test('contrast: badges and ticks meet AA (no low-contrast hex in final layer)', 
 test('audit: truncated person/action cells carry title tooltips', () => {
   assert.match(app, /data-label="Person" className="cell-wrap" title=\{e\.actor\}/);
   assert.match(app, /data-label="Action" title=\{humanStatus\(e\.action\)\}/);
-  assert.match(app, /data-label="Detail" className="cell-detail" title=\{e\.detail\}/);
+  assert.match(app, /data-label="Detail" className="cell-detail">/); // WA-U21 tap-to-expand, title-only removed
+  assert.match(app, /aria-expanded=\{expandedId === e\.id\}/);
 });
 
 test('preserved: icon-only + new conversation', () => {

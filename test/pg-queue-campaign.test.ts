@@ -110,8 +110,8 @@ test('campaign execution: recipients tracked, pause/cancel, opt-out at send skip
     const sent = await app.call('POST', `/campaigns/${campaign.json.id}/send`, {}, token);
     assert.equal(sent.json.status, 'sent');
     const recips = await app.call('GET', `/campaigns/${campaign.json.id}/recipients`, undefined, token);
-    assert.equal(recips.json.counts.sent, 3);
-    assert.ok(recips.json.recipients.every((r: any) => r.messageId && r.costPaise === 86));
+    assert.equal(recips.json.counts.mock, 3); // WA-A2: mock dispatch, honest status
+    assert.ok(recips.json.recipients.every((r: any) => r.messageId && r.costPaise === 0));
 
     // Scheduled campaign -> pause -> cancel; recipients cancelled, nothing sent
     const future = new Date(Date.now() + 3600_000).toISOString();

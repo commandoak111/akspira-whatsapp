@@ -7,11 +7,21 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:
  * Format: v1.<iv b64url>.<tag b64url>.<ciphertext b64url>
  * Never log plaintext or key. Tampering fails GCM auth and throws.
  */
+// WA-A21: scrypt is deliberately slow; deriving per send added that cost
+// to every message. Cache the derived key per secret value (process
+// lifetime, bounded) — same key material, same ciphertext format.
+const derivedKeyCache = new Map<string, Buffer>();
 function deriveKey(secret: string): Buffer {
   if (!secret || secret.length < 16) {
     throw new Error('TOKEN_ENCRYPTION_KEY must be set (>= 16 chars) to encrypt/decrypt Meta tokens');
   }
-  return scryptSync(secret, 'akspira-token-encryption-v1', 32);
+  let key = derivedKeyCache.get(secret);
+  if (!key) {
+    if (derivedKeyCache.size >= 4) derivedKeyCache.clear();
+    key = scryptSync(secret, 'akspira-token-encryption-v1', 32);
+    derivedKeyCache.set(secret, key);
+  }
+  return key;
 }
 
 export function encryptSecret(plaintext: string, keyMaterial: string): string {
